@@ -5,6 +5,7 @@
 import type {
   CreateSongInput,
   Exercise,
+  Genre,
   LyricLine,
   MelodyNote,
   Part,
@@ -101,6 +102,8 @@ export const mockSongs: Song[] = [
     bpm: 84,
     key: 'G major',
     isDuet: true,
+    rhythm: 'auto',
+    light: false,
     createdAt: '2026-11-29T18:20:00Z',
     coverGradient: ['#FF4F81', '#9B6BFF'],
     status: 'ready',
@@ -128,6 +131,8 @@ export const mockSongs: Song[] = [
     bpm: 112,
     key: 'A minor',
     isDuet: true,
+    rhythm: 'auto',
+    light: false,
     createdAt: '2026-11-27T22:05:00Z',
     coverGradient: ['#4F8CFF', '#3DDC97'],
     status: 'ready',
@@ -152,6 +157,8 @@ export const mockSongs: Song[] = [
     bpm: 76,
     key: 'D major',
     isDuet: false,
+    rhythm: 'auto',
+    light: false,
     createdAt: '2026-11-20T07:40:00Z',
     coverGradient: ['#FF9A4F', '#FF4F81'],
     status: 'ready',
@@ -280,6 +287,8 @@ export function draftSong(input: CreateSongInput): Song {
     bpm,
     key: 'C major',
     isDuet: input.isDuet,
+    rhythm: input.rhythm ?? 'auto',
+    light: input.light ?? false,
     createdAt: new Date().toISOString(),
     coverGradient: GRADIENTS[hash(id) % GRADIENTS.length],
     lines,
@@ -300,7 +309,11 @@ export function relayoutSong(song: Song): Song {
 }
 
 export const MOODS = ['happy', 'sad', 'romantic', 'energetic', 'calm', 'nostalgic', 'hopeful'] as const;
-export const GENRES = ['pop', 'bollywood', 'acoustic', 'rnb', 'rock', 'lofi', 'edm', 'ghazal'] as const;
+export const GENRES = ['pop', 'bollywood', 'acoustic', 'rnb', 'rock', 'lofi', 'edm', 'ghazal', 'filmiGhazal', 'modernGhazal', 'sufiGhazal'] as const;
+export const RHYTHMS = ['auto', 'keherwa', 'dadra', 'rupak', 'teentaal', 'straight', 'swing', 'waltz'] as const;
+
+/** Genres sung as ghazals: their lyrics are written as couplets with a refrain. */
+export const GHAZAL_GENRES: readonly Genre[] = ['ghazal', 'filmiGhazal', 'modernGhazal', 'sufiGhazal'];
 export const LANGUAGES = ['english', 'hindi', 'hinglish', 'punjabi'] as const;
 
 export const MOOD_EMOJI: Record<(typeof MOODS)[number], string> = {

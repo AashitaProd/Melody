@@ -1,6 +1,6 @@
 /** Zod request schemas. Shapes mirror the @songmate/shared types so clients can send them as-is. */
 import { z } from 'zod';
-import { GENRES, LANGUAGES, MOODS } from './shared.ts';
+import { GENRES, LANGUAGES, MOODS, RHYTHMS } from './shared.ts';
 import type { CreateSongInput, PitchSample, VoiceProfile } from './shared.ts';
 
 export const PartSchema = z.enum(['male', 'female', 'both']);
@@ -19,6 +19,8 @@ export const CreateSongInputSchema = z.object({
   language: z.enum(LANGUAGES),
   isDuet: z.boolean(),
   tempo: z.enum(['slow', 'medium', 'fast']),
+  rhythm: z.enum(RHYTHMS).default('auto'),
+  light: z.boolean().default(false),
 }) satisfies z.ZodType<CreateSongInput>;
 
 export const VoiceProfileSchema = z
@@ -62,6 +64,8 @@ export const UpdateSongBodySchema = z.object({
   genre: z.enum(GENRES).optional(),
   language: z.enum(LANGUAGES).optional(),
   isDuet: z.boolean().optional(),
+  rhythm: z.enum(RHYTHMS).optional(),
+  light: z.boolean().optional(),
   coverGradient: z.tuple([z.string(), z.string()]).optional(),
   lines: z
     .array(z.object({ section: SectionKindSchema, text: z.string().trim().min(1).max(200), part: PartSchema }))

@@ -31,7 +31,7 @@ const _languageLabel = {
   Language.punjabi: 'Punjabi',
 };
 
-/// Create tab: thoughts + mood/genre/language/tempo/duet → AI draft → lyrics editor.
+/// Create tab: thoughts + mood/genre/rhythm/feel/language/tempo/duet → AI draft → lyrics editor.
 class CreateScreen extends StatefulWidget {
   const CreateScreen({super.key});
 
@@ -46,6 +46,8 @@ class _CreateScreenState extends State<CreateScreen> {
   Genre _genre = Genre.pop;
   Language _language = Language.english;
   Tempo _tempo = Tempo.medium;
+  Rhythm _rhythm = Rhythm.auto;
+  bool _light = false;
   bool _duet = true;
   bool _busy = false;
   int _step = 0;
@@ -76,6 +78,8 @@ class _CreateScreenState extends State<CreateScreen> {
     _genre = Genre.pop;
     _language = Language.english;
     _tempo = Tempo.medium;
+    _rhythm = Rhythm.auto;
+    _light = false;
     _duet = true;
   }
 
@@ -93,6 +97,8 @@ class _CreateScreenState extends State<CreateScreen> {
       language: _language,
       isDuet: _duet,
       tempo: _tempo,
+      rhythm: _rhythm,
+      light: _light,
     );
     final sig = jsonEncode({...input.toJson(), 'voiceProfile': store.profile?.toJson()});
     if (_draftKey?.input != sig) _draftKey = (input: sig, key: newIdempotencyKey());
@@ -334,6 +340,48 @@ class _CreateScreenState extends State<CreateScreen> {
                           onTap: () => setState(() => _genre = g),
                         ),
                     ],
+                  ),
+                ),
+
+                // Rhythm.
+                _Field(
+                  label: 'Rhythm',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final r in Rhythm.values)
+                            ChoicePill(
+                              label: rhythmLabel[r]!.$1,
+                              selected: _rhythm == r,
+                              onTap: () => setState(() => _rhythm = r),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      Text(
+                        _rhythm == Rhythm.auto
+                            ? (_genre.isGhazal ? 'Auto: a dadra or keherwa taal for ghazals' : 'Auto: fits the genre')
+                            : '${rhythmLabel[_rhythm]!.$1}: ${rhythmLabel[_rhythm]!.$2}',
+                        style: context.text.bodySmall?.copyWith(color: c.textFaint),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Feel.
+                _Field(
+                  label: 'Feel',
+                  child: SegmentedControl<bool>(
+                    segments: const [
+                      Segment(false, 'Full', caption: 'the whole band'),
+                      Segment(true, 'Light & soft', caption: 'gentle, few instruments'),
+                    ],
+                    selected: _light,
+                    onChanged: (v) => setState(() => _light = v),
                   ),
                 ),
 

@@ -8,7 +8,7 @@ import { midiToName, type Part, type SectionKind, type SingChoice, type Song } f
 import { api, errorMessage, isApiError } from "@/lib/api";
 import { cacheSong, keys, useVoiceProfile } from "@/lib/data";
 import { invalidate } from "@/lib/query";
-import { cap, formatShift, GENRE_LABEL, groupSections, keyAfter, melodyRange, nextPart, SECTION_LABEL, suggestedTranspose, voiceTypeLabel } from "@/lib/songs";
+import { cap, formatShift, groupSections, keyAfter, melodyRange, nextPart, SECTION_LABEL, styleLabel, suggestedTranspose, voiceTypeLabel } from "@/lib/songs";
 import { WithSong } from "@/components/WithSong";
 import { SongCover } from "@/components/brand";
 import { Button, Card, Notice, PartTag, cx } from "@/components/ui";
@@ -192,7 +192,7 @@ function Editor({ song }: { song: Song }) {
             className="mt-1 w-full rounded-md bg-transparent font-display text-3xl font-bold tracking-tight transition-colors focus:bg-fg/5 focus:outline-none sm:text-4xl"
           />
           <p className="mt-1 text-sm text-muted">
-            {cap(song.mood)} · {GENRE_LABEL[song.genre]} · {cap(song.language)} · <span className="font-mono tabular-nums">{song.bpm}</span> bpm ·{" "}
+            {cap(song.mood)} · {styleLabel(song)} · {cap(song.language)} · <span className="font-mono tabular-nums">{song.bpm}</span> bpm ·{" "}
             {song.isDuet ? "Duet" : "Solo"}
           </p>
           <SaveIndicator status={status} valid={isValid(draft)} onRetry={() => void flush()} />

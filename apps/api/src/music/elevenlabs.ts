@@ -90,7 +90,16 @@ export function buildCompositionPlan(song: Song): ElevenLabsMusicPrompt {
     sections.push({ section_name: 'Outro', positive_local_styles: ['instrumental outro'], negative_local_styles: ['vocals'], duration_ms: clampSection(tail), lines: [] });
   }
   return {
-    positive_global_styles: [song.genre, song.mood, `${song.bpm} bpm`, `key of ${song.key}`, song.language === 'english' ? 'English lyrics' : `${song.language} lyrics`],
+    positive_global_styles: [
+      // filmiGhazal → "filmi ghazal"
+      song.genre.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(),
+      song.mood,
+      `${song.bpm} bpm`,
+      `key of ${song.key}`,
+      song.language === 'english' ? 'English lyrics' : `${song.language} lyrics`,
+      ...(song.rhythm && song.rhythm !== 'auto' ? [`${song.rhythm} rhythm`] : []),
+      ...(song.light ? ['light, soft, sparse arrangement'] : []),
+    ],
     negative_global_styles: [],
     sections,
   };

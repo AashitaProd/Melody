@@ -414,7 +414,7 @@ class _LyricsEditorScreenState extends State<LyricsEditorScreen> {
                       Text.rich(
                         TextSpan(
                           children: [
-                            TextSpan(text: '${capitalize(song.mood.name)} · ${genreLabel[song.genre]} · '),
+                            TextSpan(text: '${capitalize(song.mood.name)} · ${styleLabel(song)} · '),
                             TextSpan(text: '${song.bpm}', style: mono),
                             TextSpan(text: ' bpm · ${song.isDuet ? 'Duet' : 'Solo'}'),
                           ],

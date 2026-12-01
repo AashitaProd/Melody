@@ -199,7 +199,7 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(capitalize(song.mood.name), style: meta),
-              Text(genreLabel[song.genre]!, style: meta),
+              Text(styleLabel(song), style: meta),
               Text(_languageLabel[song.language]!, style: meta),
               Row(
                 mainAxisSize: MainAxisSize.min,

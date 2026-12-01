@@ -69,9 +69,38 @@ enum Genre {
   rock,
   lofi,
   edm,
-  ghazal;
 
-  static Genre fromJson(String v) => Genre.values.byName(v);
+  /// The classical ghazal; the other ghazal styles have their own arrangement.
+  ghazal,
+  filmiGhazal,
+  modernGhazal,
+  sufiGhazal;
+
+  /// Unknown genres (from a newer server) show as pop instead of failing the whole song.
+  static Genre fromJson(String v) => Genre.values.asNameMap()[v] ?? Genre.pop;
+  String toJson() => name;
+
+  bool get isGhazal =>
+      this == ghazal ||
+      this == filmiGhazal ||
+      this == modernGhazal ||
+      this == sufiGhazal;
+}
+
+/// The groove the music is played in: Hindustani taals (keherwa 8, dadra 6,
+/// rupak 7, teentaal 16 beats) or a western feel. [auto] lets the genre decide.
+enum Rhythm {
+  auto,
+  keherwa,
+  dadra,
+  rupak,
+  teentaal,
+  straight,
+  swing,
+  waltz;
+
+  static Rhythm fromJson(Object? v) =>
+      v is String ? Rhythm.values.asNameMap()[v] ?? Rhythm.auto : Rhythm.auto;
   String toJson() => name;
 }
 
@@ -254,6 +283,10 @@ class Song {
   final String key;
   final int durationMs;
   final bool isDuet;
+  final Rhythm rhythm;
+
+  /// Light, soft arrangement: gentle vocals, few instruments, little percussion.
+  final bool light;
   final String createdAt;
 
   /// Two hex colours, e.g. `['#FF4F81', '#9B6BFF']`.
@@ -273,6 +306,8 @@ class Song {
     required this.key,
     required this.durationMs,
     required this.isDuet,
+    this.rhythm = Rhythm.auto,
+    this.light = false,
     required this.createdAt,
     required this.coverGradient,
     required this.lines,
@@ -299,6 +334,8 @@ class Song {
     key: key ?? this.key,
     durationMs: durationMs ?? this.durationMs,
     isDuet: isDuet ?? this.isDuet,
+    rhythm: rhythm,
+    light: light,
     createdAt: createdAt,
     coverGradient: coverGradient,
     lines: lines ?? this.lines,
@@ -317,6 +354,8 @@ class Song {
     key: j['key'] as String,
     durationMs: (j['durationMs'] as num).toInt(),
     isDuet: j['isDuet'] as bool,
+    rhythm: Rhythm.fromJson(j['rhythm']),
+    light: j['light'] as bool? ?? false,
     createdAt: j['createdAt'] as String,
     coverGradient: (j['coverGradient'] as List).cast<String>(),
     lines: (j['lines'] as List)
@@ -339,6 +378,8 @@ class Song {
     'key': key,
     'durationMs': durationMs,
     'isDuet': isDuet,
+    'rhythm': rhythm.toJson(),
+    'light': light,
     'createdAt': createdAt,
     'coverGradient': coverGradient,
     'lines': lines.map((l) => l.toJson()).toList(),
@@ -354,6 +395,8 @@ class CreateSongInput {
   final Language language;
   final bool isDuet;
   final Tempo tempo;
+  final Rhythm rhythm;
+  final bool light;
 
   const CreateSongInput({
     required this.thoughts,
@@ -362,6 +405,8 @@ class CreateSongInput {
     required this.language,
     required this.isDuet,
     required this.tempo,
+    this.rhythm = Rhythm.auto,
+    this.light = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -371,6 +416,8 @@ class CreateSongInput {
     'language': language.toJson(),
     'isDuet': isDuet,
     'tempo': tempo.toJson(),
+    'rhythm': rhythm.toJson(),
+    'light': light,
   };
 }
 

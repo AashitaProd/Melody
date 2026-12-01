@@ -2,8 +2,8 @@
  * Prompts for every Claude call. The user's own words always go inside tags in the
  * user turn and are described as material to work with, not instructions.
  */
-import { midiToName } from '../shared.ts';
-import type { CreateSongInput, LineScore, LyricLine, Song, Take, TakeScore, VoiceProfile } from '../shared.ts';
+import { GHAZAL_GENRES, midiToName } from '../shared.ts';
+import type { CreateSongInput, Genre, LineScore, LyricLine, Rhythm, Song, Take, TakeScore, VoiceProfile } from '../shared.ts';
 
 const LANGUAGE_RULES: Record<CreateSongInput['language'], string> = {
   english: 'Write in English.',
@@ -14,6 +14,43 @@ const LANGUAGE_RULES: Record<CreateSongInput['language'], string> = {
 };
 
 const TEMPO_WORDS = { slow: 'slow (about 76 bpm)', medium: 'mid-tempo (about 96 bpm)', fast: 'up-tempo (about 118 bpm)' };
+
+const GENRE_WORDS: Record<Genre, string> = {
+  pop: 'pop',
+  bollywood: 'Bollywood',
+  acoustic: 'acoustic',
+  rnb: 'R&B',
+  rock: 'rock',
+  lofi: 'lo-fi',
+  edm: 'EDM',
+  ghazal: 'classical ghazal',
+  filmiGhazal: 'filmi (Bollywood film) ghazal',
+  modernGhazal: 'modern ghazal',
+  sufiGhazal: 'sufi ghazal',
+};
+
+const RHYTHM_WORDS: Record<Exclude<Rhythm, 'auto'>, string> = {
+  keherwa: 'keherwa taal (8 beats, an easy walking groove)',
+  dadra: 'dadra taal (6 beats, a lilting 6/8 sway)',
+  rupak: 'rupak taal (7 beats, 3 + 2 + 2)',
+  teentaal: 'teentaal (16 beats)',
+  straight: 'a straight 4/4 beat',
+  swing: 'a swing feel',
+  waltz: 'a 3/4 waltz',
+};
+
+const GHAZAL_FORM = `Write it as a sung ghazal instead of the usual verse/chorus song:
+- Verses are couplets (sher). Every couplet ends on the same refrain phrase (radif) with the same rhyme just before it (qafia).
+- The opening couplet (matla) has the radif in both lines; use it as the chorus, coming back after every two or three couplets.
+- Each couplet is a complete thought. Longing, love, loss, wine and the beloved are the classic images; keep them fresh and tied to the person's story.
+- Keep the vocabulary simple Hindustani (or the requested language) so ordinary people can sing it. Long, open vowels suit the slow melismatic delivery.`;
+
+function styleText(genre: Genre, rhythm: Rhythm | undefined, light: boolean | undefined): string {
+  const out = [`Genre: ${GENRE_WORDS[genre] ?? genre}.`];
+  if (rhythm && rhythm !== 'auto') out.push(`Rhythm: ${RHYTHM_WORDS[rhythm]}; let the line stresses fall naturally on that groove.`);
+  if (light) out.push('Feel: light and soft, a gentle intimate arrangement; keep the words tender and unhurried, no shouting hooks.');
+  return out.join(' ');
+}
 
 function profileText(p: VoiceProfile | undefined): string {
   if (!p) return 'No voice profile yet. Suggest a key that suits the mood and an average voice.';
@@ -46,8 +83,9 @@ export function lyricsUserPrompt(input: CreateSongInput, profile?: VoiceProfile)
 ${input.thoughts}
 </thoughts>
 
-Mood: ${input.mood}. Genre: ${input.genre}. Tempo: ${TEMPO_WORDS[input.tempo]}.
-Language: ${LANGUAGE_RULES[input.language]}
+Mood: ${input.mood}. Tempo: ${TEMPO_WORDS[input.tempo]}.
+${styleText(input.genre, input.rhythm, input.light)}
+Language: ${LANGUAGE_RULES[input.language]}${GHAZAL_GENRES.includes(input.genre) ? `\n${GHAZAL_FORM}` : ''}
 Format: ${input.isDuet ? 'duet (male + female)' : 'solo'}.
 Singer: ${profileText(profile)}
 
@@ -60,7 +98,7 @@ export const SECTION_SYSTEM = `You are the songwriter inside SongMate. You rewri
 
 export function sectionUserPrompt(song: Song, section: LyricLine['section'], instruction?: string): string {
   const lines = song.lines.map((l) => `${l.section === section ? '>>' : '  '} [${l.section}] (${l.part}) ${l.text}`).join('\n');
-  return `Song "${song.title}" (${song.language}, ${song.mood} ${song.genre}, ${song.isDuet ? 'duet' : 'solo'}).
+  return `Song "${song.title}" (${song.language}, ${song.mood} ${GENRE_WORDS[song.genre] ?? song.genre}${song.light ? ', light and soft' : ''}, ${song.isDuet ? 'duet' : 'solo'}).${GHAZAL_GENRES.includes(song.genre) ? ' It is a ghazal: keep the radif and qafia of the other couplets.' : ''}
 Original thoughts: <thoughts>${song.thoughts}</thoughts>
 
 Full lyrics (lines marked >> are the ${section} to rewrite):

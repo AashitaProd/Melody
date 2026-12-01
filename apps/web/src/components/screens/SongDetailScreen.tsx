@@ -14,7 +14,7 @@ import {
   defaultChoice,
   formatDate,
   formatShift,
-  GENRE_LABEL,
+  styleLabel,
   groupSections,
   keyAfter,
   melodyRange,
@@ -90,7 +90,7 @@ function Detail({ song }: { song: Song }) {
             <p className="mt-2 line-clamp-2 max-w-xl text-muted">“{song.thoughts}”</p>
             <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted">
               <span>{cap(song.mood)}</span>
-              <span>{GENRE_LABEL[song.genre]}</span>
+              <span>{styleLabel(song)}</span>
               <span>{cap(song.language)}</span>
               <span className="flex items-center gap-1">
                 <KeyRound className="size-3.5" /> <span className="font-mono tabular-nums">{song.key}</span>

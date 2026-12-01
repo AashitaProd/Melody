@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AceStepClient, AceStepMusicProvider, keyScale, lyricsText, parseJsonLenient, text2musicParams } from '../src/music/acestep.ts';
+import { AceStepClient, AceStepMusicProvider, caption, keyScale, lyricsText, parseJsonLenient, text2musicParams } from '../src/music/acestep.ts';
+import { lyricsUserPrompt, sectionUserPrompt } from '../src/ai/prompts.ts';
+import { CreateSongInputSchema } from '../src/schemas.ts';
 import { StemSplitClient } from '../src/music/split.ts';
 import { MemoryStorage } from '../src/storage/storage.ts';
 import { loadConfig } from '../src/config.ts';
@@ -117,6 +119,56 @@ test('mapping: language, key, duration and lyric tags', () => {
 
   const solo = mockSongs.find((s) => !s.isDuet)!;
   assert.doesNotMatch(lyricsText(solo), / - (male|female)/);
+});
+
+test('style: ghazal styles, rhythm and the light feel reach the caption and time signature', () => {
+  const base = { thoughts: 'old letters', mood: 'nostalgic', language: 'hindi', isDuet: false, tempo: 'slow' } as const;
+  const make = (extra: Partial<Song> & Pick<Song, 'genre'>) => ({ ...draftSong({ ...base, genre: extra.genre }), ...extra });
+
+  // Plain genres: 4/4, no rhythm words, as before.
+  const pop = text2musicParams(make({ genre: 'pop' }));
+  assert.equal(pop.time_signature, '4');
+  assert.equal(pop.prompt, 'catchy pop, nostalgic mood, expressive lead vocal, Hindi lyrics');
+
+  // Each ghazal style has its own arrangement; auto picks the style's taal.
+  const classical = text2musicParams(make({ genre: 'ghazal' }));
+  assert.match(String(classical.prompt), /^classical ghazal, harmonium, tabla, sarangi.*dadra taal/);
+  assert.equal(classical.time_signature, '6');
+  assert.match(caption(make({ genre: 'filmiGhazal' })), /Bollywood film ghazal.*dadra taal/);
+  assert.match(caption(make({ genre: 'modernGhazal' })), /modern ghazal, piano.*keherwa taal/);
+  assert.equal(text2musicParams(make({ genre: 'sufiGhazal' })).time_signature, '4');
+
+  // A chosen rhythm wins over the genre default.
+  assert.equal(text2musicParams(make({ genre: 'ghazal', rhythm: 'waltz' })).time_signature, '3');
+  assert.equal(text2musicParams(make({ genre: 'pop', rhythm: 'dadra' })).time_signature, '6');
+  assert.match(caption(make({ genre: 'rock', rhythm: 'swing' })), /^rock, electric guitars, live drums, swing feel/);
+  // ACE-Step only takes 2/3/4/6: rupak's 7 beats live in the caption alone.
+  const rupak = text2musicParams(make({ genre: 'ghazal', rhythm: 'rupak' }));
+  assert.equal('time_signature' in rupak, false);
+  assert.match(String(rupak.prompt), /rupak taal, 7-beat/);
+
+  // Light works with any genre.
+  assert.match(caption(make({ genre: 'edm', light: true })), /^EDM, .*light and soft arrangement, gentle intimate vocal/);
+  assert.doesNotMatch(caption(make({ genre: 'edm' })), /light and soft/);
+});
+
+test('style: create defaults, and the lyric prompts know the ghazal form, rhythm and feel', () => {
+  const input = CreateSongInputSchema.parse({ ...{ thoughts: 'old letters', mood: 'sad', genre: 'sufiGhazal', language: 'hindi', isDuet: false, tempo: 'slow' } });
+  assert.equal(input.rhythm, 'auto');
+  assert.equal(input.light, false);
+  assert.throws(() => CreateSongInputSchema.parse({ ...input, rhythm: 'bossa' }));
+  const song = draftSong(input);
+  assert.equal(song.rhythm, 'auto');
+  assert.equal(song.light, false);
+
+  const ghazal = lyricsUserPrompt({ ...input, rhythm: 'dadra', light: true });
+  assert.match(ghazal, /Genre: sufi ghazal\./);
+  assert.match(ghazal, /Rhythm: dadra taal/);
+  assert.match(ghazal, /Feel: light and soft/);
+  assert.match(ghazal, /radif/);
+  const pop = lyricsUserPrompt({ ...input, genre: 'pop' });
+  assert.doesNotMatch(pop, /radif|Rhythm:|Feel:/);
+  assert.match(sectionUserPrompt({ ...song, genre: 'ghazal', light: true }, 'verse'), /classical ghazal, light and soft.*radif/);
 });
 
 test('client: a poll whose log line breaks JSON escaping is repaired, valid escapes are kept', async () => {

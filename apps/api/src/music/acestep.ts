@@ -11,7 +11,7 @@
  *  - Every response is wrapped as { data, code, error, timestamp, extra }.
  *  - Optional auth: `Authorization: Bearer <ACESTEP_API_KEY>`.
  */
-import type { Language, Song } from '../shared.ts';
+import type { Genre, Language, Rhythm, Song } from '../shared.ts';
 import type { AudioStorage } from '../storage/storage.ts';
 import type { GeneratedAudio, GenerationProgress, MusicProvider } from './provider.ts';
 import { computePartGates } from '../duet.ts';
@@ -193,8 +193,41 @@ const GENRE_CAPTION: Record<Song['genre'], string> = {
   rock: 'rock, electric guitars, live drums',
   lofi: 'lo-fi, mellow beat, warm keys, vinyl texture',
   edm: 'EDM, synth leads, four-on-the-floor beat',
-  ghazal: 'ghazal, harmonium, tabla, sitar',
+  ghazal: 'classical ghazal, harmonium, tabla, sarangi, unhurried vocal with graceful ornaments',
+  filmiGhazal: 'Bollywood film ghazal, lush strings, bansuri flute, santoor, tabla, tender romantic vocal',
+  modernGhazal: 'modern ghazal, piano, soft synth pads, acoustic guitar, light tabla, smooth vocal',
+  sufiGhazal: 'sufi ghazal, harmonium, dholak, tabla, hand claps, soulful devotional vocal',
 };
+
+/**
+ * Each rhythm's words for the caption and its ACE-Step time signature. ACE-Step only takes 2, 3, 4
+ * or 6 (6/8), so rupak's 7-beat cycle is left to the caption.
+ */
+const RHYTHM_STYLE: Record<Exclude<Rhythm, 'auto'>, { caption: string; timeSignature?: string }> = {
+  keherwa: { caption: 'keherwa taal, 8-beat tabla groove', timeSignature: '4' },
+  dadra: { caption: 'dadra taal, lilting 6/8 tabla groove', timeSignature: '6' },
+  rupak: { caption: 'rupak taal, 7-beat tabla cycle' },
+  teentaal: { caption: 'teentaal, 16-beat tabla cycle', timeSignature: '4' },
+  straight: { caption: 'steady straight 4/4 beat', timeSignature: '4' },
+  swing: { caption: 'swing feel, shuffled groove', timeSignature: '4' },
+  waltz: { caption: '3/4 waltz feel', timeSignature: '3' },
+};
+
+/** What `auto` means per genre; genres not listed keep a plain 4/4 with no rhythm words. */
+const AUTO_RHYTHM: Partial<Record<Genre, Exclude<Rhythm, 'auto'>>> = {
+  ghazal: 'dadra',
+  filmiGhazal: 'dadra',
+  modernGhazal: 'keherwa',
+  sufiGhazal: 'keherwa',
+};
+
+const LIGHT_CAPTION = 'light and soft arrangement, gentle intimate vocal, sparse instrumentation, minimal percussion';
+
+/** The song's rhythm with `auto` resolved for its genre (undefined: plain 4/4). */
+export function songRhythm(song: Pick<Song, 'rhythm' | 'genre'>): Exclude<Rhythm, 'auto'> | undefined {
+  const r = song.rhythm ?? 'auto';
+  return r === 'auto' ? AUTO_RHYTHM[song.genre] : r;
+}
 
 const SECTION_TAG: Record<Song['lines'][number]['section'], string> = {
   intro: 'Intro',
@@ -214,11 +247,19 @@ export function keyScale(key: string): string {
   return `${m[1].toUpperCase()}${m[2]} ${m[3][0].toUpperCase()}${m[3].slice(1).toLowerCase()}`;
 }
 
-/** Style caption: genre, mood, voices. */
+/** Style caption: genre, rhythm, light feel, mood, voices. */
 export function caption(song: Song): string {
   const voices = song.isDuet ? 'male and female duet vocals, alternating lines' : 'expressive lead vocal';
   const lang = song.language === 'english' ? '' : `, ${song.language === 'hinglish' ? 'Hindi and English' : song.language[0].toUpperCase() + song.language.slice(1)} lyrics`;
-  return `${GENRE_CAPTION[song.genre]}, ${song.mood} mood, ${voices}${lang}`;
+  const rhythm = songRhythm(song);
+  const parts = [GENRE_CAPTION[song.genre] ?? song.genre, rhythm && RHYTHM_STYLE[rhythm].caption, song.light && LIGHT_CAPTION, `${song.mood} mood`, voices];
+  return `${parts.filter(Boolean).join(', ')}${lang}`;
+}
+
+/** ACE-Step time signature for the song, or undefined to let the model choose (rupak). */
+export function timeSignature(song: Song): string | undefined {
+  const rhythm = songRhythm(song);
+  return rhythm ? RHYTHM_STYLE[rhythm].timeSignature : '4';
 }
 
 /**
@@ -253,7 +294,7 @@ export function text2musicParams(song: Song): Record<string, unknown> {
     vocal_language: ACESTEP_LANGUAGE[song.language],
     bpm: Math.round(clamp(song.bpm, 30, 300)),
     key_scale: keyScale(song.key),
-    time_signature: '4',
+    ...(timeSignature(song) ? { time_signature: timeSignature(song) } : {}),
     audio_duration: Math.round(clamp(song.durationMs / 1000, 10, 600)),
     batch_size: 1,
     // WAV needs no ffmpeg on the GPU box (mp3, the server default, does). The stem splitter makes the MP3s.

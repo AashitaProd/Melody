@@ -101,15 +101,17 @@ With billing on, spends a song credit (see Billing) and returns 402 `out_of_cred
 Body: `CreateSongInput`, plus an optional `voiceProfile` (`VoiceProfile`), which is used to pick the key.
 ```json
 { "thoughts": "Missing my best friend who moved to Toronto", "mood": "nostalgic", "genre": "bollywood",
-  "language": "hinglish", "isDuet": true, "tempo": "slow", "voiceProfile": { "...": "optional" } }
+  "language": "hinglish", "isDuet": true, "tempo": "slow", "rhythm": "dadra", "light": true,
+  "voiceProfile": { "...": "optional" } }
 ```
+`genre` is `pop`, `bollywood`, `acoustic`, `rnb`, `rock`, `lofi`, `edm` or one of the ghazal styles: `ghazal` (classical), `filmiGhazal`, `modernGhazal` or `sufiGhazal`. `rhythm` (default `auto`) is `keherwa`, `dadra`, `rupak`, `teentaal`, `straight`, `swing` or `waltz`. `auto` picks dadra for classical and filmi ghazals, keherwa for modern and sufi ghazals, and plain 4/4 for everything else. `light: true` (default `false`) asks for a soft, sparse arrangement. All three go into the lyric prompt (ghazals are written as couplets with radif and qafia) and into the ACE-Step caption and time signature.
 Returns a `Song` with `status: "draft"`, id `song-<uuid>`, and lines built with `buildLines` (ids `<songId>-l<i>`, timings, melody notes). Every line has `part`. Solo songs are all `"both"`.
 In live mode Claude writes the title, the sectioned lyrics in the requested language (Hindi and Punjabi romanized, Hinglish mixed), the parts and the key. In mock mode the lyrics come from the shared `draftSong`, which is always English.
 
 ### `GET /api/songs` → `Song[]` (newest first) · `GET /api/songs/:id` → `Song` · `DELETE /api/songs/:id` → 204 (its takes and jobs go too)
 
 ### `PUT /api/songs/:id` → `Song`
-Send any subset of `title, key, bpm, mood, genre, language, isDuet, coverGradient, lines[{section,text,part}]`. Sending the whole `Song` back is fine: `id`, `status`, `audio` and `createdAt` are ignored, and so are line `id`/`startMs`/`notes`. When `lines` or `bpm` change, the server runs `relayoutSong`, so ids and timings are recomputed. If a `ready` song's lyrics, parts, bpm or duet flag change, it goes back to `draft` and loses its `audio`, so generate again.
+Send any subset of `title, key, bpm, mood, genre, rhythm, light, language, isDuet, coverGradient, lines[{section,text,part}]`. Sending the whole `Song` back is fine: `id`, `status`, `audio` and `createdAt` are ignored, and so are line `id`/`startMs`/`notes`. When `lines` or `bpm` change, the server runs `relayoutSong`, so ids and timings are recomputed. If a `ready` song's lyrics, parts, bpm or duet flag change, it goes back to `draft` and loses its `audio`, so generate again.
 
 ### `POST /api/songs/:id/regenerate-section` → `Song`
 `{ "section": "chorus", "instruction": "more hopeful" }`. Rewrites the **first** contiguous block of that section kind and keeps its part pattern. The song becomes `draft`.
@@ -200,7 +202,7 @@ Today's plan for the signed-in user, built from the stored voice profile and the
 
 `AceStepMusicProvider` (`src/music/acestep.ts`, `MUSIC_PROVIDER=acestep`) costs nothing per song:
 
-1. ACE-Step 1.5 turbo `text2music` renders the full song with vocals from our caption (genre, mood, voices, language), lyrics with `[Verse 1 - male]`-style tags, BPM, key and duration. Output is WAV, since MP3 would need ffmpeg on the GPU box.
+1. ACE-Step 1.5 turbo `text2music` renders the full song with vocals from our caption (genre, rhythm, light feel, mood, voices, language), lyrics with `[Verse 1 - male]`-style tags, BPM, key and duration. Output is WAV, since MP3 would need ffmpeg on the GPU box.
 2. The stem-split service (`apps/stem-split`, Demucs `htdemucs`) reads that WAV from ACE-Step on the box itself and splits it into backing and vocals. For duets the API sends `computePartGates` windows and gets back the vocal gated into a male track and a female track. All tracks come back as 192 kbps MP3s, about 1.8 MB for 74 s.
 3. The MP3s are stored with `AudioStorage` under `songs/<songId>/` as `full`, `instrumental`, `maleVocal` and `femaleVocal`. A solo song puts its whole vocal in `maleVocal` and leaves `femaleVocal` unset. The previous generation's files are deleted, and so are the files of a deleted song.
 4. When a singer changes key or tempo in the studio, `StemVariants` (`src/music/variants.ts`) renders the stems in that key and at that speed through stem-split `/shift` and caches them (see `POST /api/songs/:id/audio/variant`). Until they arrive, the client plays the synth backing.

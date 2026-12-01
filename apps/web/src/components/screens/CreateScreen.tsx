@@ -3,12 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Check, Loader2, User, Users } from "lucide-react";
-import { GENRES, LANGUAGES, MOODS, type CreateSongInput, type Genre, type Language, type Mood } from "@songmate/shared";
+import { Check, Feather, Loader2, User, Users } from "lucide-react";
+import { GENRES, LANGUAGES, MOODS, RHYTHMS, type CreateSongInput, type Genre, type Language, type Mood, type Rhythm } from "@songmate/shared";
 import { isOutOfCredits, newIdempotencyKey } from "@/lib/api";
 import { createDraft, creditsResetLabel, useAccount } from "@/lib/data";
 import { InlineError } from "@/components/ApiState";
-import { cap, GENRE_LABEL } from "@/lib/songs";
+import { cap, GENRE_LABEL, RHYTHM_LABEL } from "@/lib/songs";
 import { Button, Card, Chip, Notice, PageHeader, cx } from "@/components/ui";
 import { c, partColor } from "@/lib/theme";
 
@@ -49,6 +49,8 @@ export function CreateScreen() {
   const [language, setLanguage] = useState<Language>("english");
   const [tempo, setTempo] = useState<CreateSongInput["tempo"]>("medium");
   const [isDuet, setDuet] = useState(true);
+  const [rhythm, setRhythm] = useState<Rhythm>("auto");
+  const [light, setLight] = useState(false);
   const [busyStep, setBusyStep] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
   const run = useRef(0);
@@ -84,7 +86,7 @@ export function CreateScreen() {
     const id = ++run.current;
     setError(null);
     setBusyStep(0);
-    const input = { thoughts: thoughts.trim(), mood, genre, language, tempo, isDuet, ...(profile ? { voiceProfile: profile } : {}) };
+    const input = { thoughts: thoughts.trim(), mood, genre, language, tempo, isDuet, rhythm, light, ...(profile ? { voiceProfile: profile } : {}) };
     const sig = JSON.stringify(input);
     if (draftKey.current?.input !== sig) draftKey.current = { input: sig, key: newIdempotencyKey() };
     try {
@@ -177,6 +179,37 @@ export function CreateScreen() {
                   </Chip>
                 ))}
               </div>
+            </Field>
+            <Field label="Rhythm" hint={rhythm === "auto" ? "Ghazals get a dadra or keherwa taal" : RHYTHM_LABEL[rhythm].beat}>
+              <div className="flex flex-wrap gap-2">
+                {RHYTHMS.map((r) => (
+                  <Chip key={r} active={rhythm === r} onClick={() => setRhythm(r)} color={c.accent} title={RHYTHM_LABEL[r].beat}>
+                    {RHYTHM_LABEL[r].label}
+                    {r !== "auto" && <span className="font-mono text-[10px] text-faint tabular-nums">{RHYTHM_LABEL[r].beat}</span>}
+                  </Chip>
+                ))}
+              </div>
+            </Field>
+            <Field label="Feel">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={light}
+                onClick={() => setLight(!light)}
+                className={cx(
+                  "flex w-full items-center gap-3 rounded-lg border p-3.5 text-left transition-colors duration-150 sm:max-w-md",
+                  light ? "border-accent bg-card" : "border-line bg-elevated hover:border-line-strong",
+                )}
+              >
+                <Feather className={cx("size-4 shrink-0", light ? "text-accent" : "text-faint")} />
+                <span className="flex-1">
+                  <span className="block text-sm font-semibold">Light &amp; soft</span>
+                  <span className="block text-xs text-muted">Gentle vocals, a few instruments, little percussion. Works with any genre.</span>
+                </span>
+                <span className={cx("relative h-5 w-9 shrink-0 rounded-full transition-colors duration-150", light ? "bg-accent" : "bg-line-strong")}>
+                  <span className={cx("absolute top-0.5 size-4 rounded-full bg-white shadow transition-transform duration-150", light ? "translate-x-4" : "translate-x-0.5")} />
+                </span>
+              </button>
             </Field>
             <div className="grid gap-7 sm:grid-cols-2">
               <Field label="Language">

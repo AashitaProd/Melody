@@ -917,8 +917,30 @@ const genreLabel = {
   Genre.rock: 'Rock',
   Genre.lofi: 'Lo-fi',
   Genre.edm: 'EDM',
-  Genre.ghazal: 'Ghazal',
+  Genre.ghazal: 'Classical ghazal',
+  Genre.filmiGhazal: 'Filmi ghazal',
+  Genre.modernGhazal: 'Modern ghazal',
+  Genre.sufiGhazal: 'Sufi ghazal',
 };
+
+/// Rhythm picker labels: name and the cycle or meter shown under it.
+const rhythmLabel = {
+  Rhythm.auto: ('Auto', 'fits the genre'),
+  Rhythm.keherwa: ('Keherwa', '8 beats'),
+  Rhythm.dadra: ('Dadra', '6 beats · 6/8'),
+  Rhythm.rupak: ('Rupak', '7 beats'),
+  Rhythm.teentaal: ('Teentaal', '16 beats'),
+  Rhythm.straight: ('Straight', '4/4'),
+  Rhythm.swing: ('Swing', 'shuffle'),
+  Rhythm.waltz: ('Waltz', '3/4'),
+};
+
+/// "Filmi ghazal", plus the rhythm when chosen and "Light" for the soft feel.
+String styleLabel(Song song) => [
+  genreLabel[song.genre]!,
+  if (song.rhythm != Rhythm.auto) rhythmLabel[song.rhythm]!.$1,
+  if (song.light) 'Light',
+].join(' · ');
 
 const sectionLabel = {
   SectionKind.intro: 'Intro',

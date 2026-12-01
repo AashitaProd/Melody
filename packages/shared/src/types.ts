@@ -9,7 +9,24 @@ export type SectionKind = 'intro' | 'verse' | 'prechorus' | 'chorus' | 'bridge' 
 export type VoiceType = 'bass' | 'baritone' | 'tenor' | 'alto' | 'mezzo' | 'soprano';
 
 export type Mood = 'happy' | 'sad' | 'romantic' | 'energetic' | 'calm' | 'nostalgic' | 'hopeful';
-export type Genre = 'pop' | 'bollywood' | 'acoustic' | 'rnb' | 'rock' | 'lofi' | 'edm' | 'ghazal';
+/** `ghazal` is the classical ghazal; the other ghazal styles have their own arrangement. */
+export type Genre =
+  | 'pop'
+  | 'bollywood'
+  | 'acoustic'
+  | 'rnb'
+  | 'rock'
+  | 'lofi'
+  | 'edm'
+  | 'ghazal'
+  | 'filmiGhazal'
+  | 'modernGhazal'
+  | 'sufiGhazal';
+/**
+ * The groove the music is played in: Hindustani taals (keherwa 8, dadra 6, rupak 7, teentaal 16
+ * beats) or a western feel. `auto` lets the genre decide.
+ */
+export type Rhythm = 'auto' | 'keherwa' | 'dadra' | 'rupak' | 'teentaal' | 'straight' | 'swing' | 'waltz';
 export type Language = 'english' | 'hindi' | 'hinglish' | 'punjabi';
 
 /** One target note of the melody, used for the pitch line and scoring. */
@@ -41,6 +58,9 @@ export interface Song {
   key: string;
   durationMs: number;
   isDuet: boolean;
+  rhythm: Rhythm;
+  /** Light, soft arrangement: gentle vocals, few instruments, little percussion. */
+  light: boolean;
   createdAt: string;
   coverGradient: [string, string];
   lines: LyricLine[];
@@ -61,6 +81,10 @@ export interface CreateSongInput {
   language: Language;
   isDuet: boolean;
   tempo: 'slow' | 'medium' | 'fast';
+  /** Defaults to `auto`. */
+  rhythm?: Rhythm;
+  /** Defaults to false. */
+  light?: boolean;
 }
 
 export interface VoiceProfile {

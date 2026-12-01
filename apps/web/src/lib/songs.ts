@@ -6,6 +6,7 @@ import {
   transposeKey,
   VOICE_TYPE_RANGES,
   type Part,
+  type Rhythm,
   type SectionKind,
   type SingChoice,
   type Song,
@@ -37,8 +38,31 @@ export const GENRE_LABEL: Record<string, string> = {
   rock: "Rock",
   lofi: "Lo-fi",
   edm: "EDM",
-  ghazal: "Ghazal",
+  ghazal: "Classical ghazal",
+  filmiGhazal: "Filmi ghazal",
+  modernGhazal: "Modern ghazal",
+  sufiGhazal: "Sufi ghazal",
 };
+
+/** Rhythm picker labels; `beat` is the cycle or meter shown under the name. */
+export const RHYTHM_LABEL: Record<Rhythm, { label: string; beat: string }> = {
+  auto: { label: "Auto", beat: "fits the genre" },
+  keherwa: { label: "Keherwa", beat: "8 beats" },
+  dadra: { label: "Dadra", beat: "6 beats · 6/8" },
+  rupak: { label: "Rupak", beat: "7 beats" },
+  teentaal: { label: "Teentaal", beat: "16 beats" },
+  straight: { label: "Straight", beat: "4/4" },
+  swing: { label: "Swing", beat: "shuffle" },
+  waltz: { label: "Waltz", beat: "3/4" },
+};
+
+/** "Filmi ghazal", plus the rhythm when chosen and "Light" for the soft feel. */
+export function styleLabel(song: Pick<Song, "genre" | "rhythm" | "light">): string {
+  const parts = [GENRE_LABEL[song.genre] ?? song.genre];
+  if (song.rhythm && song.rhythm !== "auto") parts.push(RHYTHM_LABEL[song.rhythm]?.label ?? song.rhythm);
+  if (song.light) parts.push("Light");
+  return parts.join(" · ");
+}
 
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 

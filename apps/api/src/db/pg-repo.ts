@@ -60,6 +60,8 @@ function toSong(r: Row, lines: Row[]): Song {
     key: r.key,
     durationMs: r.duration_ms,
     isDuet: r.is_duet,
+    rhythm: r.rhythm ?? 'auto',
+    light: r.light ?? false,
     createdAt: iso(r.created_at),
     coverGradient: [r.cover_gradient[0], r.cover_gradient[1]],
     status: r.status,
@@ -268,14 +270,15 @@ export class PgRepo implements Repo {
     const a = song.audio ?? {};
     const { rowCount } = await c.query(
       `insert into songs (id, user_id, title, thoughts, mood, genre, language, bpm, key, duration_ms, is_duet, status, cover_gradient,
-                          audio_instrumental, audio_male_vocal, audio_female_vocal, audio_full, created_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+                          audio_instrumental, audio_male_vocal, audio_female_vocal, audio_full, created_at, rhythm, light)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
        on conflict (id) do update set
          title = excluded.title, thoughts = excluded.thoughts, mood = excluded.mood, genre = excluded.genre,
          language = excluded.language, bpm = excluded.bpm, key = excluded.key, duration_ms = excluded.duration_ms,
          is_duet = excluded.is_duet, status = excluded.status, cover_gradient = excluded.cover_gradient,
          audio_instrumental = excluded.audio_instrumental, audio_male_vocal = excluded.audio_male_vocal,
-         audio_female_vocal = excluded.audio_female_vocal, audio_full = excluded.audio_full
+         audio_female_vocal = excluded.audio_female_vocal, audio_full = excluded.audio_full,
+         rhythm = excluded.rhythm, light = excluded.light
        where songs.user_id = excluded.user_id`,
       [
         song.id,
@@ -296,6 +299,8 @@ export class PgRepo implements Repo {
         a.femaleVocal ?? null,
         a.full ?? null,
         song.createdAt,
+        song.rhythm ?? 'auto',
+        song.light ?? false,
       ],
     );
     if (!rowCount) throw new Error(`Song ${song.id} belongs to another user.`);
