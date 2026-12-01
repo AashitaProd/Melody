@@ -114,3 +114,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     billingEnabled: env.BILLING_ENABLED === '1' || env.BILLING_ENABLED === 'true',
   };
 }
+
+// own voice
+/** ffmpeg used to prepare own-voice references and gate converted duet vocals (FFMPEG_PATH; default: `ffmpeg` on PATH). */
+export function ffmpegPath(env: Record<string, string | undefined> = process.env): string {
+  return env.FFMPEG_PATH?.trim() || 'ffmpeg';
+}

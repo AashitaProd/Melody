@@ -1,0 +1,300 @@
+/** Create-song flow: lyric suggestions, drafting from the user's own lyrics, instruments, own voice. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { draftInput, makeApp, profile, sleep } from './helpers.ts';
+import { LiveAi, MockAi, type StructuredCaller } from '../src/ai/service.ts';
+import { lyricsUserPrompt, suggestUserPrompt, SUGGEST_SYSTEM, LYRICS_SYSTEM } from '../src/ai/prompts.ts';
+import { caption } from '../src/music/acestep.ts';
+import { CreateSongInputSchema } from '../src/schemas.ts';
+import { draftSong } from '../src/shared.ts';
+import type { Song, SongLyrics } from '../src/shared.ts';
+import type { GenerateOptions, MusicProvider } from '../src/music/provider.ts';
+
+const suggestBody = { thoughts: 'Late night drives with you, city lights', mood: 'romantic', genre: 'pop', language: 'english', isDuet: true } as const;
+
+// ---------- POST /api/songs/suggest ----------
+
+test('suggest: defaults to 4 takes, gives 5 when asked, each a different song', async () => {
+  const { call } = makeApp();
+  const four = await call('POST', '/api/songs/suggest', suggestBody);
+  assert.equal(four.status, 200, JSON.stringify(four.json));
+  assert.equal(four.json.suggestions.length, 4);
+
+  const five = await call('POST', '/api/songs/suggest', { ...suggestBody, count: 5 });
+  assert.equal(five.status, 200);
+  const takes = five.json.suggestions as SongLyrics[];
+  assert.equal(takes.length, 5);
+  assert.equal(new Set(takes.map((t) => t.title)).size, 5, 'distinct titles');
+  assert.equal(new Set(takes.map((t) => t.lines.find((l) => l.section === 'chorus')!.text)).size, 5, 'distinct hooks');
+  for (const t of takes) {
+    assert.ok(t.lines.length >= 4);
+    assert.ok(t.lines.some((l) => l.part === 'male') && t.lines.some((l) => l.part === 'female'), 'duet takes trade parts');
+    for (const l of t.lines) assert.ok(l.text.length > 0 && l.text.length <= 200);
+  }
+});
+
+test('suggest: solo takes are all "both"', async () => {
+  const { call } = makeApp();
+  const r = await call('POST', '/api/songs/suggest', { ...suggestBody, isDuet: false });
+  assert.equal(r.status, 200);
+  for (const t of r.json.suggestions as SongLyrics[]) assert.ok(t.lines.every((l) => l.part === 'both'));
+});
+
+test('suggest: validation errors', async () => {
+  const { call } = makeApp();
+  for (const bad of [
+    { ...suggestBody, count: 3 },
+    { ...suggestBody, count: 6 },
+    { ...suggestBody, count: 4.5 },
+    { ...suggestBody, thoughts: 'hi' },
+    { ...suggestBody, genre: 'polka' },
+    { ...suggestBody, mood: undefined },
+    { ...suggestBody, isDuet: 'yes' },
+  ]) {
+    const r = await call('POST', '/api/songs/suggest', bad);
+    assert.equal(r.status, 400, JSON.stringify(bad));
+    assert.equal(r.json.error.code, 'validation_error');
+  }
+  assert.equal((await call('POST', '/api/songs/suggest', '{nope')).status, 400);
+});
+
+// ---------- LiveAi.suggestLyrics (fake StructuredCaller, no real API calls) ----------
+
+type Take = { angle: string; title: string; lines: { section: string; part: string; text: string }[] };
+
+function take(i: number, lines = 8): Take {
+  const parts = ['male', 'male', 'female', 'female', 'both', 'both', 'male', 'female'];
+  return {
+    angle: `angle ${i}`,
+    title: `  Song   number ${i} `,
+    lines: Array.from({ length: lines }, (_, j) => ({ section: j < 4 ? 'verse' : 'chorus', part: parts[j % parts.length], text: ` take ${i}  line ${j} ` })),
+  };
+}
+
+function fakeCaller(suggestions: Take[]) {
+  const calls: Parameters<StructuredCaller>[0][] = [];
+  const caller = (async (c) => {
+    calls.push(c);
+    return c.schema.parse({ suggestions });
+  }) as StructuredCaller;
+  return { caller, calls };
+}
+
+test('LiveAi.suggestLyrics: one structured call, exactly `count` cleaned takes', async () => {
+  const { caller, calls } = fakeCaller([0, 1, 2, 3, 4, 5].map((i) => take(i)));
+  const ai = new LiveAi(caller, 'anthropic');
+  const out = await ai.suggestLyrics({ ...suggestBody, count: 5 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].label, 'suggest');
+  assert.equal(calls[0].system, SUGGEST_SYSTEM);
+  assert.match(calls[0].user, /Write exactly 5 different songs/);
+  assert.match(calls[0].user, /<thoughts>\nLate night drives/);
+  assert.equal(out.length, 5, 'extra takes are dropped');
+  assert.equal(out[0].title, 'Song number 0');
+  assert.equal(out[0].lines[0].text, 'take 0 line 0');
+  assert.deepEqual(
+    out[0].lines.map((l) => l.part),
+    ['male', 'male', 'female', 'female', 'both', 'both', 'male', 'female'],
+  );
+});
+
+test('LiveAi.suggestLyrics: solo forces "both"; too few usable takes is a clear 502', async () => {
+  const solo = await new LiveAi(fakeCaller([0, 1, 2, 3].map((i) => take(i))).caller).suggestLyrics({ ...suggestBody, isDuet: false, count: 4 });
+  assert.equal(solo.length, 4);
+  assert.ok(solo.every((t) => t.lines.every((l) => l.part === 'both')));
+
+  // 3 takes for 4 asked.
+  const few = new LiveAi(fakeCaller([0, 1, 2].map((i) => take(i))).caller);
+  await assert.rejects(few.suggestLyrics({ ...suggestBody, count: 4 }), (err: any) => err.status === 502 && err.code === 'ai_bad_output' && /only 3 of 4/.test(err.message));
+
+  // 5 takes, but one is too short and one repeats another's title: only 3 usable.
+  const dup = { ...take(9), title: 'Song Number 1!' };
+  const messy = new LiveAi(fakeCaller([take(0), take(1), take(2, 3), dup, take(3)].map((t) => t)).caller);
+  await assert.rejects(messy.suggestLyrics({ ...suggestBody, count: 5 }), /only 3 of 5/);
+});
+
+test('LiveAi.suggestLyrics through the endpoint', async () => {
+  const { caller } = fakeCaller([0, 1, 2, 3].map((i) => take(i)));
+  const { call } = makeApp({ ai: new LiveAi(caller) });
+  const r = await call('POST', '/api/songs/suggest', suggestBody);
+  assert.equal(r.status, 200);
+  assert.deepEqual(
+    r.json.suggestions.map((s: SongLyrics) => s.title),
+    ['Song number 0', 'Song number 1', 'Song number 2', 'Song number 3'],
+  );
+});
+
+test('suggest prompt: angles, language, duet format and the ghazal form', () => {
+  const pop = suggestUserPrompt({ ...suggestBody, language: 'hinglish', count: 4 });
+  assert.match(pop, /Write exactly 4 different songs/);
+  assert.match(pop, /1\. a memory.*\n2\. a direct letter.*\n3\. a promise.*\n4\. this exact moment/);
+  assert.doesNotMatch(pop, /\n5\. /);
+  assert.match(pop, /Hinglish/);
+  assert.match(pop, /duet \(male \+ female\)/);
+  assert.doesNotMatch(pop, /radif/);
+
+  const ghazal = suggestUserPrompt({ ...suggestBody, genre: 'sufiGhazal', language: 'hindi', isDuet: false, count: 5 });
+  assert.match(ghazal, /Genre: sufi ghazal\./);
+  assert.match(ghazal, /radif/);
+  assert.match(ghazal, /its own radif and qafia/);
+  assert.match(ghazal, /Format: solo/);
+
+  // Shared rules: the same line and duet rules as the single-song prompt.
+  for (const rule of ['Every line is one breath', 'Duet parts (every line gets a part)', 'For a solo song, every line is "both".']) {
+    assert.ok(SUGGEST_SYSTEM.includes(rule) && LYRICS_SYSTEM.includes(rule), rule);
+  }
+});
+
+test('MockAi suggestions use the thought and differ in title, hook and verses', async () => {
+  const takes = await new MockAi().suggestLyrics({ ...suggestBody, count: 5 });
+  assert.match(takes[0].lines[0].text, /late night drives with you/);
+  for (const key of [(t: SongLyrics) => t.title, (t: SongLyrics) => t.lines[0].text, (t: SongLyrics) => t.lines[5].text]) {
+    assert.equal(new Set(takes.map(key)).size, 5);
+  }
+});
+
+// ---------- POST /api/songs/draft with the user's lyrics, instruments, own voice ----------
+
+const myLyrics: SongLyrics = {
+  title: 'Highway Hymn',
+  lines: [
+    { section: 'verse', part: 'male', text: 'Headlights painting the road ahead' },
+    { section: 'verse', part: 'female', text: 'Radio humming the words we said' },
+    { section: 'chorus', part: 'both', text: 'Drive on, drive on, all night long' },
+    { section: 'chorus', part: 'both', text: 'You and me inside this song' },
+    { section: 'outro', part: 'female', text: 'Till the morning comes along' },
+  ],
+};
+
+test('draft with lyrics keeps the user\'s title and lines, adds timings and melody, saves instruments + ownVoice', async () => {
+  let wrote = 0;
+  const ai = new MockAi();
+  ai.writeSong = async (...args) => {
+    wrote++;
+    return MockAi.prototype.writeSong.apply(ai, args);
+  };
+  const { call } = makeApp({ ai });
+  assert.equal((await call('PUT', '/api/profile/voice', profile)).status, 200);
+  const r0 = await call('PUT', '/api/profile/voice', { ...profile, consentAudioUrl: 'http://test.local/api/media/consent/x.webm' });
+  assert.equal(r0.status, 200);
+
+  const r = await call('POST', '/api/songs/draft', { ...draftInput, lyrics: myLyrics, instruments: ['tabla', 'dholak', 'flute'], ownVoice: true });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const song = r.json as Song;
+  assert.equal(wrote, 0, 'the AI does not write lyrics when the user brings them');
+  assert.equal(song.title, 'Highway Hymn');
+  assert.deepEqual(
+    song.lines.map(({ section, part, text }) => ({ section, part, text })),
+    myLyrics.lines,
+  );
+  for (const l of song.lines) {
+    assert.ok(l.endMs > l.startMs, 'timed');
+    assert.ok(l.notes.length > 0, 'has melody');
+  }
+  for (let i = 1; i < song.lines.length; i++) assert.ok(song.lines[i].startMs >= song.lines[i - 1].endMs);
+  assert.deepEqual(song.instruments, ['tabla', 'dholak', 'flute']);
+  assert.equal(song.ownVoice, true);
+  assert.match(song.key, /^[A-G]#? (major|minor)$/);
+
+  const stored = (await call('GET', `/api/songs/${song.id}`)).json as Song;
+  assert.deepEqual(stored.instruments, ['tabla', 'dholak', 'flute']);
+  assert.equal(stored.ownVoice, true);
+  assert.equal(stored.title, 'Highway Hymn');
+});
+
+test('draft: defaults, and bad lyrics / instruments are rejected', async () => {
+  const { call } = makeApp();
+  const plain = await call('POST', '/api/songs/draft', draftInput);
+  assert.equal(plain.status, 201);
+  assert.deepEqual(plain.json.instruments, []);
+  assert.equal(plain.json.ownVoice, false);
+
+  for (const bad of [
+    { lyrics: { title: '', lines: myLyrics.lines } },
+    { lyrics: { title: 'x', lines: [] } },
+    { lyrics: { title: 'x', lines: [{ section: 'verse', part: 'male', text: '   ' }] } },
+    { lyrics: { title: 'x', lines: [{ section: 'hook', part: 'male', text: 'hi' }] } },
+    { instruments: ['kazoo'] },
+    { instruments: ['tabla', 'dholak', 'flute', 'sitar', 'piano', 'drums', 'bass', 'synth', 'guitar'] },
+  ]) {
+    const r = await call('POST', '/api/songs/draft', { ...draftInput, ...bad });
+    assert.equal(r.status, 400, JSON.stringify(bad));
+  }
+});
+
+test('draft with ownVoice but no voice recording is a 409', async () => {
+  const { call } = makeApp();
+  const none = await call('POST', '/api/songs/draft', { ...draftInput, ownVoice: true });
+  assert.equal(none.status, 409);
+  assert.equal(none.json.error.code, 'no_voice_recording');
+
+  // A profile without a consent recording (also when sent inline with the draft) is not enough.
+  assert.equal((await call('PUT', '/api/profile/voice', profile)).status, 200);
+  const inline = await call('POST', '/api/songs/draft', { ...draftInput, ownVoice: true, lyrics: myLyrics, voiceProfile: { ...profile, consentAudioUrl: 'http://test.local/api/media/consent/x.webm' } });
+  assert.equal(inline.status, 409);
+  assert.equal(inline.json.error.code, 'no_voice_recording');
+  assert.equal((await call('GET', '/api/songs')).json.length, 0, 'nothing created');
+});
+
+test('generate passes the consent recording to the provider for own-voice songs only', async () => {
+  const seen: (GenerateOptions | undefined)[] = [];
+  const provider: MusicProvider = {
+    name: 'spy',
+    async generate(_song, onProgress, opts) {
+      seen.push(opts);
+      await onProgress({ step: 'converting_voice', progress: 90 });
+      if (opts?.voiceReferenceUrl) throw new Error("Couldn't sing it in your voice: the voice service failed (HTTP 500).");
+      return { full: 'http://x/full.mp3', instrumental: 'http://x/i.mp3', maleVocal: 'http://x/v.mp3' };
+    },
+  };
+  const { call, app } = makeApp({ provider });
+  assert.equal((await call('PUT', '/api/profile/voice', profile)).status, 200);
+  const up = await app.request('/api/profile/voice/consent-audio', { method: 'PUT', body: new Uint8Array([1, 2, 3]), headers: { 'Content-Type': 'audio/webm' } });
+  assert.equal(up.status, 200);
+  const { consentAudioUrl } = await up.json();
+
+  const mine = (await call('POST', '/api/songs/draft', { ...draftInput, ownVoice: true })).json as Song;
+  const normal = (await call('POST', '/api/songs/draft', draftInput)).json as Song;
+  const job1 = (await call('POST', `/api/songs/${mine.id}/generate`)).json.jobId;
+  const job2 = (await call('POST', `/api/songs/${normal.id}/generate`)).json.jobId;
+  await sleep(30);
+  assert.deepEqual(seen.map((o) => o?.voiceReferenceUrl), [consentAudioUrl, undefined]);
+
+  const failed = (await call('GET', `/api/jobs/${job1}`)).json;
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error, /^Couldn't sing it in your voice: /);
+  assert.equal((await call('GET', `/api/jobs/${job2}`)).json.status, 'done');
+});
+
+// ---------- instruments in the caption and the lyric prompt ----------
+
+test('caption: chosen instruments replace the genre defaults; none leaves it unchanged', () => {
+  const base = { thoughts: 'old letters', mood: 'nostalgic', language: 'hindi', isDuet: false, tempo: 'slow' } as const;
+  const song = (extra: Partial<Song> & Pick<Song, 'genre'>): Song => ({ ...draftSong({ ...base, genre: extra.genre }), ...extra });
+
+  // Empty instruments: exactly the old captions.
+  assert.equal(caption(song({ genre: 'pop', instruments: [] })), 'catchy pop, nostalgic mood, expressive lead vocal, Hindi lyrics');
+  assert.equal(
+    caption(song({ genre: 'ghazal', instruments: [] })),
+    'classical ghazal, harmonium, tabla, sarangi, unhurried vocal with graceful ornaments, dadra taal, lilting 6/8 tabla groove, nostalgic mood, expressive lead vocal, Hindi lyrics',
+  );
+  assert.match(caption(song({ genre: 'lofi', instruments: [] })), /^lo-fi, mellow beat, warm keys, vinyl texture, /);
+
+  assert.equal(
+    caption(song({ genre: 'bollywood', instruments: ['tabla', 'dholak', 'flute'] })),
+    'Bollywood film song, featuring tabla, dholak and flute, nostalgic mood, expressive lead vocal, Hindi lyrics',
+  );
+  assert.match(caption(song({ genre: 'pop', instruments: ['piano'] })), /^catchy pop, featuring piano, nostalgic mood/);
+  assert.match(caption(song({ genre: 'ghazal', instruments: ['sitar', 'bass'] })), /^classical ghazal, featuring sitar and bass guitar, unhurried vocal/);
+  assert.match(caption(song({ genre: 'edm', instruments: ['synth', 'synth', 'drums'] })), /^EDM, featuring synth and drums, four-on-the-floor beat/);
+
+  // Light feel + many instruments: the light wording stays.
+  const busy = caption(song({ genre: 'rock', light: true, instruments: ['drums', 'guitar', 'bass', 'piano', 'strings', 'synth'] }));
+  assert.match(busy, /^rock, featuring drums, guitar, bass guitar, piano, strings and synth, light and soft arrangement, gentle intimate vocal, sparse instrumentation, minimal percussion, /);
+});
+
+test('lyric prompt: chosen instruments are mentioned, none adds nothing', () => {
+  const input = CreateSongInputSchema.parse({ ...draftInput });
+  assert.doesNotMatch(lyricsUserPrompt(input), /Instruments:/);
+  assert.match(lyricsUserPrompt({ ...input, instruments: ['tabla', 'dholak', 'flute'] }), /Instruments: tabla, dholak and flute;/);
+});
