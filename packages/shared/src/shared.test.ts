@@ -1,0 +1,61 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { detectPitch } from './pitch.ts';
+import { classifyVoice, hzToMidi, midiToHz, midiToName, bestTranspose, transposeKey } from './music.ts';
+import { scoreTake } from './scoring.ts';
+import { mockSongs, draftSong } from './mock.ts';
+import type { PitchSample } from './types.ts';
+
+function sine(hz: number, sr = 44100, n = 2048): Float32Array {
+  const b = new Float32Array(n);
+  for (let i = 0; i < n; i++) b[i] = 0.5 * Math.sin((2 * Math.PI * hz * i) / sr);
+  return b;
+}
+
+test('note maths', () => {
+  assert.equal(midiToName(60), 'C4');
+  assert.equal(midiToName(69), 'A4');
+  assert.equal(Math.round(hzToMidi(440)), 69);
+  assert.equal(Math.round(midiToHz(57)), 220);
+  assert.equal(transposeKey('G major', 2), 'A major');
+  assert.equal(transposeKey('C major', -1), 'B major');
+});
+
+test('YIN detects sung-range sine waves', () => {
+  for (const hz of [110, 196, 261.63, 440, 660]) {
+    const r = detectPitch(sine(hz), 44100);
+    assert.ok(r.hz != null, `no pitch for ${hz}`);
+    assert.ok(Math.abs(r.hz! - hz) / hz < 0.01, `expected ${hz}, got ${r.hz}`);
+  }
+  assert.equal(detectPitch(new Float32Array(2048), 44100).hz, null);
+});
+
+test('voice classification', () => {
+  assert.equal(classifyVoice(41, 63), 'bass');
+  assert.equal(classifyVoice(48, 72), 'tenor');
+  assert.equal(classifyVoice(60, 84), 'soprano');
+});
+
+test('transpose fits melody into range', () => {
+  assert.equal(bestTranspose(60, 72, 48, 60), -12);
+  assert.equal(bestTranspose(55, 65, 55, 65), 0);
+});
+
+test('perfect take scores high, silent take scores low', () => {
+  const song = mockSongs[0];
+  const perfect: PitchSample[] = [];
+  for (const l of song.lines) for (const n of l.notes) for (let t = n.startMs; t < n.startMs + n.durMs; t += 20) perfect.push({ tMs: t, hz: midiToHz(n.midi) });
+  const good = scoreTake(song.lines, perfect, 'male');
+  assert.ok(good.overall >= 85, `overall ${good.overall}`);
+  const silent = scoreTake(song.lines, perfect.map((s) => ({ ...s, hz: null })), 'male');
+  assert.ok(silent.overall < 20, `overall ${silent.overall}`);
+  assert.ok(silent.lines.every((l) => l.verdict === 'missed'));
+});
+
+test('draft song has parts and melody', () => {
+  const s = draftSong({ thoughts: 'Summer nights with friends', mood: 'happy', genre: 'pop', language: 'english', isDuet: true, tempo: 'medium' });
+  assert.ok(s.lines.some((l) => l.part === 'male'));
+  assert.ok(s.lines.some((l) => l.part === 'female'));
+  assert.ok(s.lines.every((l) => l.notes.length >= 3));
+  assert.equal(s.title, 'Summer Nights Friends');
+});

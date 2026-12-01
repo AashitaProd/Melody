@@ -1,0 +1,60 @@
+import { createApp } from '../src/app.ts';
+import { MemoryRepo } from '../src/repo.ts';
+import { JobRunner } from '../src/jobs.ts';
+import { MockAi } from '../src/ai/service.ts';
+import type { AiService } from '../src/ai/service.ts';
+import { MockMusicProvider } from '../src/music/mock.ts';
+import type { MusicProvider } from '../src/music/provider.ts';
+import type { Song } from '../src/shared.ts';
+import { MemoryStorage } from '../src/storage/storage.ts';
+
+export const BASE = 'http://test.local';
+
+export function makeApp(opts: { ai?: AiService; provider?: MusicProvider; songs?: Song[]; maxAudioBytes?: number; now?: () => Date } = {}) {
+  const repo = new MemoryRepo({ songs: opts.songs ?? [] });
+  const provider = opts.provider ?? new MockMusicProvider(BASE, 120);
+  const jobs = new JobRunner(repo, provider);
+  const ai = opts.ai ?? new MockAi();
+  const storage = new MemoryStorage(`${BASE}/api/media`);
+  const app = createApp({ repo, ai, jobs, config: { aiMode: ai.mode, musicProvider: 'mock' }, storage, maxAudioBytes: opts.maxAudioBytes, now: opts.now });
+  const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await app.request(path, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json', ...headers } : headers,
+      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+    });
+    const text = await res.text();
+    let json: any;
+    try {
+      json = text ? JSON.parse(text) : undefined;
+    } catch {
+      json = text;
+    }
+    return { status: res.status, headers: res.headers, json };
+  };
+  return { app, repo, storage, call };
+}
+
+export const draftInput = {
+  thoughts: 'Late night drives with you, city lights and the songs we shared',
+  mood: 'romantic',
+  genre: 'pop',
+  language: 'english',
+  isDuet: true,
+  tempo: 'medium',
+} as const;
+
+export const profile = {
+  userId: 'u1',
+  lowestMidi: 45,
+  highestMidi: 69,
+  comfortLowMidi: 47,
+  comfortHighMidi: 66,
+  voiceType: 'baritone',
+  stability: 62,
+  accuracy: 70,
+  consentVerified: true,
+  updatedAt: '2026-12-01T00:00:00.000Z',
+} as const;
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

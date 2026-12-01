@@ -1,0 +1,233 @@
+# SongMate API
+
+Backend for SongMate (see `/PLAN.md`): Hono on Node, zod validation, and Claude for lyrics and coaching. All request and response bodies use the `@songmate/shared` types (`Song`, `LyricLine`, `Take`, `TakeScore`, `VoiceProfile`, `Exercise`, …).
+
+```bash
+npm install          # from the repo root
+npm run api          # = npm run dev -w api → http://localhost:8787 (tsx watch)
+npm test -w api      # node:test via tsx (Postgres tests need TEST_DATABASE_URL, see below)
+npm run typecheck -w api
+npm run db:migrate -w api   # apply db/migrations to DATABASE_URL (the server also does this on start)
+```
+
+**Mock mode is the default.** It makes no Claude or ElevenLabs calls and costs nothing. See [Live mode](#live-mode).
+
+## Environment
+
+Copy `.env.example` to `.env`. The server loads it on start.
+
+| Var | Default | Meaning |
+|---|---|---|
+| `PORT` | `8787` | Listen port |
+| `PUBLIC_BASE_URL` | `http://localhost:$PORT` | Base for the mock audio URLs. Use your LAN IP for phones and emulators, e.g. `http://192.168.1.20:8787` (Android emulator: `http://10.0.2.2:8787`). |
+| `AI_MODE` | `mock` | `mock` uses the shared `draftSong` and rule-based coaching. `live` uses the LLM picked by `AI_PROVIDER`. |
+| `AI_PROVIDER` | `anthropic` | `anthropic` = Claude (`claude-opus-5-5`); `openai` = OpenAI Responses API with strict JSON-schema output (`src/ai/openai.ts`). |
+| `ANTHROPIC_API_KEY` | – | Required for `live` with `anthropic`. Without credentials the server warns and stays in mock mode. |
+| `OPENAI_API_KEY` | – | Required for `live` with `openai`. Without it the server warns and stays in mock mode. |
+| `OPENAI_MODEL` | `gpt-6-luna` | Any OpenAI model that supports structured outputs and `reasoning.effort`. `gpt-6-luna` is the cheapest; `gpt-6.2-sol` writes better lyrics at 20x the price. (`gpt-5*` shuts down 2026-12-11.) |
+| `MUSIC_PROVIDER` | `mock` | `mock` simulates generation in about 6 s and serves synthesized WAVs. `acestep` renders real songs on a self-hosted GPU box (see [Music generation](#music-generation)); it needs `ACESTEP_URL` and `STEM_SPLIT_URL` or falls back to mock. `elevenlabs` is a skeleton: jobs fail with "not implemented". |
+| `ACESTEP_URL` / `ACESTEP_API_KEY` | – | ACE-Step 1.5 API server (`acestep-api`), e.g. `http://gpu-box:8001`; the key only if the server runs with one |
+| `STEM_SPLIT_URL` / `STEM_SPLIT_API_KEY` | – | Stem-split service (`apps/stem-split`) on the same box, e.g. `http://gpu-box:8002` |
+| `ELEVENLABS_API_KEY` | – | For the future ElevenLabs provider |
+| `DATABASE_URL` | – | Postgres, e.g. `postgres://localhost:5432/songmate` (`createdb songmate` first). Empty: data lives in memory and resets on restart. |
+| `SEED_DEMO_DATA` | `1` | Gives the guest user `song-1..3` from `mockSongs` (status `ready`, with mock audio URLs) when the guest has no songs. Set `0` to start empty. |
+| `STORAGE` | `local` | Where uploaded take audio goes. `local` = files under `STORAGE_DIR`, served by `GET /api/media/*`. `s3` = S3 or Cloudflare R2 (needs the `S3_*` vars; if bucket or keys are missing the server warns and uses `local`). |
+| `STORAGE_DIR` | `apps/api/data/uploads` | Directory for `local` storage (gitignored). |
+| `MAX_AUDIO_MB` | `20` | Upload limit for one take recording. |
+| `BILLING_ENABLED` | off | `1` enforces song credits (free plan: 3 a day). Off, everything is free: songs cost 0 and `billing.enabled` is `false`. |
+| `S3_ENDPOINT` | – | S3-compatible endpoint, e.g. `https://<account-id>.r2.cloudflarestorage.com` for R2 (bucket goes in the path). Empty = AWS S3 (`https://<bucket>.s3.<region>.amazonaws.com`). |
+| `S3_REGION` | `auto` with an endpoint, else `us-east-1` | SigV4 signing region (`auto` for R2). |
+| `S3_BUCKET` | – | Bucket name |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | – | Credentials (R2: an API token with Object Read & Write on the bucket). |
+| `S3_PUBLIC_BASE_URL` | – | Public prefix for objects (R2 custom domain or `https://pub-….r2.dev`, CloudFront). Empty: the bucket stays private and the API proxies objects at `<PUBLIC_BASE_URL>/api/media/<key>`. |
+
+## Errors
+
+Every error uses the same shape:
+
+```json
+{ "error": { "code": "validation_error", "message": "Some fields are missing or invalid.",
+             "details": [{ "path": "thoughts", "message": "Tell us a little more (at least 3 characters)." }] } }
+```
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `validation_error` (with `details`), `invalid_json`, `section_not_found`, `no_lyrics` | Bad input |
+| 401 | `invalid_credentials` | Wrong email or password |
+| 402 | `out_of_credits` (`details`: the `billing` object) | `POST /api/songs/draft` on the free plan with no credits left today |
+| 409 | `idempotency_key_used` | `POST /api/songs/draft` replayed with an `Idempotency-Key` whose song has since been deleted |
+| 401 | `invalid_token` | Bearer token unknown, expired or logged out. Drop it and sign in again (or continue as guest). |
+| 404 | `not_found` | Unknown song, job, take, exercise or route, or one that belongs to another user |
+| 409 | `song_generating` | Editing a song while its job runs |
+| 409 | `email_taken` | Sign-up with an email that already has an account |
+| 409 | `no_voice_profile` | `GET /api/coach/plan` or a consent audio upload before the voice test |
+| 400 | `empty_audio` | Take or consent audio upload with an empty body |
+| 413 | `payload_too_large` | Body over 5 MB (take and consent audio: over `MAX_AUDIO_MB`) |
+| 415 | `unsupported_media_type` | Take or consent audio upload that isn't an accepted audio type |
+| 422 | `ai_refused` | Claude declined the request. The message is user-friendly and can be shown as is. |
+| 422 | `not_enough_voice` | Voice test had fewer than 2 steady held notes |
+| 502 | `ai_bad_output`, `ai_auth`, `ai_error` | Claude answer unusable, or server misconfigured |
+| 502 | `storage_error` | Audio storage (disk / S3 / R2) failed. Retry later. |
+| 503 | `ai_busy` (+ `Retry-After` header), `ai_unavailable` | Rate limited, overloaded or unreachable. Retry later. |
+
+## Endpoints
+
+### Users and auth
+Send `Authorization: Bearer <token>` after signing in. **Without a token every request acts as the shared guest user** (`isGuest: true`), so the apps work before sign-up; the demo songs belong to the guest. All data (songs, takes, jobs, voice profile, plan) is per user: other users' ids return 404. Passwords are hashed with scrypt; only sha256(token) is stored; sessions last 30 days.
+
+- `POST /api/auth/signup` `{ email, password (≥ 8), displayName? }` → 201 `{ token, user }`
+- `POST /api/auth/login` `{ email, password }` → `{ token, user }`
+- `POST /api/auth/logout` → 204 (ends the session of the token sent)
+- `GET /api/me` → `{ user: { id, email, displayName, plan, songCredits, streakDays, isGuest }, voiceProfile: VoiceProfile | null, billing }`
+- `GET /api/billing` → `billing` alone: `{ plan, songCredits, unlimited, songCost, canCreateSong, dailyFreeCredits, creditsResetAt }`
+- `PUT /api/profile/voice` → `VoiceProfile`. Body: the `profile` from `/api/voice/analyze` (or any VoiceProfile fields; `userId` and `updatedAt` are set by the server). Draft, take and plan endpoints use the stored profile when the body has none. After each take, `accuracy` becomes the average pitch score of the last 10 takes.
+- `DELETE /api/profile/voice` → 204. Also deletes the stored consent recording.
+- `GET /api/progress?days=14` → `ProgressPoint[]`, one per day with takes (oldest first): `accuracy` = mean take pitch score, `minutes` = sung time, `rangeSemitones` from the voice profile.
+
+### Billing (src/billing.ts)
+**Off by default (`BILLING_ENABLED` unset): everything is free.** Songs cost 0, nobody gets a 402, and `billing.enabled` is `false` so clients hide credit counts and upgrade prompts. The rules below apply once `BILLING_ENABLED=1`.
+
+No payment provider yet; the plan changes only in the database (`Repo.setPlan`, the hook for a future payment webhook).
+- **Creating a song costs 1 credit on the free plan, 0 on Pro.** The credit is spent by `POST /api/songs/draft`, atomically with saving the song (Postgres: the user row is locked; a `credit_events` row ties the charge to the song). A failed AI call spends nothing.
+- **One charge per song.** Editing, `regenerate-section` and (re)generating the song's music are free. Deleting a song doesn't refund it.
+- **Retries:** send `Idempotency-Key: <uuid>` with the draft. A repeat with the same key (even concurrently, even at 0 credits) returns the first song with 200 and `Idempotent-Replayed: true`, without writing or paying again. Keys are per user.
+- **Free credits top up to 3 at 00:00 UTC** (not cumulative: a bigger balance is kept as is). `songCredits` in responses is always the balance after today's top-up.
+
+### `GET /health`
+`{ "ok": true, "aiMode": "mock", "musicProvider": "mock", "time": "…" }`
+
+### `POST /api/songs/draft` → 201 `Song`
+With billing on, spends a song credit (see Billing) and returns 402 `out_of_credits` when none are left. Optional `Idempotency-Key` header.
+Body: `CreateSongInput`, plus an optional `voiceProfile` (`VoiceProfile`), which is used to pick the key.
+```json
+{ "thoughts": "Missing my best friend who moved to Toronto", "mood": "nostalgic", "genre": "bollywood",
+  "language": "hinglish", "isDuet": true, "tempo": "slow", "voiceProfile": { "...": "optional" } }
+```
+Returns a `Song` with `status: "draft"`, id `song-<uuid>`, and lines built with `buildLines` (ids `<songId>-l<i>`, timings, melody notes). Every line has `part`. Solo songs are all `"both"`.
+In live mode Claude writes the title, the sectioned lyrics in the requested language (Hindi and Punjabi romanized, Hinglish mixed), the parts and the key. In mock mode the lyrics come from the shared `draftSong`, which is always English.
+
+### `GET /api/songs` → `Song[]` (newest first) · `GET /api/songs/:id` → `Song` · `DELETE /api/songs/:id` → 204 (its takes and jobs go too)
+
+### `PUT /api/songs/:id` → `Song`
+Send any subset of `title, key, bpm, mood, genre, language, isDuet, coverGradient, lines[{section,text,part}]`. Sending the whole `Song` back is fine: `id`, `status`, `audio` and `createdAt` are ignored, and so are line `id`/`startMs`/`notes`. When `lines` or `bpm` change, the server runs `relayoutSong`, so ids and timings are recomputed. If a `ready` song's lyrics, parts, bpm or duet flag change, it goes back to `draft` and loses its `audio`, so generate again.
+
+### `POST /api/songs/:id/regenerate-section` → `Song`
+`{ "section": "chorus", "instruction": "more hopeful" }`. Rewrites the **first** contiguous block of that section kind and keeps its part pattern. The song becomes `draft`.
+
+### `POST /api/songs/:id/generate` → 202 `{ jobId, status, existing }`
+Starts music generation. The song becomes `generating`. If a job is already running for the song, its `jobId` comes back with `existing: true`.
+
+### `GET /api/jobs/:id` → `JobView`
+```json
+{ "id": "job-…", "songId": "song-…", "status": "running", "progress": 63, "step": "recording_voices" }
+{ "id": "job-…", "songId": "song-…", "status": "done", "progress": 100, "step": "done", "song": { "status": "ready", "audio": {
+    "instrumental": "http://localhost:8787/api/audio/mock/song-…/instrumental.wav",
+    "full": "…/full.wav", "maleVocal": "…/male.wav", "femaleVocal": "…/female.wav" } } }
+```
+`status`: `queued | running | done | failed` (with `error` when failed; the song returns to `draft`). `step`: `composing → recording_voices → splitting_parts → done`. Progress only goes up. Poll about once a second.
+
+### `GET /api/audio/mock/:songId/{instrumental|full|male|female}.wav`
+Small synthesized 8 kHz WAVs: a click track, plus sine-tone guide vocals that follow each line's melody. The male and female tracks are gated per part by the duet gating function. They are placeholders for the real audio.
+
+### `POST /api/voice/analyze` → analysis + `profile`
+`{ "samples": [{ "tMs": 0, "hz": 110.2 }, { "tMs": 10, "hz": null }, …] }` (raw pitch-detector output from the voice test, up to 90k samples).
+```json
+{ "lowestMidi": 43, "highestMidi": 64, "comfortLowMidi": 45, "comfortHighMidi": 61, "voiceType": "bass",
+  "stability": 100, "rangeSemitones": 21,
+  "notes": { "lowest": "G2", "highest": "E4", "comfortLow": "A2", "comfortHigh": "C#4" },
+  "heldNotes": 7, "voicedMs": 4800,
+  "profile": { "userId": "local", "lowestMidi": 43, "...": "a VoiceProfile with accuracy 0, consentVerified false" } }
+```
+Only steady held notes (≥ 200 ms, within ±0.75 semitone) count, so slides, cracks and blips are ignored. An isolated top or bottom note more than 9 semitones from the rest (octave errors) is dropped. The comfort range is inset about 8% at the bottom and 12% at the top. `voiceType` comes from `classifyVoice`.
+
+### `POST /api/takes` → 201 `Take`
+```json
+{ "songId": "song-…", "choice": "male", "transpose": 0, "samples": [{ "tMs": 5100, "hz": 196.0 }],
+  "durationMs": 61000, "voiceProfile": { "...": "optional, improves live tips" }, "audioUrl": "optional" }
+```
+`samples` use the song timeline (ms from song start, before tempo changes). The take is scored with the shared `scoreTake(song.lines, samples, choice, transpose)` and stored. In live mode Claude replaces `score.tips` with 2–3 personalised tips. If that call fails, the rule-based tips stay and the take is still saved.
+
+### `GET /api/takes?songId=…` → `Take[]` (newest first; omit `songId` for all) · `GET /api/takes/:id` → `Take`
+Stored takes also carry `transpose`.
+
+### `PUT /api/takes/:id/audio` → `Take` (also `POST`)
+Uploads (or replaces) the take's recording and sets its `audioUrl`. Same auth as the other take routes: another user's take is a 404. Send either
+- the raw bytes with an audio `Content-Type` (`curl -X PUT --data-binary @take.webm -H 'Content-Type: audio/webm' …`), or
+- `multipart/form-data` with the file in an `audio` (or `file`) field.
+
+Accepted types (parameters like `;codecs=opus` are ignored): `audio/webm`, `audio/ogg`, `audio/opus`, `audio/mp4`, `audio/x-m4a`, `audio/aac`, `audio/mpeg`, `audio/wav` (`audio/wave`, `audio/x-wav`), `audio/flac`. Limit `MAX_AUDIO_MB` (default 20 MB). Each upload gets a new key `takes/<takeId>-<stamp>.<ext>`; the previous object is deleted. Deleting a song deletes its takes' audio too.
+
+### `PUT /api/profile/voice/consent-audio` → `VoiceProfile` (also `POST`)
+Uploads (or replaces) the voice test's consent recording (the user reading the consent phrase) and sets the stored profile's `consentAudioUrl`. Same bodies (raw audio or multipart `audio`/`file` field), accepted types, `MAX_AUDIO_MB` limit and errors (400 `empty_audio`, 413, 415, 502 `storage_error`) as take audio. 409 `no_voice_profile` until `PUT /api/profile/voice` has saved a profile, so upload after saving it. Each upload gets a new key `consent/<userId>-<stamp>.<ext>` and the previous recording is deleted; `DELETE /api/profile/voice` deletes it too. `PUT /api/profile/voice` keeps the stored `consentAudioUrl` when the body has none (or `null`), so a re-test doesn't lose it.
+```
+curl -X PUT --data-binary @consent.wav -H 'Content-Type: audio/wav' -H "Authorization: Bearer $TOKEN" http://localhost:8787/api/profile/voice/consent-audio
+```
+
+### `GET /api/media/<key>`
+Serves stored audio (local storage, or S3/R2 without `S3_PUBLIC_BASE_URL`) with its content type and single `Range` support (206 / 416), so `<audio>` can seek. Unscoped like the mock audio, because players send no token; take keys contain the take's random id, consent keys (`consent/…`) the user's id and an upload timestamp.
+
+### `GET /api/coach/plan` → `Exercise[]` · `PATCH /api/exercises/:id` `{ done }` → `Exercise`
+Today's plan for the signed-in user, built from the stored voice profile and the last 20 takes on the first request of the day and stored (`done: false`). Later requests return the same plan; `?refresh=1` rebuilds it. 409 `no_voice_profile` before the voice test.
+
+### `POST /api/coach/plan` → `Exercise[]` (stateless)
+`{ "profile": VoiceProfile, "recentTakes": Take[] }` (up to 50). The tricky spots come from the takes' `score.trickySpots`. Mock mode uses deterministic rules: warm-up, pitch match, breath work (if stability is below 70 or there are 2+ late or missed lines), up to 2 tricky-spot drills, and range work one semitone past the comfortable top. Live mode lets Claude write the plan; the server then drops invented line ids and attaches the `notes`. `notes` are always generated for the comfortable range; tricky-spot notes are the line's melody, starting at 0 ms.
+
+## Live mode
+
+1. Put `ANTHROPIC_API_KEY=…` and `AI_MODE=live` in `apps/api/.env`, then restart. `/health` should report `"aiMode": "live"`. **Every draft, section rewrite, take and plan is now a paid call.**
+2. Calls go to `client.beta.messages.parse` with:
+   - `model: "claude-opus-5-5"`
+   - structured output from Zod (`betaZodOutputFormat`)
+   - `output_config.effort`: medium for lyrics and plans, low for take tips
+   - the `server-side-fallback-2026-07-01` beta with `fallbacks: "default"`
+   - no `thinking` param and no prefill
+
+   Prompts are in `src/ai/prompts.ts`. The user's text is wrapped in tags and treated as material, not instructions.
+3. Errors map as in the table above. A refusal is a 422 `ai_refused` with a friendly message.
+
+`test/live.test.ts` covers the live path with a real SDK client whose `fetch` is stubbed. No network calls are made.
+
+## Music generation
+
+`src/music/provider.ts` defines the `MusicProvider` interface. `MockMusicProvider` is the default.
+
+`AceStepMusicProvider` (`src/music/acestep.ts`, `MUSIC_PROVIDER=acestep`) costs nothing per song:
+
+1. ACE-Step 1.5 turbo `text2music` renders the full song with vocals from our caption (genre, mood, voices, language), lyrics with `[Verse 1 - male]`-style tags, BPM, key and duration. Output is WAV, since MP3 would need ffmpeg on the GPU box.
+2. The stem-split service (`apps/stem-split`, Demucs `htdemucs`) reads that WAV from ACE-Step on the box itself and splits it into backing and vocals. For duets the API sends `computePartGates` windows and gets back the vocal gated into a male track and a female track. All tracks come back as 192 kbps MP3s, about 1.8 MB for 74 s.
+3. The MP3s are stored with `AudioStorage` under `songs/<songId>/` as `full`, `instrumental`, `maleVocal` and `femaleVocal`. A solo song puts its whole vocal in `maleVocal` and leaves `femaleVocal` unset. The previous generation's files are deleted, and so are the files of a deleted song.
+
+Measured on an RTX 5060 Ti: a 74 s Hinglish duet takes well under a minute end to end (split about 7 s). Known limitation: ACE-Step doesn't follow our planned line timings (2 bars per line) exactly, so duet gating can cut a line early or late, and the karaoke lyrics drift.
+ `ElevenLabsMusicProvider` (`src/music/elevenlabs.ts`) builds the documented `/v1/music/detailed` composition-plan request and the `/v1/music/stem-separation` request but never sends them. The header comment lists what was verified in the ElevenLabs docs and the `TODO(elevenlabs)` items that still need checking. The duet split (`src/duet.ts`, `computePartGates`) turns the vocal stem duration and the line timings into male and female gate windows. "Both" lines go to both tracks, and padding never reaches into the other part's lines.
+
+## Storage
+
+`Repo` (`src/repo.ts`) is the storage boundary; every user-owned call takes the user id. `PgRepo` (`src/db/pg-repo.ts`) is used when `DATABASE_URL` is set, `MemoryRepo` otherwise (and in most tests). The schema is `db/migrations/0001_init.sql`: users, sessions, voice_profiles, songs + song_lines, takes, exercises, jobs. Migrations are plain SQL files applied in name order and recorded in `schema_migrations`; add `0002_….sql` for changes, never edit an applied one. (`supabase/` holds the earlier Supabase draft of the schema and is no longer used.)
+
+Take recordings go through `AudioStorage` (`src/storage/`): `LocalDiskStorage` by default, `S3Storage` for S3 / Cloudflare R2 (SigV4 signed with `node:crypto` + `fetch`, no SDK; `src/storage/sigv4.ts`, checked against AWS's published examples in `test/storage.test.ts`, which stubs `fetch`). The URL is stored in `takes.audio_url` (already in `0001_init.sql`); voice-test consent recordings go to the same storage under `consent/` and their URL is in `voice_profiles.consent_audio_url` (`0003_consent_audio.sql`). Generated song tracks still use provider/mock URLs.
+
+**Switching to R2:** create a bucket and an R2 API token (Object Read & Write), then set `STORAGE=s3`, `S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and optionally `S3_PUBLIC_BASE_URL` (bucket's public r2.dev URL or custom domain), and restart. Without a public URL the API proxies `GET /api/media/*` from the bucket. Existing local uploads aren't migrated: their URLs keep pointing at `/api/media/…`, which then reads from the bucket, so copy `data/uploads/takes/` into the bucket under `takes/` if you need them.
+
+Postgres tests: `createdb songmate_test && TEST_DATABASE_URL=postgres://localhost:5432/songmate_test npm test -w api`. **They drop and recreate the `public` schema of that database.**
+
+## Layout
+
+```
+src/index.ts          server entry (env, provider choice, seeding)
+src/app.ts            routes, auth middleware, CORS, error mapping
+src/auth.ts           password hashing, session tokens
+src/billing.ts        plan/credit rules, BillingInfo, out_of_credits error
+src/repo.ts           Repo interface + MemoryRepo
+src/db/               pg-repo.ts (Postgres Repo), migrate.ts, migrate-cli.ts
+src/schemas.ts        zod request schemas
+src/ai/               claude.ts (SDK call + error mapping), prompts.ts, service.ts (MockAi / LiveAi)
+src/coach.ts          rule-based plan, exercise notes, tricky spots
+src/voice.ts          voice-test analysis
+src/duet.ts           per-part gating
+src/jobs.ts           job runner
+src/music/            provider interface, mock provider, WAV synth, ACE-Step provider + stem-split client, ElevenLabs skeleton
+src/storage/          AudioStorage: local disk, S3/R2 (SigV4), in-memory for tests
+src/shared.ts         re-exports @songmate/shared (see note below)
+```
+
+Note: `packages/shared/package.json` has no `"type": "module"`, so a bare `import { … } from '@songmate/shared'` fails under Node and tsx with "does not provide an export named …". `src/shared.ts` imports the package's `src/*.ts` subpaths instead. Adding `"type": "module"` to the shared package would allow the bare import.

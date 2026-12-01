@@ -1,0 +1,651 @@
+import { randomUUID } from 'node:crypto';
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { cors } from 'hono/cors';
+import { bodyLimit } from 'hono/body-limit';
+import { z } from 'zod';
+import { bestTranspose, buildLines, draftSong, relayoutSong, scoreTake, transposeKey } from './shared.ts';
+import type { CreateSongInput, Exercise, ProgressPoint, Song, VoiceProfile } from './shared.ts';
+import type { Config } from './config.ts';
+import { EmailTakenError, GUEST_USER_ID } from './repo.ts';
+import type { Repo, StoredTake, User } from './repo.ts';
+import { hashPassword, hashToken, newSessionToken, SESSION_DAYS, verifyPassword } from './auth.ts';
+import type { JobRunner } from './jobs.ts';
+import type { AiService, LyricsDraft } from './ai/service.ts';
+import { firstBlock } from './ai/service.ts';
+import { collectTrickySpots } from './coach.ts';
+import { HttpError, notFound } from './errors.ts';
+import { analyzeVoice, NotEnoughVoiceError } from './voice.ts';
+import { billingDay, billingInfo, effectiveCredits, IDEMPOTENCY_KEY, OutOfCreditsError, outOfCreditsError } from './billing.ts';
+import { renderMockTrack } from './music/synth.ts';
+import type { MockTrack } from './music/synth.ts';
+import { AUDIO_TYPES, baseContentType, isValidKey, MEDIA_ROUTE_PREFIX, MemoryStorage } from './storage/storage.ts';
+import type { AudioStorage } from './storage/storage.ts';
+import { songAudioPrefix } from './music/acestep.ts';
+import {
+  CoachPlanBodySchema,
+  CreateTakeBodySchema,
+  DraftSongBodySchema,
+  ExercisePatchBodySchema,
+  LoginBodySchema,
+  RegenerateSectionBodySchema,
+  SaveVoiceProfileBodySchema,
+  SignupBodySchema,
+  UpdateSongBodySchema,
+  VoiceAnalyzeBodySchema,
+} from './schemas.ts';
+
+export interface AppDeps {
+  repo: Repo;
+  ai: AiService;
+  jobs: JobRunner;
+  config: Pick<Config, 'aiMode' | 'musicProvider'>;
+  /** Music provider name for /health. */
+  musicProviderName?: string;
+  /** Where uploaded take audio goes. Default: in-memory (tests). */
+  storage?: AudioStorage;
+  /** Upload limit for take audio. Default 20 MB. */
+  maxAudioBytes?: number;
+  /** Clock for billing days (tests move it). Default: real time. */
+  now?: () => Date;
+}
+
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const DEFAULT_MAX_AUDIO_BYTES = 20 * 1024 * 1024;
+/** PUT/POST /api/takes/:id/audio gets its own (larger) body limit. */
+const TAKE_AUDIO_PATH = /^\/api\/takes\/[^/]+\/audio\/?$/;
+/** PUT/POST /api/profile/voice/consent-audio: same limit as take audio. */
+const CONSENT_AUDIO_PATH = /^\/api\/profile\/voice\/consent-audio\/?$/;
+const isAudioUploadPath = (path: string) => TAKE_AUDIO_PATH.test(path) || CONSENT_AUDIO_PATH.test(path);
+
+/** Parses a single `bytes=a-b` / `bytes=a-` / `bytes=-n` range. null = no/ignored range, 'invalid' = 416. */
+function parseRange(header: string | undefined, size: number): { start: number; end: number } | null | 'invalid' {
+  const m = /^bytes=(\d*)-(\d*)$/.exec((header ?? '').trim());
+  if (!m || (!m[1] && !m[2])) return null; // missing, multi-range or malformed: send the whole file
+  let start: number;
+  let end: number;
+  if (!m[1]) {
+    const n = Number(m[2]);
+    if (n === 0) return 'invalid';
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  }
+  if (start >= size || start > end) return 'invalid';
+  return { start, end };
+}
+
+async function body<S extends z.ZodType>(c: Context, schema: S): Promise<z.infer<S>> {
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    throw new HttpError(400, 'invalid_json', 'Request body must be valid JSON.');
+  }
+  return schema.parse(raw);
+}
+
+function melodyRange(song: Song): { low: number; high: number } | undefined {
+  const midis = song.lines.flatMap((l) => l.notes.map((n) => n.midi));
+  return midis.length ? { low: Math.min(...midis), high: Math.max(...midis) } : undefined;
+}
+
+/** Song from the AI draft: shared draftSong() supplies bpm/cover/etc., buildLines() the timings and melody. */
+export function songFromDraft(input: CreateSongInput, draft: LyricsDraft, profile?: VoiceProfile): Song {
+  const base = draftSong(input);
+  const id = `song-${randomUUID()}`;
+  const lines = buildLines(id, draft.lines, base.bpm);
+  const song = relayoutSong({ ...base, id, title: draft.title, lines });
+  let key = draft.key ?? base.key;
+  if (!draft.key && profile) {
+    const r = melodyRange(song);
+    if (r) key = transposeKey(base.key, bestTranspose(r.low, r.high, profile.comfortLowMidi, profile.comfortHighMidi));
+  }
+  return { ...song, key };
+}
+
+type Env = { Variables: { userId: string; tokenHash?: string } };
+
+/** Local calendar day, YYYY-MM-DD (the coach plan is per day). */
+const today = () => new Date().toLocaleDateString('en-CA');
+
+function bearer(c: Context): string | undefined {
+  const m = /^Bearer\s+(\S+)$/i.exec(c.req.header('Authorization') ?? '');
+  return m?.[1];
+}
+
+export function createApp(deps: AppDeps) {
+  const { repo, ai, jobs } = deps;
+  const storage = deps.storage ?? new MemoryStorage(`http://localhost${MEDIA_ROUTE_PREFIX.replace(/\/$/, '')}`);
+  const maxAudioBytes = deps.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES;
+  const audioMb = Math.round((maxAudioBytes / 1024 / 1024) * 10) / 10;
+  const now = deps.now ?? (() => new Date());
+  const app = new Hono<Env>();
+
+  app.use(
+    '*',
+    cors({
+      // Browsers on localhost (web dev server, Flutter web). Native apps send no Origin and aren't affected by CORS.
+      origin: (origin) => (LOCAL_ORIGIN.test(origin) ? origin : null),
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
+      exposeHeaders: ['Retry-After'],
+      maxAge: 600,
+    }),
+  );
+  const jsonLimit = bodyLimit({
+    maxSize: MAX_BODY_BYTES,
+    onError: () => {
+      throw new HttpError(413, 'payload_too_large', 'Request body is larger than 5 MB.');
+    },
+  });
+  const audioLimit = bodyLimit({
+    maxSize: maxAudioBytes,
+    onError: () => {
+      throw new HttpError(413, 'payload_too_large', `Recording is larger than ${audioMb} MB.`);
+    },
+  });
+  app.use('/api/*', (c, next) => (isAudioUploadPath(c.req.path) ? audioLimit(c, next) : jsonLimit(c, next)));
+
+  app.onError((err, c) => {
+    if (err instanceof z.ZodError) {
+      return c.json(
+        { error: { code: 'validation_error', message: 'Some fields are missing or invalid.', details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) } },
+        400,
+      );
+    }
+    if (err instanceof NotEnoughVoiceError) {
+      return c.json({ error: { code: 'not_enough_voice', message: err.message } }, 422);
+    }
+    if (err instanceof HttpError) {
+      for (const [k, v] of Object.entries(err.headers ?? {})) c.header(k, v);
+      return c.json({ error: { code: err.code, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) } }, err.status);
+    }
+    console.error('[api] unhandled error', err);
+    return c.json({ error: { code: 'internal', message: 'Something went wrong.' } }, 500);
+  });
+  app.notFound((c) => c.json({ error: { code: 'not_found', message: `No route for ${c.req.method} ${c.req.path}.` } }, 404));
+
+  // Who is calling: a valid bearer token → its user; no token → the shared guest user.
+  // A token that is unknown or expired is a 401 so clients drop it instead of silently becoming the guest.
+  app.use('/api/*', async (c, next) => {
+    const token = bearer(c);
+    if (!token) {
+      c.set('userId', GUEST_USER_ID);
+      return next();
+    }
+    const tokenHash = hashToken(token);
+    const userId = await repo.userIdForSession(tokenHash);
+    if (!userId) throw new HttpError(401, 'invalid_token', 'Your session has expired. Please sign in again.');
+    c.set('userId', userId);
+    c.set('tokenHash', tokenHash);
+    return next();
+  });
+
+  const uid = (c: Context<Env>) => c.get('userId');
+
+  const getSongOr404 = async (c: Context<Env>, id: string) => {
+    const song = await repo.getSong(uid(c), id);
+    if (!song) throw notFound('Song', id);
+    return song;
+  };
+
+  /** Best-effort removal of uploaded audio (only URLs this storage issued). */
+  const deleteStoredAudio = async (urls: (string | undefined)[]) => {
+    for (const url of urls) {
+      const key = url ? storage.keyForUrl(url) : undefined;
+      if (!key) continue;
+      try {
+        await storage.delete(key);
+      } catch (err) {
+        console.warn(`[storage] could not delete ${key}:`, err instanceof Error ? err.message : err);
+      }
+    }
+  };
+
+  /**
+   * True when `url` is audio this storage issued for take `takeId` (uploaded through /api/takes/:id/audio).
+   * POST /api/takes accepts any client-sent audioUrl, so without this check a take pointing at someone
+   * else's recording would delete it when the song is deleted or the take's audio replaced.
+   */
+  const isOwnTakeAudio = (takeId: string, url: string | undefined): url is string =>
+    !!url && !!storage.keyForUrl(url)?.startsWith(`takes/${takeId}-`);
+
+  /** True when `url` is a consent recording this storage issued for `userId` (so it is theirs to delete). */
+  const isOwnConsentAudio = (userId: string, url: string | undefined): url is string =>
+    !!url && !!storage.keyForUrl(url)?.startsWith(`consent/${userId}-`);
+
+  /**
+   * Reads an audio upload: raw body with an audio/* Content-Type, or multipart/form-data with the file in
+   * an `audio` (or `file`) field. Throws the 400/415/413 errors shared by every audio upload route.
+   */
+  const readAudioUpload = async (c: Context<Env>): Promise<{ bytes: Uint8Array; type: string; ext: string }> => {
+    const header = baseContentType(c.req.header('Content-Type'));
+    let bytes: Uint8Array;
+    let type: string;
+    if (header === 'multipart/form-data') {
+      let form: Record<string, unknown>;
+      try {
+        form = await c.req.parseBody();
+      } catch {
+        throw new HttpError(400, 'invalid_body', 'Could not read the uploaded form.');
+      }
+      const file = form.audio ?? form.file;
+      if (!(file instanceof Blob)) throw new HttpError(400, 'validation_error', 'Attach the recording as an "audio" file field.', [{ path: 'audio', message: 'Required' }]);
+      bytes = new Uint8Array(await file.arrayBuffer());
+      type = baseContentType(file.type);
+    } else {
+      bytes = new Uint8Array(await c.req.arrayBuffer());
+      type = header;
+    }
+    const ext = AUDIO_TYPES[type];
+    if (!ext) throw new HttpError(415, 'unsupported_media_type', `Upload an audio file (webm, ogg, mp4/m4a, aac, mp3, wav or flac), not "${type || 'unknown'}".`);
+    if (!bytes.byteLength) throw new HttpError(400, 'empty_audio', 'The recording is empty.');
+    if (bytes.byteLength > maxAudioBytes) throw new HttpError(413, 'payload_too_large', `Recording is larger than ${audioMb} MB.`);
+    return { bytes, type, ext };
+  };
+
+  /** storage.put, with storage failures as a 502 the client can retry. */
+  const storeAudio = async (key: string, bytes: Uint8Array, type: string) => {
+    try {
+      return await storage.put(key, bytes, type);
+    } catch (err) {
+      console.error('[storage] upload failed:', err instanceof Error ? err.message : err);
+      throw new HttpError(502, 'storage_error', 'Could not save the recording. Please try again.');
+    }
+  };
+
+  const noVoiceProfile = () => new HttpError(409, 'no_voice_profile', 'Take the voice test first so your coach knows your range.');
+
+  /** The user as clients see it: credits after today's top-up, no internal fields. */
+  const publicUser = (user: User) => {
+    const { creditsDay: _, ...rest } = user;
+    return { ...rest, songCredits: effectiveCredits(user, billingDay(now())) };
+  };
+
+  const startSession = async (user: User) => {
+    const { token, tokenHash } = newSessionToken();
+    await repo.createSession(tokenHash, user.id, new Date(Date.now() + SESSION_DAYS * 86_400_000));
+    return { token, user: publicUser(user) };
+  };
+
+  const currentUser = async (c: Context<Env>) => {
+    const user = await repo.getUser(uid(c));
+    if (!user) throw new HttpError(401, 'invalid_token', 'Your session has expired. Please sign in again.');
+    return user;
+  };
+
+  app.get('/health', (c) => c.json({ ok: true, aiMode: ai.mode, musicProvider: deps.musicProviderName ?? deps.config.musicProvider, time: new Date().toISOString() }));
+
+  // ---------- auth & profile ----------
+
+  app.post('/api/auth/signup', async (c) => {
+    const b = await body(c, SignupBodySchema);
+    try {
+      const user = await repo.createUser({ email: b.email, passwordHash: await hashPassword(b.password), displayName: b.displayName ?? b.email.split('@')[0] });
+      return c.json(await startSession(user), 201);
+    } catch (err) {
+      if (err instanceof EmailTakenError) throw new HttpError(409, 'email_taken', err.message);
+      throw err;
+    }
+  });
+
+  app.post('/api/auth/login', async (c) => {
+    const b = await body(c, LoginBodySchema);
+    const found = await repo.getUserByEmail(b.email);
+    // Same message for unknown email and wrong password, so accounts can't be probed.
+    if (!found || !(await verifyPassword(b.password, found.passwordHash))) {
+      throw new HttpError(401, 'invalid_credentials', 'That email and password don’t match.');
+    }
+    const { passwordHash: _, ...user } = found;
+    return c.json(await startSession(user));
+  });
+
+  app.post('/api/auth/logout', async (c) => {
+    const tokenHash = c.get('tokenHash');
+    if (tokenHash) await repo.deleteSession(tokenHash);
+    return c.body(null, 204);
+  });
+
+  app.get('/api/me', async (c) => {
+    const user = await currentUser(c);
+    return c.json({ user: publicUser(user), voiceProfile: (await repo.getVoiceProfile(user.id)) ?? null, billing: billingInfo(user, now()) });
+  });
+
+  // Plan and credits only (the same object as `billing` on /api/me), e.g. to refresh after a 402.
+  app.get('/api/billing', async (c) => c.json(billingInfo(await currentUser(c), now())));
+
+  app.put('/api/profile/voice', async (c) => {
+    const { consentAudioUrl: sent, ...b } = await body(c, SaveVoiceProfileBodySchema);
+    // A re-test saves a new profile without the recording: keep the stored one unless the client sends one.
+    const previous = (await repo.getVoiceProfile(uid(c)))?.consentAudioUrl;
+    const consentAudioUrl = sent ?? previous;
+    const profile: VoiceProfile = { ...b, ...(consentAudioUrl ? { consentAudioUrl } : {}), userId: uid(c), updatedAt: new Date().toISOString() };
+    const saved = await repo.saveVoiceProfile(uid(c), profile);
+    if (previous !== consentAudioUrl && isOwnConsentAudio(uid(c), previous)) await deleteStoredAudio([previous]);
+    return c.json(saved);
+  });
+
+  app.delete('/api/profile/voice', async (c) => {
+    const consentAudioUrl = (await repo.getVoiceProfile(uid(c)))?.consentAudioUrl;
+    await repo.deleteVoiceProfile(uid(c));
+    if (isOwnConsentAudio(uid(c), consentAudioUrl)) await deleteStoredAudio([consentAudioUrl]);
+    return c.body(null, 204);
+  });
+
+  // Upload (or replace) the voice test's consent recording (the user reading the consent phrase).
+  // Same body formats, types, size limit and errors as take audio; 409 no_voice_profile until a profile is saved.
+  const uploadConsentAudio = async (c: Context<Env>) => {
+    const profile = await repo.getVoiceProfile(uid(c));
+    if (!profile) throw noVoiceProfile();
+    const { bytes, type, ext } = await readAudioUpload(c);
+    const url = await storeAudio(`consent/${uid(c)}-${Date.now().toString(36)}.${ext}`, bytes, type);
+    // Re-read so a profile re-saved during the upload isn't overwritten with stale fields.
+    const current = await repo.getVoiceProfile(uid(c));
+    if (!current) {
+      await deleteStoredAudio([url]); // the profile was deleted meanwhile
+      throw noVoiceProfile();
+    }
+    const saved = await repo.saveVoiceProfile(uid(c), { ...current, consentAudioUrl: url });
+    if (current.consentAudioUrl !== url && isOwnConsentAudio(uid(c), current.consentAudioUrl)) await deleteStoredAudio([current.consentAudioUrl]);
+    return c.json(saved);
+  };
+  app.put('/api/profile/voice/consent-audio', uploadConsentAudio);
+  app.post('/api/profile/voice/consent-audio', uploadConsentAudio);
+
+  // Daily practice stats from stored takes (days with no takes are left out).
+  app.get('/api/progress', async (c) => {
+    const days = Math.max(1, Math.min(90, Number(c.req.query('days')) || 14));
+    const since = new Date(Date.now() - (days - 1) * 86_400_000).toLocaleDateString('en-CA');
+    const profile = await repo.getVoiceProfile(uid(c));
+    const rangeSemitones = profile ? profile.highestMidi - profile.lowestMidi : 0;
+    const byDay = new Map<string, { pitch: number[]; ms: number }>();
+    for (const t of await repo.listTakes(uid(c), { limit: 2000 })) {
+      const day = new Date(t.createdAt).toLocaleDateString('en-CA');
+      if (day < since) continue;
+      const d = byDay.get(day) ?? { pitch: [], ms: 0 };
+      if (t.score) d.pitch.push(t.score.pitch);
+      d.ms += t.durationMs;
+      byDay.set(day, d);
+    }
+    const points: ProgressPoint[] = [...byDay.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, d]) => ({
+        date,
+        accuracy: d.pitch.length ? Math.round(d.pitch.reduce((a, b) => a + b, 0) / d.pitch.length) : 0,
+        rangeSemitones,
+        minutes: Math.round((d.ms / 60_000) * 10) / 10,
+      }));
+    return c.json(points);
+  });
+
+  // ---------- songs ----------
+
+  // Creating a song is what costs a credit (billing.ts). Send an `Idempotency-Key` header to make retries
+  // safe: a repeat with the same key returns the first song (200) without writing or paying again.
+  app.post('/api/songs/draft', async (c) => {
+    const { voiceProfile, ...input } = await body(c, DraftSongBodySchema);
+    const key = c.req.header('Idempotency-Key')?.trim() || undefined;
+    if (key !== undefined && !IDEMPOTENCY_KEY.test(key)) {
+      throw new HttpError(400, 'validation_error', 'Some fields are missing or invalid.', [{ path: 'Idempotency-Key', message: 'Use 1–200 visible ASCII characters, e.g. a UUID.' }]);
+    }
+    const replay = async (songId: string | null) => {
+      const song = songId ? await repo.getSong(uid(c), songId) : undefined;
+      if (!song) throw new HttpError(409, 'idempotency_key_used', 'This request already created a song, which has since been deleted.');
+      c.header('Idempotent-Replayed', 'true');
+      return c.json(song, 200);
+    };
+    if (key) {
+      const prev = await repo.songForIdempotencyKey(uid(c), key);
+      if (prev) return replay(prev.songId);
+    }
+    // Check before paying for the AI call; the atomic spend below is what actually enforces it.
+    const before = billingInfo(await currentUser(c), now());
+    if (!before.canCreateSong) throw outOfCreditsError(before);
+
+    const profile = voiceProfile ?? (await repo.getVoiceProfile(uid(c)));
+    const draft = await ai.writeSong(input, profile);
+    try {
+      const result = await repo.createDraftSong(uid(c), songFromDraft(input, draft, profile), { day: billingDay(now()), idempotencyKey: key });
+      return result.status === 'created' ? c.json(result.song, 201) : replay(result.songId);
+    } catch (err) {
+      // Another request spent the last credit while the AI was writing.
+      if (err instanceof OutOfCreditsError) throw outOfCreditsError(billingInfo(await currentUser(c), now()));
+      throw err;
+    }
+  });
+
+  app.get('/api/songs', async (c) => c.json(await repo.listSongs(uid(c))));
+
+  app.get('/api/songs/:id', async (c) => c.json(await getSongOr404(c, c.req.param('id'))));
+
+  app.delete('/api/songs/:id', async (c) => {
+    const song = await repo.getSong(uid(c), c.req.param('id'));
+    const takes = await repo.listTakes(uid(c), { songId: c.req.param('id') });
+    if (!song || !(await repo.deleteSong(uid(c), c.req.param('id')))) throw notFound('Song', c.req.param('id'));
+    await deleteStoredAudio(takes.filter((t) => isOwnTakeAudio(t.id, t.audioUrl)).map((t) => t.audioUrl));
+    // Generated song audio (MUSIC_PROVIDER=acestep stores it under songs/<id>/).
+    await deleteStoredAudio(Object.values(song.audio ?? {}).filter((u) => !!u && !!storage.keyForUrl(u)?.startsWith(songAudioPrefix(song.id))));
+    return c.body(null, 204);
+  });
+
+  app.put('/api/songs/:id', async (c) => {
+    const song = await getSongOr404(c, c.req.param('id'));
+    if (song.status === 'generating') throw new HttpError(409, 'song_generating', 'The song is being generated. Edit it when the job has finished.');
+    const patch = await body(c, UpdateSongBodySchema);
+    const { lines, ...fields } = patch;
+    let next: Song = { ...song, ...fields };
+    const lyricsChanged =
+      lines !== undefined &&
+      (lines.length !== song.lines.length || lines.some((l, i) => l.text !== song.lines[i].text || l.part !== song.lines[i].part || l.section !== song.lines[i].section));
+    if (lines) next = { ...next, lines: lines.map((l, i) => ({ ...l, id: `${song.id}-l${i}`, startMs: 0, endMs: 0, notes: [] })) };
+    if (lines || patch.bpm !== undefined) next = relayoutSong(next);
+    // Audio no longer matches new lyrics/tempo/parts: back to draft so the client regenerates.
+    if (song.status === 'ready' && (lyricsChanged || (patch.bpm !== undefined && patch.bpm !== song.bpm) || (patch.isDuet !== undefined && patch.isDuet !== song.isDuet))) {
+      next = { ...next, status: 'draft' };
+      delete next.audio;
+    }
+    return c.json(await repo.saveSong(uid(c), next));
+  });
+
+  app.post('/api/songs/:id/regenerate-section', async (c) => {
+    const song = await getSongOr404(c, c.req.param('id'));
+    if (song.status === 'generating') throw new HttpError(409, 'song_generating', 'The song is being generated. Try again when the job has finished.');
+    const { section, instruction } = await body(c, RegenerateSectionBodySchema);
+    const block = firstBlock(song.lines, section);
+    if (!block.length) throw new HttpError(400, 'section_not_found', `This song has no ${section} section.`);
+    const fresh = await ai.rewriteSection(song, section, instruction);
+    const start = song.lines.indexOf(block[0]);
+    const raw = song.lines.map(({ section: s, text, part }) => ({ section: s, text, part }));
+    raw.splice(start, block.length, ...fresh.map((l) => ({ ...l, section })));
+    const next: Song = { ...song, lines: buildLines(song.id, raw, song.bpm), status: 'draft' };
+    delete next.audio;
+    return c.json(await repo.saveSong(uid(c), relayoutSong(next)));
+  });
+
+  app.post('/api/songs/:id/generate', async (c) => {
+    const song = await getSongOr404(c, c.req.param('id'));
+    if (!song.lines.length) throw new HttpError(400, 'no_lyrics', 'Add some lyrics before generating music.');
+    const { job, existing } = await jobs.startGeneration(uid(c), song);
+    return c.json({ jobId: job.id, status: job.status, existing }, 202);
+  });
+
+  app.get('/api/jobs/:id', async (c) => {
+    const id = c.req.param('id');
+    const view = await jobs.view(uid(c), id);
+    if (!view) throw notFound('Job', id);
+    return c.json(view);
+  });
+
+  // Mock audio (MUSIC_PROVIDER=mock): small synthesized WAVs so players have something real to load.
+  app.get('/api/audio/mock/:songId/:file', async (c) => {
+    const m = /^(instrumental|full|male|female)\.wav$/.exec(c.req.param('file'));
+    if (!m) throw notFound('Track', c.req.param('file'));
+    // Unscoped on purpose: audio players fetch these URLs without the bearer token.
+    const song = await repo.getSongById(c.req.param('songId'));
+    if (!song) throw notFound('Song', c.req.param('songId'));
+    const wav = renderMockTrack(song, m[1] as MockTrack);
+    return c.body(wav, 200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-cache', 'Content-Length': String(wav.byteLength) });
+  });
+
+  // Stored uploads (take audio under takes/, voice-test consent recordings under consent/). Unscoped like the
+  // mock audio: players fetch without the bearer token, and keys contain the take's random id or the user's id.
+  // Supports a single byte range so <audio> can seek.
+  app.get(`${MEDIA_ROUTE_PREFIX}*`, async (c) => {
+    let key: string;
+    try {
+      key = decodeURIComponent(c.req.path.slice(MEDIA_ROUTE_PREFIX.length));
+    } catch {
+      throw notFound('File', c.req.path);
+    }
+    if (!isValidKey(key)) throw notFound('File', key);
+    const obj = await storage.get(key);
+    if (!obj) throw notFound('File', key);
+    const bytes = obj.bytes as Uint8Array<ArrayBuffer>;
+    const size = bytes.byteLength;
+    const headers: Record<string, string> = {
+      'Content-Type': obj.contentType,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    const range = parseRange(c.req.header('Range'), size);
+    if (range === 'invalid') return c.body(null, 416, { ...headers, 'Content-Range': `bytes */${size}` });
+    if (range) {
+      const part = bytes.subarray(range.start, range.end + 1);
+      return c.body(part, 206, { ...headers, 'Content-Range': `bytes ${range.start}-${range.end}/${size}`, 'Content-Length': String(part.byteLength) });
+    }
+    return c.body(bytes, 200, { ...headers, 'Content-Length': String(size) });
+  });
+
+  // ---------- voice ----------
+
+  app.post('/api/voice/analyze', async (c) => {
+    const { samples } = await body(c, VoiceAnalyzeBodySchema);
+    const a = analyzeVoice(samples);
+    const profile: VoiceProfile = {
+      userId: uid(c),
+      lowestMidi: a.lowestMidi,
+      highestMidi: a.highestMidi,
+      comfortLowMidi: a.comfortLowMidi,
+      comfortHighMidi: a.comfortHighMidi,
+      voiceType: a.voiceType,
+      stability: a.stability,
+      accuracy: 0,
+      consentVerified: false,
+      updatedAt: new Date().toISOString(),
+    };
+    return c.json({ ...a, profile });
+  });
+
+  // ---------- takes ----------
+
+  app.post('/api/takes', async (c) => {
+    const b = await body(c, CreateTakeBodySchema);
+    const song = await getSongOr404(c, b.songId);
+    const voiceProfile = b.voiceProfile ?? (await repo.getVoiceProfile(uid(c)));
+    const score = scoreTake(song.lines, b.samples, b.choice, b.transpose);
+    try {
+      const tips = await ai.takeTips(song, { choice: b.choice, transpose: b.transpose }, score, voiceProfile);
+      if (tips) score.tips = tips;
+    } catch (err) {
+      // Coaching text is a bonus: keep the rule-based tips rather than losing the take.
+      console.warn('[takes] AI tips failed, keeping rule-based tips:', err instanceof Error ? err.message : err);
+    }
+    const lastT = b.samples.reduce((m, s) => Math.max(m, s.tMs), 0);
+    const take: StoredTake = {
+      id: `take-${randomUUID()}`,
+      songId: song.id,
+      choice: b.choice,
+      createdAt: new Date().toISOString(),
+      durationMs: b.durationMs ?? Math.round(lastT),
+      score,
+      transpose: b.transpose,
+      ...(b.audioUrl ? { audioUrl: b.audioUrl } : {}),
+    };
+    const saved = await repo.saveTake(uid(c), take);
+    if (voiceProfile) {
+      // Keep the profile's accuracy as a rolling average of recent pitch scores.
+      const recent = (await repo.listTakes(uid(c), { limit: 10 })).flatMap((t) => (t.score ? [t.score.pitch] : []));
+      if (recent.length) {
+        // A client-sent profile doesn't carry the stored consent recording; don't drop it.
+        const consentAudioUrl = b.voiceProfile ? (await repo.getVoiceProfile(uid(c)))?.consentAudioUrl : voiceProfile.consentAudioUrl;
+        const accuracy = Math.round(recent.reduce((a, b) => a + b, 0) / recent.length);
+        await repo.saveVoiceProfile(uid(c), { ...voiceProfile, accuracy, consentAudioUrl });
+      }
+    }
+    return c.json(saved, 201);
+  });
+
+  app.get('/api/takes', async (c) => {
+    const songId = c.req.query('songId') || undefined;
+    return c.json(await repo.listTakes(uid(c), { songId }));
+  });
+
+  app.get('/api/takes/:id', async (c) => {
+    const take = await repo.getTake(uid(c), c.req.param('id'));
+    if (!take) throw notFound('Take', c.req.param('id'));
+    return c.json(take);
+  });
+
+  // Upload (or replace) a take's recording: raw body with an audio/* Content-Type, or multipart/form-data
+  // with the file in an `audio` (or `file`) field. Stores it and sets the take's audioUrl.
+  const uploadTakeAudio = async (c: Context<Env>) => {
+    const take = await repo.getTake(uid(c), c.req.param('id')!);
+    if (!take) throw notFound('Take', c.req.param('id')!);
+    const { bytes, type, ext } = await readAudioUpload(c);
+    // A fresh key per upload, so replaced audio never hits a stale cache.
+    const url = await storeAudio(`takes/${take.id}-${Date.now().toString(36)}.${ext}`, bytes, type);
+    const saved = await repo.saveTake(uid(c), { ...take, audioUrl: url });
+    if (take.audioUrl !== url && isOwnTakeAudio(take.id, take.audioUrl)) await deleteStoredAudio([take.audioUrl]);
+    return c.json(saved);
+  };
+  app.put('/api/takes/:id/audio', uploadTakeAudio);
+  app.post('/api/takes/:id/audio', uploadTakeAudio);
+
+  // ---------- coach ----------
+
+  app.post('/api/coach/plan', async (c) => {
+    const { profile, recentTakes } = await body(c, CoachPlanBodySchema);
+    const songs = new Map<string, Song>();
+    for (const id of new Set(recentTakes.map((t) => t.songId))) {
+      const s = await repo.getSong(uid(c), id);
+      if (s) songs.set(id, s);
+    }
+    const spots = collectTrickySpots(recentTakes, songs);
+    return c.json(await ai.dailyPlan(profile, recentTakes, spots, songs));
+  });
+
+  // Today's stored plan, built from the stored voice profile and recent takes on first request
+  // (or when ?refresh=1). Exercises get server-unique ids so they can be marked done.
+  app.get('/api/coach/plan', async (c) => {
+    const userId = uid(c);
+    const date = today();
+    if (c.req.query('refresh') !== '1') {
+      const existing = await repo.listExercises(userId, date);
+      if (existing.length) return c.json(existing);
+    }
+    const profile = await repo.getVoiceProfile(userId);
+    if (!profile) throw noVoiceProfile();
+    const recentTakes = await repo.listTakes(userId, { limit: 20 });
+    const songs = new Map<string, Song>();
+    for (const id of new Set(recentTakes.map((t) => t.songId))) {
+      const s = await repo.getSong(userId, id);
+      if (s) songs.set(id, s);
+    }
+    const plan: Exercise[] = await ai.dailyPlan(profile, recentTakes, collectTrickySpots(recentTakes, songs), songs);
+    return c.json(await repo.replaceExercises(userId, date, plan.map((e) => ({ ...e, id: `ex-${randomUUID()}`, done: false }))));
+  });
+
+  app.patch('/api/exercises/:id', async (c) => {
+    const { done } = await body(c, ExercisePatchBodySchema);
+    const ex = await repo.setExerciseDone(uid(c), c.req.param('id'), done);
+    if (!ex) throw notFound('Exercise', c.req.param('id'));
+    return c.json(ex);
+  });
+
+  return app;
+}

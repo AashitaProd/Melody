@@ -1,0 +1,257 @@
+@import "tailwindcss";
+
+/* `dark:` utilities follow the data-theme attribute (set on <html>, or pinned on a subtree). */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+/*
+ * Colour tokens. Light (warm paper) is the default; dark (warm charcoal) applies under
+ * [data-theme=dark], on <html> or on any element that pins a subtree to dark.
+ * lib/theme.ts exposes the same variables for inline styles and SVG.
+ * Keep --sm-bg in sync with the theme-color values in ThemeToggle.tsx.
+ */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  --sm-bg: #f4f1ea;
+  --sm-bgElevated: #faf8f3;
+  --sm-card: #fdfcf8;
+  --sm-cardHover: #f7f4ed;
+  --sm-border: #e3ddd1;
+  --sm-borderStrong: #cbc3b4;
+  --sm-text: #1b1916;
+  --sm-textMuted: #5c564d;
+  --sm-textFaint: #736c61;
+
+  /* One accent (vermilion); accent2/accent3 are quiet supporting hues, not a gradient. */
+  --sm-accent: #bd3f19;
+  --sm-accentInk: #ffffff;
+  --sm-accent2: #4a4fb3;
+  --sm-accent3: #96600f;
+
+  --sm-male: #2c5fc4;
+  --sm-female: #b8336e;
+  --sm-both: #6b45bd;
+
+  --sm-info: #1f6f9c;
+  --sm-success: #1a774c;
+  --sm-warning: #96600f;
+  --sm-danger: #c0362b;
+
+  --sm-key-white: #fdfcf8;
+  --sm-key-black: #2a2621;
+  --sm-key-range: #e7c9b9;
+  --sm-key-range-black: #7a4a37;
+  --sm-key-comfort-a: #e06a43;
+  --sm-key-comfort-b: #bd3f19;
+  --sm-key-comfort-black: #9c3314;
+
+  --sm-shadow: 0 1px 0 rgb(27 25 22 / 0.04), 0 1px 3px rgb(27 25 22 / 0.06);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --sm-bg: #141210;
+  --sm-bgElevated: #1a1815;
+  --sm-card: #1f1c19;
+  --sm-cardHover: #26231f;
+  --sm-border: #322e29;
+  --sm-borderStrong: #4a443c;
+  --sm-text: #f1ede5;
+  --sm-textMuted: #aaa296;
+  --sm-textFaint: #8a8175;
+
+  --sm-accent: #f0703f;
+  --sm-accentInk: #1b1210;
+  --sm-accent2: #9ea2f2;
+  --sm-accent3: #e2a54b;
+
+  --sm-male: #7aa5ff;
+  --sm-female: #f080b2;
+  --sm-both: #ad94f5;
+
+  --sm-info: #72c0e8;
+  --sm-success: #56c28e;
+  --sm-warning: #e2b04b;
+  --sm-danger: #f06c5f;
+
+  --sm-key-white: #e8e3d9;
+  --sm-key-black: #1a1815;
+  --sm-key-range: #a8775f;
+  --sm-key-range-black: #5c3a2c;
+  --sm-key-comfort-a: #f48a5e;
+  --sm-key-comfort-b: #f0703f;
+  --sm-key-comfort-black: #b2522c;
+
+  --sm-shadow: 0 1px 0 rgb(0 0 0 / 0.2), 0 1px 3px rgb(0 0 0 / 0.3);
+}
+
+/* Maps the tokens onto Tailwind utilities (bg-bg, text-muted, border-line, text-male …). */
+@theme inline {
+  --color-bg: var(--sm-bg);
+  --color-elevated: var(--sm-bgElevated);
+  --color-card: var(--sm-card);
+  --color-card-hover: var(--sm-cardHover);
+  --color-line: var(--sm-border);
+  --color-line-strong: var(--sm-borderStrong);
+  --color-fg: var(--sm-text);
+  --color-muted: var(--sm-textMuted);
+  --color-faint: var(--sm-textFaint);
+  --color-accent: var(--sm-accent);
+  --color-accent-ink: var(--sm-accentInk);
+  --color-accent2: var(--sm-accent2);
+  --color-accent3: var(--sm-accent3);
+  --color-male: var(--sm-male);
+  --color-female: var(--sm-female);
+  --color-both: var(--sm-both);
+  --color-info: var(--sm-info);
+  --color-success: var(--sm-success);
+  --color-warning: var(--sm-warning);
+  --color-danger: var(--sm-danger);
+
+  --shadow-card: var(--sm-shadow);
+
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-head), var(--font-body), ui-serif, Georgia, serif;
+  --font-mono: var(--font-code), ui-monospace, monospace;
+
+  --animate-eq: eq 1.1s ease-in-out infinite;
+  --animate-fade-up: fade-up 0.4s ease-out both;
+  --animate-pulse-ring: pulse-ring 1.6s ease-out infinite;
+  --animate-spin-slow: spin 2.4s linear infinite;
+  --animate-logo-bar: logo-bar 1.4s ease-in-out infinite;
+  --animate-note-float: note-float 6s ease-out infinite;
+  --animate-key-lit: key-lit 6.72s linear infinite;
+  --animate-live-dot: live-dot 1.6s ease-in-out infinite;
+}
+
+@keyframes eq {
+  0%, 100% { transform: scaleY(0.25); }
+  50% { transform: scaleY(1); }
+}
+/* Logo bars: a gentle equaliser around each bar's centre (peaks stay inside the 16px mark). */
+@keyframes logo-bar {
+  0%, 100% { transform: scaleY(1); }
+  35% { transform: scaleY(1.25); }
+  70% { transform: scaleY(0.55); }
+}
+/* Landing: a music note drifting up off the studio card and fading. Starts and ends invisible, so it loops cleanly. */
+@keyframes note-float {
+  0% { opacity: 0; transform: translate3d(0, 10px, 0) rotate(-8deg); }
+  15% { opacity: 0.85; }
+  70% { opacity: 0.55; }
+  100% { opacity: 0; transform: translate3d(8px, -46px, 0) rotate(10deg); }
+}
+/* Landing keyboard: one note of a 16-step loop (each step is 6.25%); lights fast, holds its step, then decays. */
+@keyframes key-lit {
+  0% { opacity: 0; }
+  1% { opacity: 1; }
+  6.25% { opacity: 1; }
+  13% { opacity: 0; }
+  100% { opacity: 0; }
+}
+@keyframes live-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--sm-accent) 40%, transparent); }
+  100% { box-shadow: 0 0 0 16px color-mix(in oklab, var(--sm-accent) 0%, transparent); }
+}
+
+html {
+  background: var(--sm-bg);
+}
+
+body {
+  background: var(--sm-bg);
+  color: var(--sm-text);
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+  font-feature-settings: "ss01", "cv11";
+}
+
+/* A subtree pinned to a theme also needs its own text colour. */
+[data-theme] {
+  color: var(--sm-text);
+}
+
+::selection {
+  background: color-mix(in oklab, var(--sm-accent) 28%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--sm-accent);
+  outline-offset: 2px;
+}
+
+/*
+ * Legacy "brand" helpers, now a single solid accent (no gradients).
+ * Kept so existing call sites keep working; prefer bg-accent / text-accent in new code.
+ */
+.bg-brand {
+  background-color: var(--sm-accent);
+  color: var(--sm-accentInk);
+}
+.text-brand {
+  color: var(--sm-accent);
+}
+.border-brand {
+  border: 1px solid var(--sm-accent);
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+input[type="range"].sm-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sm-border);
+  outline: none;
+  accent-color: var(--sm-accent);
+}
+input[type="range"].sm-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--sm-card);
+  border: 2px solid var(--sm-accent);
+  cursor: pointer;
+}
+input[type="range"].sm-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--sm-card);
+  border: 2px solid var(--sm-accent);
+  cursor: pointer;
+}
+
+/*
+ * Reduced motion: stop animations and transitions, except inside `.motion-always` (the logo mark and the
+ * landing hero/keyboard). The owner wants those always moving; they are slow and small on purpose (see brand.tsx, landing/).
+ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.001ms !important;
+  }
+  :not(.motion-always, .motion-always *),
+  :not(.motion-always, .motion-always *)::before,
+  :not(.motion-always, .motion-always *)::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

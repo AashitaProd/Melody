@@ -1,0 +1,146 @@
+/**
+ * PgRepo against a real Postgres. Skipped unless TEST_DATABASE_URL is set; the database is
+ * wiped (public schema dropped) first, so never point it at data you want to keep.
+ *   createdb songmate_test && TEST_DATABASE_URL=postgres://localhost:5432/songmate_test npm test -w api
+ */
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { migrate } from '../src/db/migrate.ts';
+import { PgRepo } from '../src/db/pg-repo.ts';
+import { EmailTakenError, GUEST_USER_ID } from '../src/repo.ts';
+import { OutOfCreditsError, setBillingEnabled } from '../src/billing.ts';
+
+setBillingEnabled(true);
+import { mockSongs } from '../src/shared.ts';
+import type { Exercise, Song } from '../src/shared.ts';
+import { profile } from './helpers.ts';
+
+const url = process.env.TEST_DATABASE_URL;
+const opts = { skip: url ? false : 'TEST_DATABASE_URL not set' };
+let pool: pg.Pool;
+let repo: PgRepo;
+
+before(async () => {
+  if (!url) return;
+  pool = new pg.Pool({ connectionString: url });
+  await pool.query('drop schema public cascade; create schema public;');
+  await migrate(pool, () => {});
+  repo = new PgRepo(pool);
+});
+after(async () => {
+  await pool?.end();
+});
+
+test('migrations are idempotent', opts, async () => {
+  assert.deepEqual(await migrate(pool, () => {}), []);
+});
+
+test('users and sessions', opts, async () => {
+  const u = await repo.createUser({ email: 'A@Example.test', passwordHash: 'h', displayName: 'A' });
+  await assert.rejects(repo.createUser({ email: 'a@example.test', passwordHash: 'h', displayName: 'B' }), EmailTakenError);
+  assert.equal((await repo.getUserByEmail('a@EXAMPLE.test'))?.id, u.id);
+  assert.equal((await repo.getUser(GUEST_USER_ID))?.isGuest, true);
+  await repo.createSession('t1', u.id, new Date(Date.now() + 60_000));
+  await repo.createSession('t2', u.id, new Date(Date.now() - 1000));
+  assert.equal(await repo.userIdForSession('t1'), u.id);
+  assert.equal(await repo.userIdForSession('t2'), undefined);
+  await repo.deleteSession('t1');
+  assert.equal(await repo.userIdForSession('t1'), undefined);
+});
+
+test('songs round-trip exactly, are scoped by user, and cascade on delete', opts, async () => {
+  const u = await repo.createUser({ email: 's@example.test', passwordHash: 'h', displayName: 'S' });
+  const song: Song = { ...structuredClone(mockSongs[0]), audio: { full: 'http://x/full.wav', maleVocal: 'http://x/m.wav' } };
+  const saved = await repo.saveSong(u.id, song);
+  assert.deepEqual(saved, { ...song, createdAt: new Date(song.createdAt).toISOString() });
+  assert.equal(await repo.getSong(GUEST_USER_ID, song.id), undefined);
+  assert.equal((await repo.getSongById(song.id))?.id, song.id);
+  await assert.rejects(repo.saveSong(GUEST_USER_ID, song)); // can't take over another user's song
+
+  const fewer = { ...saved, lines: saved.lines.slice(0, 2), status: 'draft' as const };
+  delete fewer.audio;
+  const edited = await repo.saveSong(u.id, fewer);
+  assert.equal(edited.lines.length, 2);
+  assert.equal(edited.audio, undefined);
+
+  await repo.saveTake(u.id, { id: 'take-1', songId: song.id, choice: 'male', createdAt: new Date().toISOString(), durationMs: 1000, transpose: -2 });
+  assert.equal((await repo.getTake(u.id, 'take-1'))?.transpose, -2);
+  assert.equal(await repo.deleteSong(GUEST_USER_ID, song.id), false);
+  assert.equal(await repo.deleteSong(u.id, song.id), true);
+  assert.equal(await repo.getTake(u.id, 'take-1'), undefined);
+});
+
+test('voice profile upsert and exercises', opts, async () => {
+  const u = await repo.createUser({ email: 'v@example.test', passwordHash: 'h', displayName: 'V' });
+  await repo.saveVoiceProfile(u.id, { ...profile, userId: 'ignored' });
+  const p = await repo.saveVoiceProfile(u.id, { ...profile, accuracy: 81.6 });
+  assert.equal(p.userId, u.id);
+  assert.equal(p.accuracy, 82);
+  assert.equal(p.consentAudioUrl, undefined);
+  const withConsent = await repo.saveVoiceProfile(u.id, { ...profile, consentAudioUrl: 'http://x.test/api/media/consent/a.wav' });
+  assert.equal(withConsent.consentAudioUrl, 'http://x.test/api/media/consent/a.wav');
+  assert.equal((await repo.getVoiceProfile(u.id))?.consentAudioUrl, 'http://x.test/api/media/consent/a.wav');
+  assert.equal((await repo.saveVoiceProfile(u.id, profile)).consentAudioUrl, undefined);
+
+  const ex: Exercise[] = [
+    { id: 'ex-a', kind: 'warmup', title: 'W', description: 'd', minutes: 2, notes: [{ midi: 60, startMs: 0, durMs: 500 }] },
+    { id: 'ex-b', kind: 'breath', title: 'B', description: 'd', minutes: 3 },
+  ];
+  const stored = await repo.replaceExercises(u.id, '2026-12-01', ex);
+  assert.deepEqual(stored.map((e) => [e.id, e.done]), [['ex-a', false], ['ex-b', false]]);
+  assert.deepEqual(stored[0].notes, ex[0].notes);
+  assert.equal((await repo.setExerciseDone(u.id, 'ex-b', true))?.done, true);
+  assert.equal(await repo.setExerciseDone(GUEST_USER_ID, 'ex-b', true), undefined);
+  assert.equal((await repo.listExercises(u.id, '2026-11-30')).length, 0);
+});
+
+test('one active job per song', opts, async () => {
+  const u = await repo.createUser({ email: 'j@example.test', passwordHash: 'h', displayName: 'J' });
+  await repo.saveSong(u.id, { ...structuredClone(mockSongs[1]), id: 'song-job' });
+  const now = new Date().toISOString();
+  const job = { id: 'job-1', kind: 'generate_song' as const, userId: u.id, songId: 'song-job', status: 'running' as const, progress: 10, step: 'composing' as const, createdAt: now, updatedAt: now };
+  await repo.saveJob(job);
+  assert.equal((await repo.activeJobForSong('song-job'))?.id, 'job-1');
+  await assert.rejects(repo.saveJob({ ...job, id: 'job-2' }));
+  await repo.saveJob({ ...job, status: 'done', progress: 100, step: 'done' });
+  assert.equal(await repo.activeJobForSong('song-job'), undefined);
+});
+
+test('createDraftSong: spends atomically, tops up daily, replays idempotency keys, Pro spends nothing', opts, async () => {
+  const u = await repo.createUser({ email: 'b@example.test', passwordHash: 'h', displayName: 'B' });
+  const day = (await repo.getUser(u.id))!.creditsDay;
+  const song = (id: string): Song => ({ ...structuredClone(mockSongs[1]), id, lines: mockSongs[1].lines.map((l, i) => ({ ...l, id: `${id}-l${i}` })) });
+
+  // Five concurrent drafts against 3 credits: exactly 3 succeed.
+  const results = await Promise.allSettled([1, 2, 3, 4, 5].map((i) => repo.createDraftSong(u.id, song(`song-c${i}`), { day })));
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 3);
+  for (const r of results) if (r.status === 'rejected') assert.ok(r.reason instanceof OutOfCreditsError);
+  assert.equal((await repo.getUser(u.id))?.songCredits, 0);
+  assert.equal((await repo.listSongs(u.id)).length, 3);
+
+  // Next day: topped up to 3; the same key twice (concurrently) creates and charges once.
+  const next = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
+  const [a, b] = await Promise.all([
+    repo.createDraftSong(u.id, song('song-k1'), { day: next, idempotencyKey: 'k' }),
+    repo.createDraftSong(u.id, song('song-k2'), { day: next, idempotencyKey: 'k' }),
+  ]);
+  assert.deepEqual([a.status, b.status].sort(), ['created', 'replayed']);
+  const user = (await repo.getUser(u.id))!;
+  assert.equal(user.songCredits, 2);
+  assert.equal(user.creditsDay, next);
+  const created = a.status === 'created' ? a.song.id : (b as { song: Song }).song.id;
+  assert.deepEqual(await repo.songForIdempotencyKey(u.id, 'k'), { songId: created });
+  assert.equal(await repo.songForIdempotencyKey(GUEST_USER_ID, 'k'), undefined);
+  // The charge outlives the song (no refund) and the key stays used.
+  assert.equal(await repo.deleteSong(u.id, created), true);
+  assert.deepEqual(await repo.songForIdempotencyKey(u.id, 'k'), { songId: null });
+  assert.equal((await repo.getUser(u.id))?.songCredits, 2);
+
+  // Pro spends nothing, but the song is still logged.
+  assert.equal((await repo.setPlan(u.id, 'pro'))?.plan, 'pro');
+  await repo.createDraftSong(u.id, song('song-pro'), { day: next });
+  assert.equal((await repo.getUser(u.id))?.songCredits, 2);
+  const { rows } = await pool.query('select delta from credit_events where user_id = $1 order by id', [u.id]);
+  assert.deepEqual(rows.map((r) => r.delta), [-1, -1, -1, -1, 0]);
+});

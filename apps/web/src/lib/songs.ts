@@ -1,0 +1,118 @@
+import {
+  bestTranspose,
+  formatMs,
+  isUserLine,
+  partLabel,
+  transposeKey,
+  VOICE_TYPE_RANGES,
+  type Part,
+  type SectionKind,
+  type SingChoice,
+  type Song,
+  type VoiceProfile,
+} from "@songmate/shared";
+import { c } from "@/lib/theme";
+
+export const SECTION_LABEL: Record<SectionKind, string> = {
+  intro: "Intro",
+  verse: "Verse",
+  prechorus: "Pre-chorus",
+  chorus: "Chorus",
+  bridge: "Bridge",
+  outro: "Outro",
+};
+
+export const CHOICE_LABEL: Record<SingChoice, string> = {
+  male: "Male part",
+  female: "Female part",
+  both: "Both parts",
+  solo: "Solo (full song)",
+};
+
+export const GENRE_LABEL: Record<string, string> = {
+  pop: "Pop",
+  bollywood: "Bollywood",
+  acoustic: "Acoustic",
+  rnb: "R&B",
+  rock: "Rock",
+  lofi: "Lo-fi",
+  edm: "EDM",
+  ghazal: "Ghazal",
+};
+
+export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+export function nextPart(p: Part): Part {
+  return p === "male" ? "female" : p === "female" ? "both" : "male";
+}
+
+/** Consecutive lines sharing a section, with their indices into song.lines. */
+export function groupSections<T extends { section: SectionKind }>(lines: T[]) {
+  const groups: { section: SectionKind; items: { line: T; index: number }[] }[] = [];
+  lines.forEach((line, index) => {
+    const last = groups.at(-1);
+    if (last && last.section === line.section) last.items.push({ line, index });
+    else groups.push({ section: line.section, items: [{ line, index }] });
+  });
+  return groups;
+}
+
+/** Lowest/highest melody note across the lines a given choice sings. */
+export function melodyRange(song: Song, choice: SingChoice): { low: number; high: number } | null {
+  const notes = song.lines.filter((l) => isUserLine(l.part, choice)).flatMap((l) => l.notes.map((n) => n.midi));
+  if (!notes.length) return null;
+  return { low: Math.min(...notes), high: Math.max(...notes) };
+}
+
+/** Semitone shift that centres the chosen part in the singer's comfort range, clamped to the studio's ±6. */
+export function suggestedTranspose(song: Song, choice: SingChoice, profile: VoiceProfile | null): number {
+  if (!profile) return 0;
+  const r = melodyRange(song, choice);
+  if (!r) return 0;
+  const shift = bestTranspose(r.low, r.high, profile.comfortLowMidi, profile.comfortHighMidi);
+  // Octave shifts are free (scoring folds octaves), so prefer the smallest equivalent shift.
+  const folded = ((((shift + 6) % 12) + 12) % 12) - 6;
+  return Math.max(-6, Math.min(6, folded));
+}
+
+export function keyAfter(song: Song, semitones: number) {
+  return transposeKey(song.key, semitones);
+}
+
+export function formatShift(n: number) {
+  return n === 0 ? "original key" : `${n > 0 ? "+" : "−"}${Math.abs(n)} semitone${Math.abs(n) === 1 ? "" : "s"}`;
+}
+
+/** Default part from the profile's voice type. */
+export function defaultChoice(song: Song, profile: VoiceProfile | null): SingChoice {
+  if (!song.isDuet) return "solo";
+  if (!profile) return "male";
+  return ["bass", "baritone", "tenor"].includes(profile.voiceType) ? "male" : "female";
+}
+
+export function choiceExplainer(song: Song, choice: SingChoice): string {
+  if (!song.isDuet || choice === "solo") return "You sing every line. The AI plays the backing track, with a quiet guide melody if you want one.";
+  if (choice === "both") return "You sing every line, both parts. The AI keeps the band playing and shadows you with a soft guide.";
+  const other = choice === "male" ? "female" : "male";
+  return `You sing the ${partLabel[choice]} lines and the shared "Both" lines. The AI partner sings the ${partLabel[other]} lines in a ${other} voice.`;
+}
+
+export function songDuration(song: Song) {
+  return formatMs(song.durationMs);
+}
+
+export function formatDate(iso: string) {
+  try {
+    return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+export function voiceTypeLabel(profile: VoiceProfile) {
+  return VOICE_TYPE_RANGES[profile.voiceType].label;
+}
+
+export function scoreColor(score: number) {
+  return score >= 80 ? c.success : score >= 60 ? c.warning : c.danger;
+}

@@ -1,0 +1,17 @@
+node_modules
+.next
+.expo
+dist
+*.log
+.env*
+!.env.example
+.DS_Store
+/ios
+/android
+
+# API uploads (LocalDiskStorage, STORAGE_DIR)
+apps/api/data/
+
+# Python (apps/stem-split)
+__pycache__/
+apps/stem-split/out/

@@ -1,0 +1,338 @@
+/**
+ * ACE-Step 1.5 music provider: a self-hosted ACE-Step API server (`acestep-api`, see
+ * docs/en/API.md in the ACE-Step-1.5 repo) running on our own GPU. Free per song.
+ *
+ * Protocol (verified against ACE-Step-1.5 @ ca1e85f, 2026-12-01):
+ *  - POST /release_task (JSON, or multipart with a `src_audio` file) → { data: { task_id } }
+ *  - POST /query_result { task_id_list: [id] } → { data: [{ task_id, status: 0|1|2, result }] }
+ *    status 0 = queued/running, 1 = succeeded, 2 = failed. `result` is a JSON *string* holding
+ *    an array of { file: "/v1/audio?path=...", metas, ... }.
+ *  - GET /v1/audio?path=... → the audio bytes.
+ *  - Every response is wrapped as { data, code, error, timestamp, extra }.
+ *  - Optional auth: `Authorization: Bearer <ACESTEP_API_KEY>`.
+ */
+import type { Language, Song } from '../shared.ts';
+import type { AudioStorage } from '../storage/storage.ts';
+import type { GeneratedAudio, GenerationProgress, MusicProvider } from './provider.ts';
+import { computePartGates } from '../duet.ts';
+import type { StemSplitClient, SplitTrack } from './split.ts';
+
+type Fetch = typeof fetch;
+
+export interface AceStepTaskResult {
+  /** Server-relative download URL ("/v1/audio?path=..."). */
+  file: string;
+  metas?: Record<string, unknown>;
+}
+
+export interface AceStepClientOptions {
+  baseUrl: string;
+  apiKey?: string;
+  fetch?: Fetch;
+  /** Delay between /query_result polls. */
+  pollMs?: number;
+  /** Give up on a task after this long (first run downloads ~10 GB of models). */
+  timeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface SourceAudio {
+  bytes: Uint8Array;
+  filename: string;
+  contentType: string;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Minimal client for the ACE-Step API server. */
+export class AceStepClient {
+  readonly baseUrl: string;
+  private fetch: Fetch;
+  private pollMs: number;
+  private timeoutMs: number;
+  private sleep: (ms: number) => Promise<void>;
+
+  constructor(private opts: AceStepClientOptions) {
+    this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
+    this.fetch = opts.fetch ?? globalThis.fetch;
+    this.pollMs = opts.pollMs ?? 3000;
+    this.timeoutMs = opts.timeoutMs ?? 30 * 60 * 1000;
+    this.sleep = opts.sleep ?? defaultSleep;
+  }
+
+  private headers(json: boolean): Record<string, string> {
+    const h: Record<string, string> = {};
+    if (json) h['content-type'] = 'application/json';
+    if (this.opts.apiKey) h.authorization = `Bearer ${this.opts.apiKey}`;
+    return h;
+  }
+
+  private async call<T>(path: string, init: RequestInit): Promise<T> {
+    const res = await this.fetch(`${this.baseUrl}${path}`, init);
+    const text = await res.text();
+    const body = parseJsonLenient(text) as { data?: T; code?: number; error?: string | null; detail?: unknown } | undefined;
+    if (!res.ok || !body || (body.code !== undefined && body.code !== 200) || body.error) {
+      const why = body?.error ?? (body?.detail !== undefined ? JSON.stringify(body.detail) : text.slice(0, 200));
+      throw new Error(`ACE-Step ${path} failed (HTTP ${res.status}): ${why}`);
+    }
+    return body.data as T;
+  }
+
+  /** Submits a task and returns its id. With `src`, sends multipart so the server gets the file itself. */
+  async release(params: Record<string, unknown>, src?: SourceAudio): Promise<string> {
+    let init: RequestInit;
+    if (src) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) form.append(k, typeof v === 'string' ? v : JSON.stringify(v));
+      form.append('src_audio', new Blob([src.bytes as Uint8Array<ArrayBuffer>], { type: src.contentType }), src.filename);
+      init = { method: 'POST', headers: this.headers(false), body: form };
+    } else {
+      init = { method: 'POST', headers: this.headers(true), body: JSON.stringify(params) };
+    }
+    const data = await this.call<{ task_id?: string }>('/release_task', init);
+    if (!data?.task_id) throw new Error('ACE-Step /release_task returned no task_id.');
+    return data.task_id;
+  }
+
+  /** Polls until the task succeeds (returns its first result) or fails/times out (throws). */
+  async wait(taskId: string, onPoll?: (elapsedMs: number) => void | Promise<void>): Promise<AceStepTaskResult> {
+    const started = Date.now();
+    for (;;) {
+      const data = await this.call<{ task_id: string; status: number; result?: string }[]>('/query_result', {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify({ task_id_list: [taskId] }),
+      });
+      const item = data?.find((d) => d.task_id === taskId) ?? data?.[0];
+      if (item?.status === 1) {
+        const results = parseResult(item.result);
+        const first = results.find((r) => typeof r.file === 'string' && r.file);
+        if (!first) throw new Error(`ACE-Step task ${taskId} succeeded without an audio file.`);
+        return first;
+      }
+      if (item?.status === 2) {
+        const why = parseResult(item.result).map((r) => (r as { error?: string }).error).find(Boolean);
+        throw new Error(`ACE-Step task ${taskId} failed${why ? `: ${why}` : ''}.`);
+      }
+      const elapsed = Date.now() - started;
+      if (elapsed > this.timeoutMs) throw new Error(`ACE-Step task ${taskId} timed out after ${Math.round(elapsed / 1000)} s.`);
+      await onPoll?.(elapsed);
+      await this.sleep(this.pollMs);
+    }
+  }
+
+  /** Downloads a result file ("/v1/audio?path=..." or an absolute URL on the same server). */
+  async download(file: string): Promise<{ bytes: Uint8Array; contentType: string }> {
+    const url = new URL(file, `${this.baseUrl}/`);
+    if (url.origin !== new URL(this.baseUrl).origin) throw new Error(`ACE-Step returned a file on another host: ${url.origin}`);
+    const res = await this.fetch(url, { headers: this.headers(false) });
+    if (!res.ok) throw new Error(`ACE-Step download failed (HTTP ${res.status}).`);
+    return { bytes: new Uint8Array(await res.arrayBuffer()), contentType: res.headers.get('content-type') ?? 'application/octet-stream' };
+  }
+
+  /** release → wait → download. */
+  async run(params: Record<string, unknown>, src?: SourceAudio, onPoll?: (elapsedMs: number) => void | Promise<void>) {
+    const id = await this.release(params, src);
+    const result = await this.wait(id, onPoll);
+    return { ...(await this.download(result.file)), result };
+  }
+}
+
+/**
+ * JSON.parse, retried once with invalid backslash escapes doubled: /query_result's `progress_text`
+ * is a raw server log line and has been seen to break JSON (e.g. a Windows path). Undefined if unparseable.
+ */
+export function parseJsonLenient(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    try {
+      return JSON.parse(text.replace(/\\(["\\/bfnrtu])|\\/g, (m, ok) => (ok ? m : '\\\\')));
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+/** The `path` query value of an ACE-Step result URL ("/v1/audio?path=..."). */
+export function aceStepAudioPath(file: string): string {
+  const path = new URL(file, 'http://acestep.invalid/').searchParams.get('path');
+  if (!path) throw new Error(`ACE-Step result URL has no path: ${file}`);
+  return path;
+}
+
+function parseResult(result: unknown): AceStepTaskResult[] {
+  let v = result;
+  if (typeof v === 'string') {
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return [];
+    }
+  }
+  if (Array.isArray(v)) return v as AceStepTaskResult[];
+  return v && typeof v === 'object' ? [v as AceStepTaskResult] : [];
+}
+
+// ---------- song → ACE-Step request ----------
+
+/** ACE-Step `vocal_language` codes. Hinglish is romanised Hindi, which the `hi` setting handles. */
+export const ACESTEP_LANGUAGE: Record<Language, string> = {
+  english: 'en',
+  hindi: 'hi',
+  hinglish: 'hi',
+  punjabi: 'pa',
+};
+
+const GENRE_CAPTION: Record<Song['genre'], string> = {
+  pop: 'catchy pop',
+  bollywood: 'Bollywood film song, tabla, strings, acoustic guitar',
+  acoustic: 'acoustic, fingerpicked guitar, soft percussion',
+  rnb: 'R&B, smooth groove, electric piano',
+  rock: 'rock, electric guitars, live drums',
+  lofi: 'lo-fi, mellow beat, warm keys, vinyl texture',
+  edm: 'EDM, synth leads, four-on-the-floor beat',
+  ghazal: 'ghazal, harmonium, tabla, sitar',
+};
+
+const SECTION_TAG: Record<Song['lines'][number]['section'], string> = {
+  intro: 'Intro',
+  verse: 'Verse',
+  prechorus: 'Pre-Chorus',
+  chorus: 'Chorus',
+  bridge: 'Bridge',
+  outro: 'Outro',
+};
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+/** "G major" → "G Major", "a minor" → "A Minor"; anything else is passed through. */
+export function keyScale(key: string): string {
+  const m = /^\s*([a-g])([#b]?)\s*(major|minor)\s*$/i.exec(key);
+  if (!m) return key.trim();
+  return `${m[1].toUpperCase()}${m[2]} ${m[3][0].toUpperCase()}${m[3].slice(1).toLowerCase()}`;
+}
+
+/** Style caption: genre, mood, voices. */
+export function caption(song: Song): string {
+  const voices = song.isDuet ? 'male and female duet vocals, alternating lines' : 'expressive lead vocal';
+  const lang = song.language === 'english' ? '' : `, ${song.language === 'hinglish' ? 'Hindi and English' : song.language[0].toUpperCase() + song.language.slice(1)} lyrics`;
+  return `${GENRE_CAPTION[song.genre]}, ${song.mood} mood, ${voices}${lang}`;
+}
+
+/**
+ * Lyrics in ACE-Step's structure-tag format: one `[Section]` tag per run of lines, with the
+ * singer in the tag for duets (e.g. `[Verse 1 - male]`).
+ */
+export function lyricsText(song: Song): string {
+  const out: string[] = [];
+  const counts: Record<string, number> = {};
+  let prevKey = '';
+  for (const l of song.lines) {
+    const key = `${l.section}|${song.isDuet ? l.part : ''}`;
+    if (key !== prevKey) {
+      if (l.section !== song.lines[song.lines.indexOf(l) - 1]?.section) counts[l.section] = (counts[l.section] ?? 0) + 1;
+      const n = l.section === 'verse' ? ` ${counts[l.section]}` : '';
+      const who = song.isDuet ? ` - ${l.part === 'both' ? 'male and female' : l.part}` : '';
+      if (out.length) out.push('');
+      out.push(`[${SECTION_TAG[l.section]}${n}${who}]`);
+      prevKey = key;
+    }
+    out.push(l.text);
+  }
+  return out.join('\n');
+}
+
+/** Shared text2music parameters for a song. */
+export function text2musicParams(song: Song): Record<string, unknown> {
+  return {
+    task_type: 'text2music',
+    prompt: caption(song),
+    lyrics: lyricsText(song),
+    vocal_language: ACESTEP_LANGUAGE[song.language],
+    bpm: Math.round(clamp(song.bpm, 30, 300)),
+    key_scale: keyScale(song.key),
+    time_signature: '4',
+    audio_duration: Math.round(clamp(song.durationMs / 1000, 10, 600)),
+    batch_size: 1,
+    // WAV needs no ffmpeg on the GPU box (mp3, the server default, does). The stem splitter makes the MP3s.
+    audio_format: 'wav',
+    // No 5Hz LM: keeps a song to one fast DiT pass and our own metadata wins.
+    thinking: false,
+    use_cot_caption: false,
+    use_cot_language: false,
+  };
+}
+
+// ---------- provider ----------
+
+/** Storage key prefix for a song's generated audio. */
+export const songAudioPrefix = (songId: string) => `songs/${songId.replace(/[^A-Za-z0-9_-]/g, '-')}/`;
+
+/**
+ * Self-hosted pipeline: ACE-Step text2music (full song with vocals, WAV) → stem-split service
+ * (Demucs: backing + vocals, vocal gated per part for duets, MP3s) → AudioStorage.
+ *
+ * Duets: maleVocal/femaleVocal are the vocal stem gated by our planned line timings. ACE-Step
+ * does not follow those timings exactly, so lines can be cut early/late (known limitation).
+ * Solo songs: the whole vocal is in maleVocal and femaleVocal is left unset.
+ */
+export class AceStepMusicProvider implements MusicProvider {
+  readonly name = 'acestep';
+
+  constructor(
+    private aceStep: AceStepClient,
+    private splitter: StemSplitClient,
+    private storage: AudioStorage,
+  ) {}
+
+  async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<GeneratedAudio> {
+    await onProgress({ step: 'composing', progress: 3 });
+    const params = text2musicParams(song);
+    const seconds = params.audio_duration as number;
+    // Rough guess at render time (≈6 s for 30 s on an RTX 5060 Ti, plus queueing) to drive the bar.
+    const expectedMs = 10_000 + seconds * 300;
+    const taskId = await this.aceStep.release(params);
+    const result = await this.aceStep.wait(taskId, async (elapsed) => {
+      const progress = 5 + 55 * (1 - Math.exp(-elapsed / expectedMs));
+      await onProgress({ step: progress < 35 ? 'composing' : 'recording_voices', progress });
+    });
+
+    await onProgress({ step: 'splitting_parts', progress: 65 });
+    const metaSeconds = Number(result.metas?.duration);
+    const audioMs = Number.isFinite(metaSeconds) && metaSeconds > 0 ? metaSeconds * 1000 : seconds * 1000;
+    const gates = song.isDuet ? computePartGates(song.lines, audioMs, { timelineDurationMs: song.durationMs }) : undefined;
+    const split = await this.splitter.split(aceStepAudioPath(result.file), gates);
+
+    const wanted: [keyof GeneratedAudio, SplitTrack][] = [
+      ['full', 'full'],
+      ['instrumental', 'instrumental'],
+      ...(song.isDuet
+        ? ([
+            ['maleVocal', 'male'],
+            ['femaleVocal', 'female'],
+          ] as [keyof GeneratedAudio, SplitTrack][])
+        : ([['maleVocal', 'vocals']] as [keyof GeneratedAudio, SplitTrack][])),
+    ];
+    const prefix = songAudioPrefix(song.id);
+    const stamp = Date.now().toString(36);
+    const audio: GeneratedAudio = {};
+    const newKeys = new Set<string>();
+    for (const [i, [field, track]] of wanted.entries()) {
+      const url = split.tracks[track];
+      if (!url) throw new Error(`Stem split returned no ${track} track.`);
+      const key = `${prefix}${stamp}-${track}.mp3`;
+      audio[field] = await this.storage.put(key, await this.splitter.download(url), 'audio/mpeg');
+      newKeys.add(key);
+      await onProgress({ step: 'splitting_parts', progress: 70 + (29 * (i + 1)) / wanted.length });
+    }
+
+    // Best-effort: drop the previous generation's files.
+    for (const old of Object.values(song.audio ?? {})) {
+      const key = old ? this.storage.keyForUrl(old) : undefined;
+      if (!key?.startsWith(prefix) || newKeys.has(key)) continue;
+      await this.storage.delete(key).catch((err) => console.warn(`[acestep] could not delete ${key}:`, err instanceof Error ? err.message : err));
+    }
+    return audio;
+  }
+}

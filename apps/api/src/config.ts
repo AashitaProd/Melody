@@ -1,0 +1,116 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+export type AiMode = 'mock' | 'live';
+export type AiProviderName = 'anthropic' | 'openai';
+export type MusicProviderName = 'mock' | 'elevenlabs' | 'acestep';
+
+export type StorageConfig =
+  | { kind: 'local'; dir: string }
+  | { kind: 's3'; endpoint?: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
+
+/** apps/api/data/uploads (gitignored). */
+export const DEFAULT_STORAGE_DIR = join(import.meta.dirname, '..', 'data', 'uploads');
+
+export interface Config {
+  port: number;
+  publicBaseUrl: string;
+  aiMode: AiMode;
+  /** Which LLM serves live mode (AI_PROVIDER). */
+  aiProvider: AiProviderName;
+  openAiApiKey?: string;
+  openAiModel?: string;
+  musicProvider: MusicProviderName;
+  elevenLabsApiKey?: string;
+  /** Self-hosted ACE-Step API server (MUSIC_PROVIDER=acestep), e.g. http://gpu-box:8001. */
+  aceStepUrl?: string;
+  /** Bearer key when the ACE-Step server runs with ACESTEP_API_KEY. */
+  aceStepApiKey?: string;
+  /** Stem-split service (apps/stem-split) next to ACE-Step, e.g. http://gpu-box:8002. Required for acestep. */
+  stemSplitUrl?: string;
+  stemSplitApiKey?: string;
+  /** Postgres connection string; without it the API keeps data in memory. */
+  databaseUrl?: string;
+  seedDemoData: boolean;
+  /** Where uploaded take audio goes (STORAGE=local|s3). */
+  storage: StorageConfig;
+  /** Upload limit for take audio (MAX_AUDIO_MB, default 20). */
+  maxAudioBytes: number;
+  /** Enforce song credits (BILLING_ENABLED=1). Off by default: everything is free. */
+  billingEnabled: boolean;
+}
+
+/** True when the Anthropic SDK has something to authenticate with. */
+function hasAnthropicCredentials(env: NodeJS.ProcessEnv): boolean {
+  if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_PROFILE) return true;
+  if (env.ANTHROPIC_FEDERATION_RULE_ID && env.ANTHROPIC_ORGANIZATION_ID) return true;
+  // `ant auth login` stores a profile here, which the SDK reads automatically.
+  return existsSync(join(homedir(), '.config', 'anthropic'));
+}
+
+function loadStorage(env: NodeJS.ProcessEnv): StorageConfig {
+  const local: StorageConfig = { kind: 'local', dir: env.STORAGE_DIR ? resolve(env.STORAGE_DIR) : DEFAULT_STORAGE_DIR };
+  if (env.STORAGE && env.STORAGE !== 's3' && env.STORAGE !== 'local') console.warn(`[config] Unknown STORAGE=${env.STORAGE}; using local.`);
+  if (env.STORAGE !== 's3') return local;
+  const missing = ['S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'].filter((k) => !env[k]);
+  if (missing.length) {
+    console.warn(`[config] STORAGE=s3 but ${missing.join(', ')} not set; falling back to local storage.`);
+    return local;
+  }
+  const endpoint = env.S3_ENDPOINT?.replace(/\/+$/, '') || undefined;
+  return {
+    kind: 's3',
+    endpoint,
+    // R2 signs with region "auto"; plain AWS defaults to us-east-1.
+    region: env.S3_REGION || (endpoint ? 'auto' : 'us-east-1'),
+    bucket: env.S3_BUCKET!,
+    accessKeyId: env.S3_ACCESS_KEY_ID!,
+    secretAccessKey: env.S3_SECRET_ACCESS_KEY!,
+    publicBaseUrl: env.S3_PUBLIC_BASE_URL?.replace(/\/+$/, '') || undefined,
+  };
+}
+
+function loadMusicProvider(env: NodeJS.ProcessEnv): MusicProviderName {
+  const name = env.MUSIC_PROVIDER || 'mock';
+  if (name === 'elevenlabs') return name;
+  if (name === 'acestep') {
+    const missing = ['ACESTEP_URL', 'STEM_SPLIT_URL'].filter((k) => !env[k]);
+    if (!missing.length) return name;
+    console.warn(`[config] MUSIC_PROVIDER=acestep but ${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} not set; using mock.`);
+    return 'mock';
+  }
+  if (name !== 'mock') console.warn(`[config] Unknown MUSIC_PROVIDER=${name}; using mock.`);
+  return 'mock';
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const port = Number(env.PORT ?? 8787);
+  let aiMode: AiMode = env.AI_MODE === 'live' ? 'live' : 'mock';
+  const aiProvider: AiProviderName = env.AI_PROVIDER === 'openai' ? 'openai' : 'anthropic';
+  if (env.AI_PROVIDER && env.AI_PROVIDER !== aiProvider) console.warn(`[config] Unknown AI_PROVIDER=${env.AI_PROVIDER}; using anthropic.`);
+  const hasCredentials = aiProvider === 'openai' ? Boolean(env.OPENAI_API_KEY) : hasAnthropicCredentials(env);
+  if (aiMode === 'live' && !hasCredentials) {
+    console.warn(`[config] AI_MODE=live but no ${aiProvider === 'openai' ? 'OPENAI_API_KEY' : 'Anthropic credentials'} found; falling back to mock mode.`);
+    aiMode = 'mock';
+  }
+  return {
+    port,
+    publicBaseUrl: (env.PUBLIC_BASE_URL ?? `http://localhost:${port}`).replace(/\/$/, ''),
+    aiMode,
+    aiProvider,
+    openAiApiKey: env.OPENAI_API_KEY || undefined,
+    openAiModel: env.OPENAI_MODEL || undefined,
+    musicProvider: loadMusicProvider(env),
+    elevenLabsApiKey: env.ELEVENLABS_API_KEY || undefined,
+    aceStepUrl: env.ACESTEP_URL?.replace(/\/+$/, '') || undefined,
+    aceStepApiKey: env.ACESTEP_API_KEY || undefined,
+    stemSplitUrl: env.STEM_SPLIT_URL?.replace(/\/+$/, '') || undefined,
+    stemSplitApiKey: env.STEM_SPLIT_API_KEY || undefined,
+    databaseUrl: env.DATABASE_URL || undefined,
+    seedDemoData: env.SEED_DEMO_DATA !== '0',
+    storage: loadStorage(env),
+    maxAudioBytes: Math.round((Number(env.MAX_AUDIO_MB) > 0 ? Number(env.MAX_AUDIO_MB) : 20) * 1024 * 1024),
+    billingEnabled: env.BILLING_ENABLED === '1' || env.BILLING_ENABLED === 'true',
+  };
+}

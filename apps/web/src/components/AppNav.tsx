@@ -1,0 +1,133 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { GraduationCap, Home, Library, LogIn, PlusCircle, Settings, User } from "lucide-react";
+import { useAccount } from "@/lib/data";
+import { Logo } from "./brand";
+import { ThemeToggle } from "./ThemeToggle";
+import { cx } from "./ui";
+
+const NAV = [
+  { href: "/app", label: "Home", icon: Home },
+  { href: "/app/create", label: "Create", icon: PlusCircle },
+  { href: "/app/library", label: "Library", icon: Library },
+  { href: "/app/coach", label: "Coach", icon: GraduationCap },
+  { href: "/app/profile", label: "Profile", icon: User },
+] as const;
+
+function isActive(path: string | null, href: string) {
+  if (!path) return false;
+  if (href === "/app") return path === "/app";
+  if (href === "/app/library" && (path.startsWith("/app/songs") || path.startsWith("/app/takes"))) return true;
+  return path === href || path.startsWith(`${href}/`);
+}
+
+const sideLink = (active: boolean) =>
+  cx(
+    "group flex h-9 items-center gap-3 rounded-md px-2.5 text-sm font-medium transition-colors duration-150",
+    active ? "bg-fg/[0.06] text-fg" : "text-muted hover:bg-fg/[0.04] hover:text-fg",
+  );
+
+function SidebarInner({ path }: { path: string | null }) {
+  // Plan and credits come from GET /api/me and are shown only while billing is on.
+  const { user, plan, billing, billingEnabled } = useAccount();
+  const settingsActive = isActive(path, "/app/settings");
+  return (
+    <div className="flex h-full flex-col">
+      <div className="px-2.5 pt-1 pb-8">
+        <Logo href="/" />
+      </div>
+      <nav className="flex flex-col gap-0.5" aria-label="Main">
+        {NAV.map(({ href, label, icon: Icon }) => {
+          const active = isActive(path, href);
+          return (
+            <Link key={href} href={href} aria-current={active ? "page" : undefined} className={sideLink(active)}>
+              <Icon className={cx("size-[18px] transition-colors duration-150", active ? "text-accent" : "text-faint group-hover:text-muted")} strokeWidth={1.75} />
+              {label}
+            </Link>
+          );
+        })}
+      </nav>
+      <div className="mt-auto space-y-4">
+        {billingEnabled && billing && (
+          <Link href="/app/settings" className="block border-t border-line px-2.5 pt-4 transition-colors duration-150 hover:text-fg">
+            <p className="text-sm font-medium text-fg">
+              {plan === "pro" || billing.unlimited ? "SongMate Pro" : `${billing.songCredits} free song${billing.songCredits === 1 ? "" : "s"} left`}
+            </p>
+            <p className="mt-0.5 text-xs text-muted">{plan === "pro" || billing.unlimited ? "Unlimited songs" : `${billing.dailyFreeCredits} new each day`}</p>
+          </Link>
+        )}
+        <div className="flex flex-col gap-0.5">
+          {user?.isGuest && (
+            <Link href="/signin" className={sideLink(false)}>
+              <LogIn className="size-[18px] text-faint group-hover:text-muted" strokeWidth={1.75} />
+              Sign in
+            </Link>
+          )}
+          <div className="flex items-center gap-1">
+            <Link href="/app/settings" aria-current={settingsActive ? "page" : undefined} className={cx(sideLink(settingsActive), "flex-1")}>
+              <Settings className={cx("size-[18px]", settingsActive ? "text-accent" : "text-faint group-hover:text-muted")} strokeWidth={1.75} />
+              Settings
+            </Link>
+            <ThemeToggle />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BottomInner({ path }: { path: string | null }) {
+  if (path?.endsWith("/sing")) return null;
+  return (
+    <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg pb-[env(safe-area-inset-bottom)] lg:hidden">
+      <div className="mx-auto grid max-w-lg grid-cols-5">
+        {NAV.map(({ href, label, icon: Icon }) => {
+          const active = isActive(path, href);
+          return (
+            <Link
+              key={href}
+              href={href}
+              aria-current={active ? "page" : undefined}
+              className="flex flex-col items-center gap-1 py-2.5 text-[11px] font-medium"
+            >
+              <Icon className={cx("size-[22px] transition-colors duration-150", active ? "text-accent" : "text-faint")} strokeWidth={1.75} />
+              <span className={active ? "text-fg" : "text-faint"}>{label}</span>
+            </Link>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+export function Sidebar() {
+  return <SidebarInner path={usePathname()} />;
+}
+export function SidebarFallback() {
+  return <SidebarInner path={null} />;
+}
+export function BottomNav() {
+  return <BottomInner path={usePathname()} />;
+}
+export function BottomNavFallback() {
+  return <BottomInner path={null} />;
+}
+export function MobileTopBar() {
+  return (
+    <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-bg px-4 lg:hidden">
+      <Logo href="/app" />
+      <div className="flex items-center gap-1">
+        <ThemeToggle />
+        <Link
+          href="/app/settings"
+          aria-label="Settings"
+          className="grid size-9 place-items-center rounded-md text-muted transition-colors duration-150 hover:bg-fg/[0.05] hover:text-fg"
+        >
+          <Settings className="size-[18px]" strokeWidth={1.75} />
+        </Link>
+      </div>
+    </header>
+  );
+}

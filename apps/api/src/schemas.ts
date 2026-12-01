@@ -1,0 +1,155 @@
+/** Zod request schemas. Shapes mirror the @songmate/shared types so clients can send them as-is. */
+import { z } from 'zod';
+import { GENRES, LANGUAGES, MOODS } from './shared.ts';
+import type { CreateSongInput, PitchSample, VoiceProfile } from './shared.ts';
+
+export const PartSchema = z.enum(['male', 'female', 'both']);
+export const SingChoiceSchema = z.enum(['male', 'female', 'both', 'solo']);
+export const SectionKindSchema = z.enum(['intro', 'verse', 'prechorus', 'chorus', 'bridge', 'outro']);
+export const VoiceTypeSchema = z.enum(['bass', 'baritone', 'tenor', 'alto', 'mezzo', 'soprano']);
+
+const midi = z.number().min(0).max(127);
+const score100 = z.number().min(0).max(100);
+const consentAudioUrl = z.string().url().max(2048).nullish();
+
+export const CreateSongInputSchema = z.object({
+  thoughts: z.string().trim().min(3, 'Tell us a little more (at least 3 characters).').max(2000),
+  mood: z.enum(MOODS),
+  genre: z.enum(GENRES),
+  language: z.enum(LANGUAGES),
+  isDuet: z.boolean(),
+  tempo: z.enum(['slow', 'medium', 'fast']),
+}) satisfies z.ZodType<CreateSongInput>;
+
+export const VoiceProfileSchema = z
+  .object({
+    userId: z.string(),
+    lowestMidi: midi,
+    highestMidi: midi,
+    comfortLowMidi: midi,
+    comfortHighMidi: midi,
+    voiceType: VoiceTypeSchema,
+    stability: score100,
+    accuracy: score100,
+    consentVerified: z.boolean(),
+    // Clients may echo a stored profile back; null (e.g. from a JSON encoder) means "none".
+    consentAudioUrl: consentAudioUrl.transform((v) => v ?? undefined),
+    updatedAt: z.string(),
+  })
+  .refine((p) => p.lowestMidi <= p.highestMidi && p.comfortLowMidi <= p.comfortHighMidi, {
+    message: 'low notes must not be above high notes',
+  }) satisfies z.ZodType<VoiceProfile>;
+
+export const DraftSongBodySchema = CreateSongInputSchema.extend({ voiceProfile: VoiceProfileSchema.optional() });
+
+export const RegenerateSectionBodySchema = z.object({
+  section: SectionKindSchema,
+  instruction: z.string().trim().max(500).optional(),
+});
+
+/** Editable fields of a song. Clients may send the whole Song back; unknown/locked fields are ignored. */
+export const UpdateSongBodySchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  key: z.string().trim().min(1).max(20).optional(),
+  bpm: z.number().int().min(40).max(220).optional(),
+  mood: z.enum(MOODS).optional(),
+  genre: z.enum(GENRES).optional(),
+  language: z.enum(LANGUAGES).optional(),
+  isDuet: z.boolean().optional(),
+  coverGradient: z.tuple([z.string(), z.string()]).optional(),
+  lines: z
+    .array(z.object({ section: SectionKindSchema, text: z.string().trim().min(1).max(200), part: PartSchema }))
+    .min(1)
+    .max(80)
+    .optional(),
+});
+
+export const PitchSampleSchema = z.object({
+  tMs: z.number().min(0),
+  hz: z.number().positive().nullable(),
+}) satisfies z.ZodType<PitchSample>;
+
+/** ~15 minutes at 100 samples/s. */
+const MAX_SAMPLES = 90_000;
+
+export const VoiceAnalyzeBodySchema = z.object({
+  samples: z.array(PitchSampleSchema).min(1).max(MAX_SAMPLES),
+});
+
+export const CreateTakeBodySchema = z.object({
+  songId: z.string().min(1),
+  choice: SingChoiceSchema,
+  transpose: z.number().int().min(-12).max(12).default(0),
+  samples: z.array(PitchSampleSchema).max(MAX_SAMPLES),
+  durationMs: z.number().int().min(0).optional(),
+  voiceProfile: VoiceProfileSchema.optional(),
+  audioUrl: z.string().url().optional(),
+});
+
+const LineScoreSchema = z.object({
+  lineId: z.string(),
+  accuracy: z.number(),
+  timing: z.number(),
+  avgCentsOff: z.number(),
+  verdict: z.enum(['great', 'good', 'sharp', 'flat', 'late', 'missed']),
+});
+
+export const TakeSchema = z.object({
+  id: z.string(),
+  songId: z.string(),
+  choice: SingChoiceSchema,
+  createdAt: z.string(),
+  durationMs: z.number(),
+  audioUrl: z.string().optional(),
+  score: z
+    .object({
+      overall: z.number(),
+      pitch: z.number(),
+      timing: z.number(),
+      stability: z.number(),
+      lines: z.array(LineScoreSchema),
+      trickySpots: z.array(z.string()),
+      tips: z.array(z.string()),
+    })
+    .optional(),
+});
+
+export const CoachPlanBodySchema = z.object({
+  profile: VoiceProfileSchema,
+  recentTakes: z.array(TakeSchema).max(50).default([]),
+});
+
+// ---------- auth & profile ----------
+
+export const SignupBodySchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email('Enter a valid email address.')).pipe(z.string().max(254)),
+  password: z.string().min(8, 'Use at least 8 characters.').max(200),
+  displayName: z.string().trim().min(1).max(60).optional(),
+});
+
+export const LoginBodySchema = z.object({
+  email: z.string().trim().toLowerCase().max(254),
+  password: z.string().min(1).max(200),
+});
+
+/** PUT /api/profile/voice: a VoiceProfile; userId and updatedAt are set by the server. */
+export const SaveVoiceProfileBodySchema = z
+  .object({
+    userId: z.string().optional(),
+    updatedAt: z.string().optional(),
+    lowestMidi: midi,
+    highestMidi: midi,
+    comfortLowMidi: midi,
+    comfortHighMidi: midi,
+    voiceType: VoiceTypeSchema,
+    stability: score100,
+    accuracy: score100.default(0),
+    consentVerified: z.boolean(),
+    /** Omitted or null keeps the stored recording; the upload route is what normally sets it. */
+    consentAudioUrl,
+  })
+  .refine((p) => p.lowestMidi <= p.highestMidi && p.comfortLowMidi <= p.comfortHighMidi, {
+    message: 'low notes must not be above high notes',
+  });
+
+export const ExercisePatchBodySchema = z.object({ done: z.boolean() });

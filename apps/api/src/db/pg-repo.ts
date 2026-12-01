@@ -1,0 +1,433 @@
+import pg from 'pg';
+import type { Exercise, LyricLine, Song, TakeScore, VoiceProfile } from '../shared.ts';
+import type { Job } from '../jobs.ts';
+import { EmailTakenError } from '../repo.ts';
+import type { DraftSongResult, Repo, StoredTake, User, UserWithSecret } from '../repo.ts';
+import { effectiveCredits, OutOfCreditsError, songCost } from '../billing.ts';
+
+// Return `date` columns as 'YYYY-MM-DD' strings instead of local-midnight Date objects.
+pg.types.setTypeParser(pg.types.builtins.DATE, (v) => v);
+
+type Row = Record<string, any>;
+type Db = pg.Pool | pg.PoolClient;
+
+const iso = (v: Date | string) => (v instanceof Date ? v.toISOString() : v);
+
+function toUser(r: Row): UserWithSecret {
+  return {
+    id: r.id,
+    email: r.email,
+    passwordHash: r.password_hash,
+    displayName: r.display_name,
+    plan: r.plan,
+    songCredits: r.song_credits,
+    creditsDay: r.credits_day,
+    streakDays: r.streak_days,
+    isGuest: r.is_guest,
+  };
+}
+
+function toVoice(r: Row): VoiceProfile {
+  return {
+    userId: r.user_id,
+    lowestMidi: r.lowest_midi,
+    highestMidi: r.highest_midi,
+    comfortLowMidi: r.comfort_low_midi,
+    comfortHighMidi: r.comfort_high_midi,
+    voiceType: r.voice_type,
+    stability: r.stability,
+    accuracy: r.accuracy,
+    consentVerified: r.consent_verified,
+    ...(r.consent_audio_url ? { consentAudioUrl: r.consent_audio_url } : {}),
+    updatedAt: iso(r.updated_at),
+  };
+}
+
+function toSong(r: Row, lines: Row[]): Song {
+  const audio: NonNullable<Song['audio']> = {};
+  if (r.audio_instrumental) audio.instrumental = r.audio_instrumental;
+  if (r.audio_male_vocal) audio.maleVocal = r.audio_male_vocal;
+  if (r.audio_female_vocal) audio.femaleVocal = r.audio_female_vocal;
+  if (r.audio_full) audio.full = r.audio_full;
+  const song: Song = {
+    id: r.id,
+    title: r.title,
+    thoughts: r.thoughts,
+    mood: r.mood,
+    genre: r.genre,
+    language: r.language,
+    bpm: r.bpm,
+    key: r.key,
+    durationMs: r.duration_ms,
+    isDuet: r.is_duet,
+    createdAt: iso(r.created_at),
+    coverGradient: [r.cover_gradient[0], r.cover_gradient[1]],
+    status: r.status,
+    lines: lines.map(
+      (l): LyricLine => ({ id: l.id, section: l.section, text: l.text, part: l.part, startMs: l.start_ms, endMs: l.end_ms, notes: l.notes }),
+    ),
+  };
+  if (Object.keys(audio).length) song.audio = audio;
+  return song;
+}
+
+function toTake(r: Row): StoredTake {
+  const t: StoredTake = { id: r.id, songId: r.song_id, choice: r.choice, createdAt: iso(r.created_at), durationMs: r.duration_ms, transpose: r.transpose };
+  if (r.score) t.score = r.score as TakeScore;
+  if (r.audio_url) t.audioUrl = r.audio_url;
+  return t;
+}
+
+function toExercise(r: Row): Exercise {
+  const e: Exercise = { id: r.id, kind: r.kind, title: r.title, description: r.description, minutes: r.minutes, done: r.done };
+  if (r.notes) e.notes = r.notes;
+  if (r.song_id) e.songId = r.song_id;
+  if (r.line_id) e.lineId = r.line_id;
+  return e;
+}
+
+function toJob(r: Row): Job {
+  const j: Job = {
+    id: r.id,
+    kind: r.kind,
+    userId: r.user_id,
+    songId: r.song_id,
+    status: r.status,
+    progress: r.progress,
+    step: r.step,
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+  };
+  if (r.error) j.error = r.error;
+  return j;
+}
+
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(n)));
+
+export class PgRepo implements Repo {
+  constructor(private pool: pg.Pool) {}
+
+  private async tx<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+    const c = await this.pool.connect();
+    try {
+      await c.query('begin');
+      const out = await fn(c);
+      await c.query('commit');
+      return out;
+    } catch (err) {
+      await c.query('rollback');
+      throw err;
+    } finally {
+      c.release();
+    }
+  }
+
+  // ---------- users & sessions ----------
+
+  async getUser(id: string): Promise<User | undefined> {
+    const { rows } = await this.pool.query('select * from users where id = $1', [id]);
+    if (!rows[0]) return undefined;
+    const { passwordHash: _, ...user } = toUser(rows[0]);
+    return user;
+  }
+
+  async getUserByEmail(email: string) {
+    const { rows } = await this.pool.query('select * from users where email = $1', [email]);
+    return rows[0] ? toUser(rows[0]) : undefined;
+  }
+
+  async createUser(input: { email: string; passwordHash: string; displayName: string }) {
+    try {
+      const { rows } = await this.pool.query('insert into users (email, password_hash, display_name) values ($1, $2, $3) returning *', [
+        input.email,
+        input.passwordHash,
+        input.displayName,
+      ]);
+      const { passwordHash: _, ...user } = toUser(rows[0]);
+      return user;
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') throw new EmailTakenError();
+      throw err;
+    }
+  }
+
+  async createSession(tokenHash: string, userId: string, expiresAt: Date) {
+    await this.pool.query('insert into sessions (token_hash, user_id, expires_at) values ($1, $2, $3)', [tokenHash, userId, expiresAt]);
+  }
+
+  async userIdForSession(tokenHash: string) {
+    const { rows } = await this.pool.query('select user_id from sessions where token_hash = $1 and expires_at > now()', [tokenHash]);
+    return rows[0]?.user_id as string | undefined;
+  }
+
+  async deleteSession(tokenHash: string) {
+    await this.pool.query('delete from sessions where token_hash = $1', [tokenHash]);
+  }
+
+  async setPlan(userId: string, plan: User['plan']) {
+    const { rows } = await this.pool.query('update users set plan = $2 where id = $1 returning *', [userId, plan]);
+    if (!rows[0]) return undefined;
+    const { passwordHash: _, ...user } = toUser(rows[0]);
+    return user;
+  }
+
+  // ---------- voice ----------
+
+  async getVoiceProfile(userId: string) {
+    const { rows } = await this.pool.query('select * from voice_profiles where user_id = $1', [userId]);
+    return rows[0] ? toVoice(rows[0]) : undefined;
+  }
+
+  async saveVoiceProfile(userId: string, p: VoiceProfile) {
+    const { rows } = await this.pool.query(
+      `insert into voice_profiles (user_id, lowest_midi, highest_midi, comfort_low_midi, comfort_high_midi, voice_type, stability, accuracy, consent_verified, consent_audio_url, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+       on conflict (user_id) do update set
+         lowest_midi = excluded.lowest_midi, highest_midi = excluded.highest_midi,
+         comfort_low_midi = excluded.comfort_low_midi, comfort_high_midi = excluded.comfort_high_midi,
+         voice_type = excluded.voice_type, stability = excluded.stability, accuracy = excluded.accuracy,
+         consent_verified = excluded.consent_verified, consent_audio_url = excluded.consent_audio_url, updated_at = now()
+       returning *`,
+      [
+        userId,
+        Math.round(p.lowestMidi),
+        Math.round(p.highestMidi),
+        Math.round(p.comfortLowMidi),
+        Math.round(p.comfortHighMidi),
+        p.voiceType,
+        clamp(p.stability, 0, 100),
+        clamp(p.accuracy, 0, 100),
+        p.consentVerified,
+        p.consentAudioUrl ?? null,
+      ],
+    );
+    return toVoice(rows[0]);
+  }
+
+  async deleteVoiceProfile(userId: string) {
+    await this.pool.query('delete from voice_profiles where user_id = $1', [userId]);
+  }
+
+  // ---------- songs ----------
+
+  private async loadSongs(db: Db, where: string, params: unknown[]): Promise<Song[]> {
+    const { rows } = await db.query(`select * from songs where ${where} order by created_at desc`, params);
+    if (!rows.length) return [];
+    const { rows: lines } = await db.query('select * from song_lines where song_id = any($1) order by song_id, position', [rows.map((r) => r.id)]);
+    const bySong = new Map<string, Row[]>();
+    for (const l of lines) bySong.set(l.song_id, [...(bySong.get(l.song_id) ?? []), l]);
+    return rows.map((r) => toSong(r, bySong.get(r.id) ?? []));
+  }
+
+  listSongs(userId: string) {
+    return this.loadSongs(this.pool, 'user_id = $1', [userId]);
+  }
+
+  async getSong(userId: string, id: string) {
+    return (await this.loadSongs(this.pool, 'user_id = $1 and id = $2', [userId, id]))[0];
+  }
+
+  async getSongById(id: string) {
+    return (await this.loadSongs(this.pool, 'id = $1', [id]))[0];
+  }
+
+  saveSong(userId: string, song: Song) {
+    return this.tx((c) => this.writeSong(c, userId, song));
+  }
+
+  async createDraftSong(userId: string, song: Song, opts: { day: string; idempotencyKey?: string }): Promise<DraftSongResult> {
+    return this.tx(async (c) => {
+      // Lock the user row: concurrent drafts by the same user (and retries with the same key) run one at a time.
+      const { rows } = await c.query('select plan, song_credits, credits_day from users where id = $1 for update', [userId]);
+      if (!rows[0]) throw new Error(`User ${userId} not found.`);
+      if (opts.idempotencyKey) {
+        const prev = await c.query('select song_id from credit_events where user_id = $1 and idempotency_key = $2', [userId, opts.idempotencyKey]);
+        if (prev.rows[0]) return { status: 'replayed', songId: prev.rows[0].song_id };
+      }
+      const balance = effectiveCredits({ songCredits: rows[0].song_credits, creditsDay: rows[0].credits_day }, opts.day);
+      const cost = songCost(rows[0].plan);
+      if (balance < cost) throw new OutOfCreditsError();
+      await c.query('update users set song_credits = $2, credits_day = greatest(credits_day, $3::date) where id = $1', [userId, balance - cost, opts.day]);
+      const saved = await this.writeSong(c, userId, song);
+      await c.query(`insert into credit_events (user_id, song_id, delta, reason, idempotency_key) values ($1, $2, $3, 'song_draft', $4)`, [
+        userId,
+        song.id,
+        -cost,
+        opts.idempotencyKey ?? null,
+      ]);
+      return { status: 'created', song: saved };
+    });
+  }
+
+  async songForIdempotencyKey(userId: string, key: string) {
+    const { rows } = await this.pool.query('select song_id from credit_events where user_id = $1 and idempotency_key = $2', [userId, key]);
+    return rows[0] ? { songId: rows[0].song_id as string | null } : undefined;
+  }
+
+  private async writeSong(c: pg.PoolClient, userId: string, song: Song): Promise<Song> {
+    const a = song.audio ?? {};
+    const { rowCount } = await c.query(
+      `insert into songs (id, user_id, title, thoughts, mood, genre, language, bpm, key, duration_ms, is_duet, status, cover_gradient,
+                          audio_instrumental, audio_male_vocal, audio_female_vocal, audio_full, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+       on conflict (id) do update set
+         title = excluded.title, thoughts = excluded.thoughts, mood = excluded.mood, genre = excluded.genre,
+         language = excluded.language, bpm = excluded.bpm, key = excluded.key, duration_ms = excluded.duration_ms,
+         is_duet = excluded.is_duet, status = excluded.status, cover_gradient = excluded.cover_gradient,
+         audio_instrumental = excluded.audio_instrumental, audio_male_vocal = excluded.audio_male_vocal,
+         audio_female_vocal = excluded.audio_female_vocal, audio_full = excluded.audio_full
+       where songs.user_id = excluded.user_id`,
+      [
+        song.id,
+        userId,
+        song.title,
+        song.thoughts,
+        song.mood,
+        song.genre,
+        song.language,
+        song.bpm,
+        song.key,
+        Math.round(song.durationMs),
+        song.isDuet,
+        song.status,
+        song.coverGradient,
+        a.instrumental ?? null,
+        a.maleVocal ?? null,
+        a.femaleVocal ?? null,
+        a.full ?? null,
+        song.createdAt,
+      ],
+    );
+    if (!rowCount) throw new Error(`Song ${song.id} belongs to another user.`);
+    await c.query('delete from song_lines where song_id = $1', [song.id]);
+    if (song.lines.length) {
+      await c.query(
+        `insert into song_lines (id, song_id, position, section, text, part, start_ms, end_ms, notes)
+         select * from unnest($1::text[], $2::text[], $3::smallint[], $4::text[], $5::text[], $6::text[], $7::int[], $8::int[], $9::jsonb[])`,
+        [
+          song.lines.map((l) => l.id),
+          song.lines.map(() => song.id),
+          song.lines.map((_, i) => i),
+          song.lines.map((l) => l.section),
+          song.lines.map((l) => l.text),
+          song.lines.map((l) => l.part),
+          song.lines.map((l) => Math.round(l.startMs)),
+          song.lines.map((l) => Math.round(l.endMs)),
+          song.lines.map((l) => JSON.stringify(l.notes)),
+        ],
+      );
+    }
+    return (await this.loadSongs(c, 'id = $1', [song.id]))[0];
+  }
+
+  async deleteSong(userId: string, id: string) {
+    const { rowCount } = await this.pool.query('delete from songs where user_id = $1 and id = $2', [userId, id]);
+    return (rowCount ?? 0) > 0;
+  }
+
+  // ---------- takes ----------
+
+  async listTakes(userId: string, filter: { songId?: string; limit?: number } = {}) {
+    const { rows } = await this.pool.query(
+      `select * from takes where user_id = $1 and ($2::text is null or song_id = $2) order by created_at desc limit $3`,
+      [userId, filter.songId ?? null, filter.limit ?? null],
+    );
+    return rows.map(toTake);
+  }
+
+  async getTake(userId: string, id: string) {
+    const { rows } = await this.pool.query('select * from takes where user_id = $1 and id = $2', [userId, id]);
+    return rows[0] ? toTake(rows[0]) : undefined;
+  }
+
+  async saveTake(userId: string, t: StoredTake) {
+    const s = t.score;
+    const { rows } = await this.pool.query(
+      `insert into takes (id, user_id, song_id, choice, transpose, duration_ms, overall, pitch, timing, stability, score, audio_url, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       on conflict (id) do update set score = excluded.score, overall = excluded.overall, pitch = excluded.pitch,
+         timing = excluded.timing, stability = excluded.stability, audio_url = excluded.audio_url
+       where takes.user_id = excluded.user_id
+       returning *`,
+      [
+        t.id,
+        userId,
+        t.songId,
+        t.choice,
+        t.transpose ?? 0,
+        Math.round(t.durationMs),
+        s ? clamp(s.overall, 0, 100) : null,
+        s ? clamp(s.pitch, 0, 100) : null,
+        s ? clamp(s.timing, 0, 100) : null,
+        s ? clamp(s.stability, 0, 100) : null,
+        s ? JSON.stringify(s) : null,
+        t.audioUrl ?? null,
+        t.createdAt,
+      ],
+    );
+    if (!rows[0]) throw new Error(`Take ${t.id} belongs to another user.`);
+    return toTake(rows[0]);
+  }
+
+  // ---------- exercises ----------
+
+  async listExercises(userId: string, date: string) {
+    const { rows } = await this.pool.query('select * from exercises where user_id = $1 and plan_date = $2 order by position', [userId, date]);
+    return rows.map(toExercise);
+  }
+
+  async replaceExercises(userId: string, date: string, exercises: Exercise[]) {
+    await this.tx(async (c) => {
+      await c.query('delete from exercises where user_id = $1 and plan_date = $2', [userId, date]);
+      for (const [i, e] of exercises.entries()) {
+        await c.query(
+          `insert into exercises (id, user_id, plan_date, position, kind, title, description, minutes, notes, song_id, line_id, done)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          [
+            e.id,
+            userId,
+            date,
+            i,
+            e.kind,
+            e.title,
+            e.description,
+            clamp(e.minutes, 1, 60),
+            e.notes ? JSON.stringify(e.notes) : null,
+            e.songId ?? null,
+            e.lineId ?? null,
+            e.done ?? false,
+          ],
+        );
+      }
+    });
+    return this.listExercises(userId, date);
+  }
+
+  async setExerciseDone(userId: string, id: string, done: boolean) {
+    const { rows } = await this.pool.query('update exercises set done = $3 where user_id = $1 and id = $2 returning *', [userId, id, done]);
+    return rows[0] ? toExercise(rows[0]) : undefined;
+  }
+
+  // ---------- jobs ----------
+
+  async getJob(id: string) {
+    const { rows } = await this.pool.query('select * from jobs where id = $1', [id]);
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  async saveJob(j: Job) {
+    const { rows } = await this.pool.query(
+      `insert into jobs (id, user_id, kind, song_id, status, progress, step, error, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       on conflict (id) do update set status = excluded.status, progress = excluded.progress, step = excluded.step, error = excluded.error
+       returning *`,
+      [j.id, j.userId, j.kind, j.songId, j.status, clamp(j.progress, 0, 100), j.step, j.error ?? null, j.createdAt],
+    );
+    return toJob(rows[0]);
+  }
+
+  async activeJobForSong(songId: string) {
+    const { rows } = await this.pool.query(`select * from jobs where song_id = $1 and status in ('queued', 'running') limit 1`, [songId]);
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+}

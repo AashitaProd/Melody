@@ -1,0 +1,1079 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../api/api_exception.dart';
+import '../../core/core.dart';
+import '../theme.dart';
+
+/// Pushes [page] with the platform page transition.
+Future<T?> pushPage<T>(BuildContext context, Widget page, {bool fullscreen = false}) {
+  return Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => page, fullscreenDialog: fullscreen));
+}
+
+/// Replaces the current route with [page].
+Future<T?> replacePage<T>(BuildContext context, Widget page) {
+  return Navigator.of(context).pushReplacement<T, void>(MaterialPageRoute(builder: (_) => page));
+}
+
+/// Screen background: the flat page colour (`bg`). No glows.
+class StageBackground extends StatelessWidget {
+  const StageBackground({
+    super.key,
+    required this.child,
+    @Deprecated('Ignored: no glows in the redesign. Remove the argument.') this.glow,
+    @Deprecated('Ignored: no glows in the redesign. Remove the argument.') this.glow2,
+    @Deprecated('Ignored: no glows in the redesign. Remove the argument.') this.intensity = 1,
+  });
+
+  final Widget child;
+  final Color? glow;
+  final Color? glow2;
+  final double intensity;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(color: context.colors.bg, child: child);
+}
+
+/// Scales down slightly while pressed and fires a light haptic.
+class Pressable extends StatefulWidget {
+  const Pressable({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.haptic = true,
+    this.scale = 0.98,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final bool haptic;
+  final double scale;
+
+  @override
+  State<Pressable> createState() => _PressableState();
+}
+
+class _PressableState extends State<Pressable> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null || widget.onLongPress != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+      onTapCancel: enabled ? () => setState(() => _down = false) : null,
+      onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+      onTap: widget.onTap == null
+          ? null
+          : () {
+              if (widget.haptic) HapticFeedback.selectionClick();
+              widget.onTap!();
+            },
+      onLongPress: widget.onLongPress,
+      child: AnimatedScale(
+        scale: _down ? widget.scale : 1,
+        duration: const Duration(milliseconds: 100),
+        curve: Curves.easeOut,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Primary call to action: solid accent, 8px radius, no shadow (web
+/// `Button variant="primary" size="lg"`).
+class PrimaryButton extends StatelessWidget {
+  const PrimaryButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+    this.height = 48,
+    this.expand = true,
+    this.busy = false,
+    this.color,
+    @Deprecated('Ignored: buttons are flat accent now. Remove the argument.') this.gradient,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final double height;
+  final bool expand;
+  final bool busy;
+
+  /// Fill colour; defaults to the accent. Text uses `accentInk`.
+  final Color? color;
+  final Gradient? gradient;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final enabled = onPressed != null && !busy;
+    final ink = c.accentInk;
+    final content = Row(
+      mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (busy)
+          SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: ink))
+        else if (icon != null)
+          Icon(icon, color: ink, size: 19),
+        if (busy || icon != null) const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.labelLarge?.copyWith(color: ink, fontWeight: FontWeight.w600, fontSize: 15),
+          ),
+        ),
+      ],
+    );
+    return Pressable(
+      onTap: enabled
+          ? () {
+              HapticFeedback.lightImpact();
+              onPressed!();
+            }
+          : null,
+      haptic: false,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 150),
+        opacity: enabled ? 1 : 0.4,
+        child: Container(
+          height: height,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          decoration: BoxDecoration(color: color ?? c.accent, borderRadius: BorderRadius.circular(AppRadius.md)),
+          child: content,
+        ),
+      ),
+    );
+  }
+}
+
+/// Old name of [PrimaryButton].
+@Deprecated('Renamed: use PrimaryButton.')
+typedef GradientButton = PrimaryButton;
+
+/// Secondary button: card fill, hairline border, 8px radius (web
+/// `Button variant="secondary"`).
+class GhostButton extends StatelessWidget {
+  const GhostButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+    this.height = 48,
+    this.expand = true,
+    this.color,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final double height;
+  final bool expand;
+
+  /// Text / icon colour; defaults to the text colour.
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final fg = color ?? c.text;
+    return Pressable(
+      onTap: onPressed,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 150),
+        opacity: onPressed == null ? 0.4 : 1,
+        child: Container(
+          height: height,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: c.border),
+          ),
+          child: Row(
+            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (icon != null) ...[Icon(icon, color: fg, size: 18), const SizedBox(width: 8)],
+              Flexible(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.labelLarge?.copyWith(color: fg, fontWeight: FontWeight.w600, fontSize: 15),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Card: flat `card` fill, hairline border, 12px radius (web `Card`).
+class AppCard extends StatelessWidget {
+  const AppCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(AppSpacing.lg),
+    this.onTap,
+    this.color,
+    this.borderColor,
+    this.radius = AppRadius.lg,
+    this.shadow = false,
+    @Deprecated('Ignored: no gradient cards in the redesign. Use `color` (e.g. context.colors.accentSoft).')
+    this.gradient,
+    @Deprecated('Ignored: no glows in the redesign. Remove the argument.') this.glow,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final VoidCallback? onTap;
+
+  /// Fill; defaults to `card`.
+  final Color? color;
+
+  /// Border; defaults to `border` (hairline).
+  final Color? borderColor;
+  final double radius;
+
+  /// Adds the tiny web `shadow-card` (1px hairline + 3px drop). Use for
+  /// cards that float over other cards, not for ordinary lists.
+  final bool shadow;
+  final Gradient? gradient;
+  final Color? glow;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final box = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: color ?? c.card,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: borderColor ?? c.border),
+        boxShadow: shadow ? c.cardShadow : null,
+      ),
+      child: child,
+    );
+    return onTap == null ? box : Pressable(onTap: onTap, scale: 0.99, child: box);
+  }
+}
+
+/// Page title block (web `PageHeader`): optional eyebrow, a bold tight
+/// display title, a muted subtitle, and an optional trailing action.
+class PageHeader extends StatelessWidget {
+  const PageHeader({super.key, required this.title, this.eyebrow, this.subtitle, this.action});
+
+  final String title;
+  final String? eyebrow;
+  final String? subtitle;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (eyebrow != null) ...[
+                  Text(eyebrow!, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                  const SizedBox(height: 6),
+                ],
+                Text(title, style: context.text.headlineMedium),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 6),
+                  Text(subtitle!, style: context.text.bodyMedium?.copyWith(color: c.textMuted)),
+                ],
+              ],
+            ),
+          ),
+          if (action != null) ...[const SizedBox(width: AppSpacing.md), action!],
+        ],
+      ),
+    );
+  }
+}
+
+/// Section title (web `SectionTitle`): semibold display title, muted
+/// subtitle, and an optional accent text action.
+class SectionHeader extends StatelessWidget {
+  const SectionHeader(this.title, {super.key, this.action, this.onAction, this.subtitle});
+
+  final String title;
+  final String? subtitle;
+  final String? action;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.md),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: context.text.titleLarge),
+                if (subtitle != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(subtitle!, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                  ),
+              ],
+            ),
+          ),
+          if (action != null)
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(
+                foregroundColor: c.accent,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 32),
+              ),
+              child: Text(action!),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Formerly gradient-filled text; now plain text in the accent colour.
+@Deprecated('No gradient text in the redesign: use Text with context.colors.accent (or plain text colour).')
+class GradientText extends StatelessWidget {
+  const GradientText(this.text, {super.key, this.style, this.gradient, this.textAlign});
+
+  final String text;
+  final TextStyle? style;
+  final Gradient? gradient;
+  final TextAlign? textAlign;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    text,
+    style: (style ?? const TextStyle()).copyWith(color: context.colors.accent),
+    textAlign: textAlign,
+  );
+}
+
+/// Quiet outlined tag: a part-coloured dot plus the part name (web
+/// `PartTag`). Tap to cycle when [onTap] is set.
+class PartTag extends StatelessWidget {
+  const PartTag(this.part, {super.key, this.onTap, this.compact = false});
+
+  final Part part;
+  final VoidCallback? onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final pc = c.part(part);
+    final tag = Container(
+      height: compact ? 22 : 28,
+      padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8),
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        border: Border.all(color: c.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: compact ? 6 : 8,
+            height: compact ? 6 : 8,
+            decoration: BoxDecoration(color: pc, shape: BoxShape.circle),
+          ),
+          SizedBox(width: compact ? 4 : 6),
+          Text(
+            partLabel[part]!,
+            style: TextStyle(color: c.text, fontWeight: FontWeight.w500, fontSize: compact ? 11 : 12),
+          ),
+          if (onTap != null) ...[
+            const SizedBox(width: 2),
+            Icon(Icons.unfold_more_rounded, size: compact ? 12 : 14, color: c.textFaint),
+          ],
+        ],
+      ),
+    );
+    return onTap == null ? tag : Pressable(onTap: onTap, child: tag);
+  }
+}
+
+/// Toggleable chip (web `Chip`): hairline border and card fill; when
+/// selected, a [color] border (accent by default) and an 8% tint.
+class ChoicePill extends StatelessWidget {
+  const ChoicePill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.emoji,
+    this.color,
+    this.icon,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final String? emoji;
+  final IconData? icon;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final tone = color ?? c.accent;
+    return Pressable(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: selected ? c.tint(tone, 8) : c.card,
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          border: Border.all(color: selected ? tone : c.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (emoji != null) ...[Text(emoji!, style: const TextStyle(fontSize: 15)), const SizedBox(width: 6)],
+            if (icon != null) ...[Icon(icon, size: 16, color: selected ? tone : c.textFaint), const SizedBox(width: 6)],
+            Text(
+              label,
+              style: TextStyle(color: selected ? c.text : c.textMuted, fontWeight: FontWeight.w500, fontSize: 13.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Small tinted label (web `Badge`): [color] text on a 12% tint, 6px radius.
+class AppBadge extends StatelessWidget {
+  const AppBadge(this.label, {super.key, this.color, this.icon});
+
+  final String label;
+  final Color? color;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final tone = color ?? c.textMuted;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(color: c.tint(tone, 12), borderRadius: BorderRadius.circular(AppRadius.sm)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[Icon(icon, size: 12, color: tone), const SizedBox(width: 4)],
+          Text(
+            label,
+            style: TextStyle(color: tone, fontSize: 11.5, fontWeight: FontWeight.w500),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum NoticeTone { info, warn, error }
+
+/// Inline message box (web `Notice`): tinted border and fill, icon, text.
+class Notice extends StatelessWidget {
+  const Notice({super.key, required this.child, this.tone = NoticeTone.info});
+
+  /// Usually a [Text]; it gets the body style.
+  final Widget child;
+  final NoticeTone tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final color = switch (tone) {
+      NoticeTone.info => c.info,
+      NoticeTone.warn => c.warning,
+      NoticeTone.error => c.danger,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: c.tint(color, 7),
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: c.tint(color, 35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              tone == NoticeTone.info ? Icons.info_outline_rounded : Icons.warning_amber_rounded,
+              size: 16,
+              color: color,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: DefaultTextStyle.merge(
+              style: context.text.bodyMedium?.copyWith(color: c.text),
+              child: child,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The SongMate mark: four rounded equaliser bars in the accent, plus the
+/// wordmark (web `Logo`).
+class AppLogo extends StatelessWidget {
+  const AppLogo({super.key, this.compact = false, this.size = 18});
+
+  final bool compact;
+  final double size;
+
+  // [x, y, height] in a 16x16 box, as on the web.
+  static const _bars = [(1.0, 6.0, 4.0), (5.0, 2.5, 11.0), (9.0, 4.5, 7.0), (13.0, 6.5, 3.0)];
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final mark = CustomPaint(size: Size.square(size), painter: _LogoPainter(c.accent));
+    if (compact) return mark;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        mark,
+        const SizedBox(width: 8),
+        Text(
+          'SongMate',
+          style: displayStyle(fontSize: size, color: c.text, height: 1).copyWith(letterSpacing: -0.4),
+        ),
+      ],
+    );
+  }
+}
+
+class _LogoPainter extends CustomPainter {
+  _LogoPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final k = size.width / 16;
+    final p = Paint()..color = color;
+    for (final (x, y, h) in AppLogo._bars) {
+      canvas.drawRRect(RRect.fromLTRBR(x * k, y * k, (x + 2) * k, (y + h) * k, Radius.circular(k)), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LogoPainter old) => old.color != color;
+}
+
+/// Square artwork for a song (web `SongCover`): a flat tile in the song's
+/// mood colour (deepened so white type reads in both themes), the title's
+/// initial, and a short waveform strip unique to the song.
+class SongCover extends StatelessWidget {
+  const SongCover({super.key, required this.song, this.size = 56, this.radius, this.showIcon = true});
+
+  final Song song;
+  final double size;
+  final double? radius;
+
+  /// Shows the initial and waveform (off for a plain colour tile).
+  final bool showIcon;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    // Same ink in both themes, like the web cover (color-mix with #1b1916).
+    final base = Color.lerp(AppPalette.light.text, hexColor(song.coverGradient[0]), 0.72)!;
+    final big = size >= 120;
+    final r =
+        radius ??
+        (big
+            ? AppRadius.lg
+            : size >= 60
+            ? AppRadius.md
+            : AppRadius.sm);
+    final initial = song.title.trim().isEmpty ? 'S' : song.title.trim()[0].toUpperCase();
+    final bars = _seeded(song.id, big ? 28 : 12);
+    final pad = big ? 16.0 : size * 0.1;
+    final dot = big ? 10.0 : (size * 0.1).clamp(5.0, 7.0);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(r),
+      child: Container(
+        width: size,
+        height: size,
+        color: base,
+        child: !showIcon
+            ? null
+            : Stack(
+                children: [
+                  Positioned(
+                    top: big ? 12 : size * 0.06,
+                    left: pad,
+                    child: Text(
+                      initial,
+                      style: displayStyle(
+                        fontSize: big ? size * 0.36 : size * 0.4,
+                        color: Colors.white.withValues(alpha: 0.9),
+                        height: 1,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: pad,
+                    right: pad,
+                    bottom: big ? 16 : size * 0.1,
+                    height: big ? 40 : size * 0.2,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        for (var i = 0; i < bars.length; i++) ...[
+                          if (i > 0) SizedBox(width: big ? 3 : 1),
+                          Expanded(
+                            child: FractionallySizedBox(
+                              heightFactor: 0.2 + bars[i] * 0.8,
+                              alignment: Alignment.bottomCenter,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.45),
+                                  borderRadius: BorderRadius.circular(AppRadius.full),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (song.isDuet)
+                    Positioned(
+                      top: big ? 16 : size * 0.07,
+                      right: big ? 16 : size * 0.07,
+                      child: Row(
+                        children: [
+                          for (final pc in [c.male, c.female]) ...[
+                            Container(
+                              width: dot,
+                              height: dot,
+                              margin: const EdgeInsets.only(left: 3),
+                              decoration: BoxDecoration(
+                                color: pc,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.white.withValues(alpha: 0.7)),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+/// Deterministic 0..1 values from a string (same hash as the web cover).
+List<double> _seeded(String key, int n) {
+  const mask = 0xFFFFFFFF;
+  int imul(int a, int b) => (a * b) & mask;
+  var h = 2166136261;
+  for (final u in key.codeUnits) {
+    h = imul(h ^ u, 16777619);
+  }
+  return List.generate(n, (_) {
+    h = imul(h ^ (h >>> 15), 2246822507);
+    h = imul(h ^ (h >>> 13), 3266489909);
+    h = (h ^ (h >>> 16)) & mask;
+    return h / 4294967295;
+  });
+}
+
+/// Label + animated thin bar (web `StatBar`). [color] defaults to the
+/// score colour of [value].
+class StatBar extends StatelessWidget {
+  const StatBar({super.key, required this.label, required this.value, this.color, this.suffix = '%'});
+
+  final String label;
+  final int value; // 0..100
+  final Color? color;
+  final String suffix;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final fill = color ?? c.score(value);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(label, style: context.text.bodyMedium?.copyWith(color: c.textMuted)),
+            const Spacer(),
+            Text('$value$suffix', style: monoStyle(fontSize: 13, color: c.text)),
+          ],
+        ),
+        const SizedBox(height: 6),
+        TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: value.clamp(0, 100) / 100),
+          duration: const Duration(milliseconds: 700),
+          curve: Curves.easeOutCubic,
+          builder: (_, v, _) => ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.full),
+            child: Stack(
+              children: [
+                Container(height: 6, color: c.border),
+                FractionallySizedBox(
+                  widthFactor: v,
+                  child: Container(
+                    height: 6,
+                    decoration: BoxDecoration(color: fill, borderRadius: BorderRadius.circular(AppRadius.full)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Small square icon badge: [color] icon on a 10% tint, 8px radius.
+class IconBadge extends StatelessWidget {
+  const IconBadge(this.icon, {super.key, this.color, this.size = 40});
+
+  final IconData icon;
+
+  /// Defaults to the accent.
+  final Color? color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final tone = color ?? c.accent;
+    // Keeps its square size (start-aligned) even when the parent forces a
+    // tight width, e.g. as a direct ListView child.
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      widthFactor: 1,
+      heightFactor: 1,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: c.tint(tone, 10),
+          borderRadius: BorderRadius.circular(size >= 48 ? AppRadius.lg : AppRadius.md),
+        ),
+        child: Icon(icon, color: tone, size: size * 0.5),
+      ),
+    );
+  }
+}
+
+/// Empty / info state: a faint icon, a display title and muted copy.
+class EmptyState extends StatelessWidget {
+  const EmptyState({super.key, required this.icon, required this.title, this.message, this.action});
+
+  final IconData icon;
+  final String title;
+  final String? message;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Padding(
+      padding: const EdgeInsets.all(AppSpacing.xl),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 32, color: c.textFaint),
+          const SizedBox(height: AppSpacing.lg),
+          Text(title, style: context.text.titleLarge, textAlign: TextAlign.center),
+          if (message != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              message!,
+              style: context.text.bodyMedium?.copyWith(color: c.textMuted),
+              textAlign: TextAlign.center,
+            ),
+          ],
+          if (action != null) ...[const SizedBox(height: AppSpacing.xl), action!],
+        ],
+      ),
+    );
+  }
+}
+
+/// Centered spinner for a screen or section that is loading.
+class LoadingView extends StatelessWidget {
+  const LoadingView({super.key, this.label, this.compact = false});
+
+  final String? label;
+
+  /// Inline (inside a list) instead of filling the screen.
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+        if (label != null) ...[
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            label!,
+            style: context.text.bodyMedium?.copyWith(color: context.colors.textMuted),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ],
+    );
+    return compact
+        ? Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
+            child: Center(child: body),
+          )
+        : Center(child: body);
+  }
+}
+
+/// Error message with a retry button. Shows the server's message as-is
+/// (including `ai_refused` explanations).
+class ErrorView extends StatelessWidget {
+  const ErrorView({super.key, required this.error, this.onRetry, this.compact = false, this.title});
+
+  final Object error;
+  final VoidCallback? onRetry;
+  final bool compact;
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = error;
+    final offline = e is ApiException && e.isUnreachable;
+    final message = e is ApiException ? e.userMessage : 'Something went wrong. Please try again.';
+    final view = EmptyState(
+      icon: offline ? Icons.cloud_off_rounded : Icons.error_outline_rounded,
+      title: title ?? (offline ? "Can't reach SongMate" : 'Something went wrong'),
+      message: message,
+      action: onRetry == null
+          ? null
+          : GhostButton(label: 'Try again', icon: Icons.refresh_rounded, expand: false, onPressed: onRetry),
+    );
+    return compact ? view : Center(child: SingleChildScrollView(child: view));
+  }
+}
+
+/// Message for any error thrown by a store call.
+String errorText(Object e) => e is ApiException ? e.userMessage : 'Something went wrong. Please try again.';
+
+/// Shows [e] in a snackbar.
+void showError(BuildContext context, Object e) {
+  ScaffoldMessenger.maybeOf(context)
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(errorText(e))));
+}
+
+String capitalize(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+const genreLabel = {
+  Genre.pop: 'Pop',
+  Genre.bollywood: 'Bollywood',
+  Genre.acoustic: 'Acoustic',
+  Genre.rnb: 'R&B',
+  Genre.rock: 'Rock',
+  Genre.lofi: 'Lo-fi',
+  Genre.edm: 'EDM',
+  Genre.ghazal: 'Ghazal',
+};
+
+const sectionLabel = {
+  SectionKind.intro: 'Intro',
+  SectionKind.verse: 'Verse',
+  SectionKind.prechorus: 'Pre-chorus',
+  SectionKind.chorus: 'Chorus',
+  SectionKind.bridge: 'Bridge',
+  SectionKind.outro: 'Outro',
+};
+
+const choiceLabel = {
+  SingChoice.male: 'Male part',
+  SingChoice.female: 'Female part',
+  SingChoice.both: 'Both parts',
+  SingChoice.solo: 'Solo (full song)',
+};
+
+/// Colour for a sing choice. Pass [palette] (`context.colors`) inside a
+/// subtree pinned to dark; otherwise the app-wide palette is used.
+Color choiceColor(SingChoice c, [AppPalette? palette]) {
+  final p = palette ?? AppPalette.current;
+  return switch (c) {
+    SingChoice.male => p.male,
+    SingChoice.female => p.female,
+    SingChoice.both => p.both,
+    SingChoice.solo => p.accent3,
+  };
+}
+
+/// "2 days ago" style label for an ISO timestamp.
+String relativeDate(String iso) {
+  final d = DateTime.tryParse(iso);
+  if (d == null) return '';
+  final diff = DateTime.now().difference(d);
+  if (diff.inMinutes < 1) return 'just now';
+  if (diff.inHours < 1) return '${diff.inMinutes} min ago';
+  if (diff.inDays < 1) return '${diff.inHours} h ago';
+  if (diff.inDays == 1) return 'yesterday';
+  if (diff.inDays < 7) return '${diff.inDays} days ago';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  final l = d.toLocal();
+  return '${l.day} ${months[l.month - 1]}';
+}
+
+/// One choice in a [SegmentedControl].
+class Segment<T> {
+  const Segment(this.value, this.label, {this.icon, this.count, this.caption});
+
+  final T value;
+  final String label;
+
+  /// Shown before the label.
+  final IconData? icon;
+
+  /// Shown after the label in mono, e.g. a number of items.
+  final String? count;
+
+  /// Second line under the label in mono, e.g. "~96 bpm".
+  final String? caption;
+}
+
+/// Segmented switch (web: elevated track, the selected segment is a card).
+/// Segments share the width when [expand], otherwise the track hugs them.
+/// A null [onChanged] disables it.
+class SegmentedControl<T> extends StatelessWidget {
+  const SegmentedControl({
+    super.key,
+    required this.segments,
+    required this.selected,
+    required this.onChanged,
+    this.expand = true,
+  });
+
+  final List<Segment<T>> segments;
+  final T selected;
+  final ValueChanged<T>? onChanged;
+  final bool expand;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    Widget segment(Segment<T> s) {
+      final on = s.value == selected;
+      final label = Row(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (s.icon != null) ...[Icon(s.icon, size: 16, color: on ? c.text : c.textFaint), const SizedBox(width: 6)],
+          Flexible(
+            child: Text(
+              s.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.labelLarge?.copyWith(
+                color: on ? c.text : c.textMuted,
+                fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+          if (s.count != null) ...[
+            const SizedBox(width: 6),
+            Text(s.count!, style: monoStyle(fontSize: 12.5, color: c.textFaint)),
+          ],
+        ],
+      );
+      final tile = Semantics(
+        button: true,
+        selected: on,
+        enabled: onChanged != null,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onChanged == null || on
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  onChanged!(s.value);
+                },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            constraints: const BoxConstraints(minHeight: 36),
+            padding: EdgeInsets.symmetric(horizontal: expand ? 8 : 14, vertical: 6),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: on ? c.card : Colors.transparent,
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              boxShadow: on ? c.cardShadow : null,
+            ),
+            child: s.caption == null
+                ? label
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      label,
+                      Text(s.caption!, style: monoStyle(fontSize: 10.5, color: c.textFaint)),
+                    ],
+                  ),
+          ),
+        ),
+      );
+      return expand ? Expanded(child: tile) : tile;
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: c.bgElevated,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: c.border),
+      ),
+      child: Row(
+        mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+        children: [
+          for (var i = 0; i < segments.length; i++) ...[if (i > 0) const SizedBox(width: 4), segment(segments[i])],
+        ],
+      ),
+    );
+  }
+}
