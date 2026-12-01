@@ -7,6 +7,9 @@ import type { PartGates } from '../duet.ts';
 
 type Fetch = typeof fetch;
 
+/** A 4-minute stem takes ~20 s with Rubber Band's fast engine; leave room for queueing. */
+const SHIFT_TIMEOUT_MS = 180_000;
+
 export type SplitTrack = 'full' | 'instrumental' | 'vocals' | 'male' | 'female';
 
 export interface SplitResult {
@@ -56,6 +59,33 @@ export class StemSplitClient {
     }
     if (!res.ok || !body?.id || !body.tracks) throw new Error(`Stem split failed (HTTP ${res.status}): ${body?.error ?? text.slice(0, 200)}`);
     return body as SplitResult;
+  }
+
+  /**
+   * Transposes `audio` (an MP3 or WAV track) by `semitones` and plays it at `tempo` × speed with
+   * the pitch kept (Rubber Band on the service), returning MP3 bytes.
+   */
+  async shift(audio: Uint8Array, semitones: number, tempo: number): Promise<Uint8Array> {
+    const q = new URLSearchParams({ semitones: String(semitones), tempo: String(tempo) });
+    const res = await this.fetch(`${this.baseUrl}/shift?${q}`, {
+      method: 'POST',
+      headers: { ...this.headers(false), 'content-type': 'application/octet-stream' },
+      body: audio as Uint8Array<ArrayBuffer>,
+      signal: AbortSignal.timeout(SHIFT_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      let error: string | undefined;
+      try {
+        error = JSON.parse(text)?.error;
+      } catch {
+        // reported below
+      }
+      throw new Error(`Stem shift failed (HTTP ${res.status}): ${error ?? text.slice(0, 200)}`);
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!bytes.length) throw new Error('Stem shift returned no audio.');
+    return bytes;
   }
 
   /** Downloads a track URL from split(). Only URLs on this service are fetched. */

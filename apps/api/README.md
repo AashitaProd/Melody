@@ -126,6 +126,13 @@ Starts music generation. The song becomes `generating`. If a job is already runn
 ```
 `status`: `queued | running | done | failed` (with `error` when failed; the song returns to `draft`). `step`: `composing → recording_voices → splitting_parts → done`. Progress only goes up. Poll about once a second.
 
+### `POST /api/songs/:id/audio/variant` → `{ transpose, tempo, audio }`
+`{ "transpose": -2, "tempo": 0.9 }` (`transpose` is an integer from -12 to 12; `tempo` runs from 0.5 to 2 and defaults to 1). Returns the song's `instrumental`, `maleVocal` and `femaleVocal` stems in that key and at that speed, with the pitch kept, so the studio's backing follows the singer. The first request for a combination renders it on the stem-split service (`POST /shift`). This takes a few seconds per stem, and the request waits. After that the files are stored next to the originals as `<stem>.k-2.t90.mp3` and listed in `songs/<id>/variants.json`. Concurrent requests share one render. With no change, the original URLs come back. Variants are deleted when the song is regenerated or deleted. Stretched audio runs on `songMs / tempo`. Errors:
+- 409 `no_audio`: the song isn't `ready`.
+- 409 `no_stored_audio`: the stems aren't in our storage (e.g. mock songs).
+- 503 `variants_unavailable`: no `STEM_SPLIT_URL`.
+- 502 `variant_failed`: the render failed.
+
 ### `GET /api/audio/mock/:songId/{instrumental|full|male|female}.wav`
 Small synthesized 8 kHz WAVs: a click track, plus sine-tone guide vocals that follow each line's melody. The male and female tracks are gated per part by the duet gating function. They are placeholders for the real audio.
 
@@ -196,6 +203,7 @@ Today's plan for the signed-in user, built from the stored voice profile and the
 1. ACE-Step 1.5 turbo `text2music` renders the full song with vocals from our caption (genre, mood, voices, language), lyrics with `[Verse 1 - male]`-style tags, BPM, key and duration. Output is WAV, since MP3 would need ffmpeg on the GPU box.
 2. The stem-split service (`apps/stem-split`, Demucs `htdemucs`) reads that WAV from ACE-Step on the box itself and splits it into backing and vocals. For duets the API sends `computePartGates` windows and gets back the vocal gated into a male track and a female track. All tracks come back as 192 kbps MP3s, about 1.8 MB for 74 s.
 3. The MP3s are stored with `AudioStorage` under `songs/<songId>/` as `full`, `instrumental`, `maleVocal` and `femaleVocal`. A solo song puts its whole vocal in `maleVocal` and leaves `femaleVocal` unset. The previous generation's files are deleted, and so are the files of a deleted song.
+4. When a singer changes key or tempo in the studio, `StemVariants` (`src/music/variants.ts`) renders the stems in that key and at that speed through stem-split `/shift` and caches them (see `POST /api/songs/:id/audio/variant`). Until they arrive, the client plays the synth backing.
 
 Measured on an RTX 5060 Ti: a 74 s Hinglish duet takes well under a minute end to end (split about 7 s). Known limitation: ACE-Step doesn't follow our planned line timings (2 bars per line) exactly, so duet gating can cut a line early or late, and the karaoke lyrics drift.
  `ElevenLabsMusicProvider` (`src/music/elevenlabs.ts`) builds the documented `/v1/music/detailed` composition-plan request and the `/v1/music/stem-separation` request but never sends them. The header comment lists what was verified in the ElevenLabs docs and the `TODO(elevenlabs)` items that still need checking. The duet split (`src/duet.ts`, `computePartGates`) turns the vocal stem duration and the line timings into male and female gate windows. "Both" lines go to both tracks, and padding never reaches into the other part's lines.

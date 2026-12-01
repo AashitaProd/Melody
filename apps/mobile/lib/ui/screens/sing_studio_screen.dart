@@ -78,6 +78,9 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
   int? _countdown;
   Timer? _countdownTimer;
   bool _rendering = false;
+
+  /// Fetching the generated stems at the current key / speed (the synth plays meanwhile).
+  bool _stemsPending = false;
   Timer? _rerenderDebounce;
   int _renderGen = 0;
 
@@ -91,7 +94,7 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
   int _activeIndex = -1;
 
   // Audio.
-  final _player = StemPlayer();
+  var _player = StemPlayer();
   final _mic = MicPitchStream();
   late final _recorder = TakeRecorder(sampleRate: _mic.sampleRate);
   StreamSubscription<PitchReading>? _micSub;
@@ -162,13 +165,13 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     }
   }
 
-  /// Server stems for the current settings, or null when the on-device synth
-  /// has to be used (no generated audio, or a key/tempo change the stems
-  /// can't follow).
-  List<String>? _stemUrls(Song song) {
-    final a = song.audio;
+  bool get _isOriginal => _transpose == 0 && (_tempo - 1).abs() < 0.001;
+
+  /// The stems to play from [a] (instrumental + AI partner vocal, plus your
+  /// own part as a guide), or null when [a] lacks one of them.
+  List<String>? _stemUrls(SongAudio? a) {
     final inst = a?.instrumental;
-    if (a == null || inst == null || _transpose != 0 || (_tempo - 1).abs() > 0.001) return null;
+    if (a == null || inst == null) return null;
     final partner = switch (widget.args.choice) {
       SingChoice.male => [a.femaleVocal],
       SingChoice.female => [a.maleVocal],
@@ -189,25 +192,31 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     return [inst, ...partner.cast<String>(), ...own.cast<String>()].map(api.resolveMediaUrl).toList();
   }
 
-  /// Loads the backing: the generated stems (instrumental + AI partner vocal,
-  /// plus your own part as a guide) when they fit the current settings,
-  /// otherwise the on-device synth (pad + click + partner tones) rendered off
-  /// the UI thread.
+  /// Loads the backing. At the original key and speed that is the generated
+  /// stems; otherwise the on-device synth (pad + click + partner tones,
+  /// rendered off the UI thread) plays straight away while the server renders
+  /// the stems at the new key / speed, and they take over when ready.
   Future<void> _renderBacking() async {
     final song = _song;
     if (song == null) return;
     final gen = ++_renderGen;
-    setState(() => _rendering = true);
-    final urls = _stemUrls(song);
-    if (urls != null) {
-      final ok = await _player.loadUrls(urls);
-      if (!mounted || gen != _renderGen) return;
-      if (ok) {
-        setState(() {
-          _rendering = false;
-          if (_phase == _Phase.loading) _phase = _Phase.ready;
-        });
-        return;
+    setState(() {
+      _rendering = true;
+      _stemsPending = false;
+    });
+    final hasStems = song.audio?.instrumental != null;
+    if (hasStems && _isOriginal) {
+      final urls = _stemUrls(song.audio);
+      if (urls != null) {
+        final ok = await _player.loadUrls(urls);
+        if (!mounted || gen != _renderGen) return;
+        if (ok) {
+          setState(() {
+            _rendering = false;
+            if (_phase == _Phase.loading) _phase = _Phase.ready;
+          });
+          return;
+        }
       }
     }
     final spec = BackingSpec(
@@ -233,6 +242,43 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
       _rendering = false;
       if (_phase == _Phase.loading) _phase = _Phase.ready;
     });
+    if (hasStems && !_isOriginal) unawaited(_swapInStemVariant(song, gen));
+  }
+
+  /// Fetches the stems at the current key / speed and swaps them in for the
+  /// synth where the song is now. Any settings change (new [_renderGen])
+  /// cancels it; failures leave the synth playing.
+  Future<void> _swapInStemVariant(Song song, int gen) async {
+    setState(() => _stemsPending = true);
+    List<String>? urls;
+    try {
+      final audio = await AppScope.read(context).api.audioVariant(song.id, transpose: _transpose, tempo: _tempo);
+      if (!mounted || gen != _renderGen) return;
+      urls = _stemUrls(audio);
+    } catch (e) {
+      debugPrint('stem variant failed: $e');
+    }
+    if (!mounted || gen != _renderGen) return;
+    final next = StemPlayer();
+    final ok = urls != null && await next.loadUrls(urls);
+    if (!ok || !mounted || gen != _renderGen) {
+      unawaited(next.dispose());
+      if (mounted && gen == _renderGen) setState(() => _stemsPending = false);
+      return;
+    }
+    // Stretched stems share the synth's timeline (audio ms = song ms / tempo),
+    // so the same position maps straight across.
+    final old = _player;
+    _player = next;
+    if (_phase == _Phase.playing) {
+      _ignoreResyncUntil = DateTime.now().millisecondsSinceEpoch + 900;
+      await next.playFrom(_audioPos(_songMs));
+    } else {
+      await next.seek(_audioPos(_now.value));
+    }
+    await old.stop();
+    unawaited(old.dispose());
+    if (mounted) setState(() => _stemsPending = false);
   }
 
   // ---------------------------------------------------------------- clock
@@ -997,7 +1043,7 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
               ),
             ),
           ),
-          if (_rendering && _phase != _Phase.loading)
+          if ((_rendering || _stemsPending) && _phase != _Phase.loading)
             Positioned(
               left: 10,
               top: 10,
@@ -1013,7 +1059,10 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
                   children: [
                     const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.5)),
                     const SizedBox(width: 8),
-                    Text('Re-tuning the band…', style: context.text.labelSmall?.copyWith(color: c.textMuted)),
+                    Text(
+                      _rendering ? 'Re-tuning the band…' : 'Bringing in the real band…',
+                      style: context.text.labelSmall?.copyWith(color: c.textMuted),
+                    ),
                   ],
                 ),
               ),

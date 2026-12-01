@@ -47,6 +47,12 @@ export const RegenerateSectionBodySchema = z.object({
   instruction: z.string().trim().max(500).optional(),
 });
 
+/** POST /api/songs/:id/audio/variant: the key / speed to render the stems at. */
+export const AudioVariantBodySchema = z.object({
+  transpose: z.number().int().min(-12).max(12),
+  tempo: z.number().min(0.5).max(2).default(1),
+});
+
 /** Editable fields of a song. Clients may send the whole Song back; unknown/locked fields are ignored. */
 export const UpdateSongBodySchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),

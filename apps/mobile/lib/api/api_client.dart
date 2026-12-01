@@ -322,6 +322,18 @@ class ApiClient {
     (j) => GenerateStart.fromJson(_map(j)),
   );
 
+  /// The song's generated stems at another key / speed. The server renders a
+  /// combination the first time it is asked for (~20 s for a long song).
+  Future<SongAudio> audioVariant(String songId, {required int transpose, required double tempo}) async {
+    final j = await _send(
+      'POST',
+      '/api/songs/${Uri.encodeComponent(songId)}/audio/variant',
+      body: {'transpose': transpose, 'tempo': (tempo * 100).round() / 100},
+      timeout: const Duration(seconds: 150),
+    );
+    return _parse(j, (j) => SongAudio.fromJson(_map(_map(j)['audio'])));
+  }
+
   Future<JobView> getJob(String jobId) async =>
       _parse(await _send('GET', '/api/jobs/${Uri.encodeComponent(jobId)}'), (j) => JobView.fromJson(_map(j)));
 

@@ -36,7 +36,7 @@ import { afterTake, keys, useVoiceProfile } from "@/lib/data";
 import { invalidate, peekQuery, setQueryData } from "@/lib/query";
 import { localPrefs, useLocalPrefs } from "@/lib/store";
 import { recordings } from "@/lib/recordings";
-import { SongPlayer, type PlaybackSource } from "@/lib/audio/synth";
+import { SongPlayer, type PlaybackSource, type StemsStatus } from "@/lib/audio/synth";
 import { useMicPitch } from "@/lib/audio/useMicPitch";
 import type { PitchFrame } from "@/lib/audio/mic";
 import { CHOICE_LABEL, defaultChoice, suggestedTranspose } from "@/lib/songs";
@@ -179,15 +179,25 @@ function Studio({
   );
   const mic = useMicPitch(onFrame);
 
+  const [stemsStatus, setStemsStatus] = useState<StemsStatus>("none");
+  const newPlayer = (preferStems: boolean) => {
+    const p: SongPlayer = new SongPlayer(
+      song,
+      { choice, transpose, tempo, guideOwn, click, preferStems },
+      async (tr, te) => (await api.audioVariant(song.id, tr, te)).audio,
+      () => setStemsStatus(p.stemsStatus),
+    );
+    return p;
+  };
   const getPlayer = () => {
-    if (!playerRef.current) playerRef.current = new SongPlayer(song, { choice, transpose, tempo, guideOwn, click, preferStems: useStems });
+    if (!playerRef.current) playerRef.current = newPlayer(useStems);
     return playerRef.current;
   };
 
-  // Start downloading the generated stems right away so the first play is quick.
+  // Start downloading the generated stems (in the suggested key) right away so the first play is quick.
   useEffect(() => {
     if (!hasAudio) return;
-    if (!playerRef.current) playerRef.current = new SongPlayer(song, { choice, transpose, tempo, guideOwn, click, preferStems: true });
+    if (!playerRef.current) playerRef.current = newPlayer(true);
     playerRef.current.preload();
     // Only on mount: later option changes go through updatePlayer().
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -426,7 +436,10 @@ function Studio({
   };
 
   const updatePlayer = (patch: Partial<{ transpose: number; tempo: number; guideOwn: boolean; click: boolean; choice: SingChoice; preferStems: boolean }>) => {
-    void playerRef.current?.update(patch);
+    const p = playerRef.current;
+    if (!p) return;
+    void p.update(patch);
+    setStemsStatus(p.stemsStatus);
   };
 
   const toggleLoop = () => {
@@ -803,8 +816,13 @@ function Studio({
                 />
               )}
             </div>
-            {hasAudio && useStems && (transpose !== 0 || tempo !== 1) && (
-              <p className="text-xs text-faint">The generated track plays at its original key and speed, so the built-in synth is used while you transpose or slow down.</p>
+            {hasAudio && useStems && stemsStatus === "loading" && (transpose !== 0 || tempo !== 1) && (
+              <p className="text-xs text-faint">
+                Preparing the generated track in {transposeKey(song.key, transpose)} at {tempo.toFixed(2)}×. The built-in synth plays until it&apos;s ready.
+              </p>
+            )}
+            {hasAudio && useStems && stemsStatus === "failed" && (
+              <p className="text-xs text-faint">Couldn&apos;t prepare the generated track at this key and speed, so the built-in synth is playing.</p>
             )}
             {playing && source && (
               <p className="text-xs text-faint">Playing: {source === "stems" ? "generated track" : "built-in synth"}</p>

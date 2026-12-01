@@ -4,7 +4,8 @@ returns MP3s, optionally with the vocal gated per duet part.
 
 Runs next to the ACE-Step API server on the GPU box (it reads the mix from ACE-Step over
 localhost, so the large WAV never crosses the network) and needs only the Python standard
-library plus torch, torchaudio, demucs, numpy and lameenc (a demucs dependency, so no ffmpeg).
+library plus torch, torchaudio, demucs, numpy, lameenc (a demucs dependency, so no ffmpeg) and pedalboard
+(MP3 decoding and Rubber Band for /shift).
 
     POST /split  {"acestep_path": "<path= value of an ACE-Step /v1/audio URL>",
                   "gates": {"male": [Gate...], "female": [Gate...]} | null}
@@ -12,16 +13,22 @@ library plus torch, torchaudio, demucs, numpy and lameenc (a demucs dependency, 
         → {"id", "sampleRate", "durationMs",
            "tracks": {"full", "instrumental", "vocals"[, "male", "female"]: "/stems/<id>/<name>.mp3"}}
     GET  /stems/<id>/<name>.mp3   the track (kept for SPLIT_KEEP_S seconds)
+    POST /shift?semitones=<-12..12>&tempo=<0.5..2>   body: an MP3 (or WAV) track
+        → the track transposed and/or time-stretched (Rubber Band via pedalboard) as MP3.
+          tempo is the playback speed: 0.9 makes the track 10% slower (and longer).
     GET  /health
 
 Environment: SPLIT_HOST (0.0.0.0), SPLIT_PORT (8002), SPLIT_API_KEY (optional bearer key),
 ACESTEP_URL (http://127.0.0.1:8001), ACESTEP_API_KEY, SPLIT_MODEL (htdemucs),
-SPLIT_MP3_KBPS (192), SPLIT_OUT_DIR (./out), SPLIT_KEEP_S (3600).
+SPLIT_MP3_KBPS (192), SPLIT_OUT_DIR (./out), SPLIT_KEEP_S (3600),
+SPLIT_SHIFT_HQ (0: Rubber Band's faster engine; 1: its finer one, about 3x slower).
 """
 
 from __future__ import annotations
 
+import io
 import json
+import math
 import os
 import re
 import shutil
@@ -40,6 +47,8 @@ import torch
 from demucs.apply import apply_model
 from demucs.pretrained import get_model
 from julius import resample_frac
+from pedalboard import time_stretch
+from pedalboard.io import AudioFile
 
 HOST = os.environ.get("SPLIT_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SPLIT_PORT", "8002"))
@@ -50,7 +59,9 @@ MODEL_NAME = os.environ.get("SPLIT_MODEL", "htdemucs")
 MP3_KBPS = int(os.environ.get("SPLIT_MP3_KBPS", "192"))
 OUT_DIR = Path(os.environ.get("SPLIT_OUT_DIR", Path(__file__).with_name("out")))
 KEEP_S = int(os.environ.get("SPLIT_KEEP_S", "3600"))
+SHIFT_HQ = os.environ.get("SPLIT_SHIFT_HQ", "0") == "1"
 MAX_BODY = 1 << 20
+MAX_AUDIO_BODY = 64 << 20
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 MODEL = get_model(MODEL_NAME)
@@ -106,12 +117,12 @@ def to_stereo(x: np.ndarray) -> np.ndarray:
     return x[:2]
 
 
-def mp3(x: np.ndarray) -> bytes:
-    """(2, n) float → MP3 bytes."""
+def mp3(x: np.ndarray, rate: int = 0) -> bytes:
+    """(2, n) float → MP3 bytes (rate defaults to the model's)."""
     pcm = (np.clip(x, -1.0, 1.0) * 32767.0).astype("<i2").T.tobytes()
     enc = lameenc.Encoder()
     enc.set_bit_rate(MP3_KBPS)
-    enc.set_in_sample_rate(SR)
+    enc.set_in_sample_rate(rate or SR)
     enc.set_channels(2)
     enc.set_quality(2)
     return bytes(enc.encode(pcm) + enc.flush())
@@ -181,6 +192,30 @@ def split(wav_bytes: bytes, gates: dict | None) -> dict:
     }
 
 
+# ---------- shift ----------
+
+def shift(audio: bytes, semitones: float, tempo: float) -> bytes:
+    """Transposes by `semitones` and plays at `tempo` × speed (pitch kept), as stereo MP3."""
+    with AudioFile(io.BytesIO(audio)) as f:
+        rate = int(f.samplerate)
+        x = f.read(f.frames)
+    x = to_stereo(np.asarray(x, dtype=np.float32))
+    if semitones or tempo != 1:
+        x = time_stretch(x, rate, stretch_factor=tempo, pitch_shift_in_semitones=semitones, high_quality=SHIFT_HQ)
+    return mp3(np.asarray(x, dtype=np.float32), rate)
+
+
+def shift_params(query: str) -> tuple[float, float]:
+    q = urllib.parse.parse_qs(query)
+    semitones = float(q.get("semitones", ["0"])[0])
+    tempo = float(q.get("tempo", ["1"])[0])
+    if not (math.isfinite(semitones) and -12 <= semitones <= 12):
+        raise ValueError("semitones must be between -12 and 12")
+    if not (math.isfinite(tempo) and 0.5 <= tempo <= 2):
+        raise ValueError("tempo must be between 0.5 and 2")
+    return semitones, tempo
+
+
 def cleanup() -> None:
     if not OUT_DIR.exists():
         return
@@ -225,7 +260,10 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if urllib.parse.urlparse(self.path).path != "/split":
+        url = urllib.parse.urlparse(self.path)
+        if url.path == "/shift":
+            return self._shift(url.query)
+        if url.path != "/split":
             return self._json(404, {"error": "not found"})
         if not self._authorized():
             return
@@ -246,6 +284,28 @@ class Handler(BaseHTTPRequestHandler):
             result["splitMs"] = round((time.time() - started) * 1000)
             self._json(200, result)
         except Exception as e:  # report, keep serving
+            self._json(500, {"error": f"{type(e).__name__}: {e}"})
+
+    def _shift(self, query: str) -> None:
+        if not self._authorized():
+            return
+        try:
+            semitones, tempo = shift_params(query)
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_AUDIO_BODY:
+            return self._json(400, {"error": "expected an audio body (up to 64 MB)"})
+        try:
+            started = time.time()
+            out = shift(self.rfile.read(length), semitones, tempo)
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(out)))
+            self.send_header("X-Shift-Ms", str(round((time.time() - started) * 1000)))
+            self.end_headers()
+            self.wfile.write(out)
+        except Exception as e:  # undecodable input etc.; keep serving
             self._json(500, {"error": f"{type(e).__name__}: {e}"})
 
     def log_message(self, fmt: str, *args) -> None:

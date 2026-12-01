@@ -254,6 +254,12 @@ export interface JobView {
   song?: Song;
 }
 
+export interface AudioVariant {
+  transpose: number;
+  tempo: number;
+  audio: Pick<NonNullable<Song["audio"]>, "instrumental" | "maleVocal" | "femaleVocal">;
+}
+
 export interface GenerateResponse {
   jobId: string;
   status: JobStatus;
@@ -326,6 +332,9 @@ export const api = {
   regenerateSection: (id: string, section: SectionKind, instruction?: string) =>
     request<Song>("POST", `/api/songs/${enc(id)}/regenerate-section`, instruction ? { section, instruction } : { section }),
   generate: (id: string) => request<GenerateResponse>("POST", `/api/songs/${enc(id)}/generate`),
+  /** The generated stems at another key / speed (rendered on first request, which can take ~20 s). */
+  audioVariant: (id: string, transpose: number, tempo: number, signal?: AbortSignal) =>
+    request<AudioVariant>("POST", `/api/songs/${enc(id)}/audio/variant`, { transpose, tempo }, { signal }),
   getJob: (jobId: string, signal?: AbortSignal) => request<JobView>("GET", `/api/jobs/${enc(jobId)}`, undefined, { signal }),
 
   // voice

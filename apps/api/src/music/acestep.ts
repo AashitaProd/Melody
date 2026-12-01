@@ -16,6 +16,7 @@ import type { AudioStorage } from '../storage/storage.ts';
 import type { GeneratedAudio, GenerationProgress, MusicProvider } from './provider.ts';
 import { computePartGates } from '../duet.ts';
 import type { StemSplitClient, SplitTrack } from './split.ts';
+import type { StemVariants } from './variants.ts';
 
 type Fetch = typeof fetch;
 
@@ -284,6 +285,8 @@ export class AceStepMusicProvider implements MusicProvider {
     private aceStep: AceStepClient,
     private splitter: StemSplitClient,
     private storage: AudioStorage,
+    /** Key / tempo variants of the previous generation get deleted with it. */
+    private variants?: Pick<StemVariants, 'deleteAll'>,
   ) {}
 
   async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<GeneratedAudio> {
@@ -333,6 +336,7 @@ export class AceStepMusicProvider implements MusicProvider {
       if (!key?.startsWith(prefix) || newKeys.has(key)) continue;
       await this.storage.delete(key).catch((err) => console.warn(`[acestep] could not delete ${key}:`, err instanceof Error ? err.message : err));
     }
+    await this.variants?.deleteAll(song.id);
     return audio;
   }
 }

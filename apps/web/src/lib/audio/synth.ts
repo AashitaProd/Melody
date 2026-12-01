@@ -87,7 +87,20 @@ interface Stems {
   instrumental: AudioBuffer;
   male?: AudioBuffer;
   female?: AudioBuffer;
+  /** Speed the stems were rendered at (1 = the original recording). */
+  tempo: number;
 }
+
+type StemUrls = { instrumental?: string; maleVocal?: string; femaleVocal?: string };
+
+/** Fetches the stem URLs for a key / speed (POST /api/songs/:id/audio/variant). */
+export type VariantLoader = (transpose: number, tempo: number) => Promise<StemUrls>;
+
+/** What the stems for the current key / speed are doing. */
+export type StemsStatus = "none" | "loading" | "ready" | "failed";
+
+/** Waits this long after the last key / tempo change before asking for new stems. */
+const VARIANT_DEBOUNCE_MS = 500;
 
 async function fetchArrayBuffer(url: string): Promise<ArrayBuffer> {
   const res = await fetch(url);
@@ -107,6 +120,8 @@ export interface PlayerOptions {
   preferStems?: boolean;
 }
 
+const variantKey = (transpose: number, tempo: number) => `${transpose}:${Math.round(tempo * 100)}`;
+
 const MAJOR_TRIADS = {
   I: [0, 4, 7],
   IV: [5, 9, 12],
@@ -120,8 +135,10 @@ export class SongPlayer {
   private ctxStart = 0;
   private songStart = 0;
   private rangeEnd = 0;
-  private stemData: Promise<{ instrumental: ArrayBuffer; male?: ArrayBuffer; female?: ArrayBuffer } | null> | null = null;
-  private stems: Stems | null = null;
+  /** Decoded stems by variant key ("<transpose>:<tempo×100>"); the original plus the latest variant. */
+  private stems = new Map<string, Promise<Stems | null>>();
+  private settled = new Map<string, Stems | null>();
+  private variantTimer: ReturnType<typeof setTimeout> | null = null;
   private stemsFailed = false;
   playing = false;
   /** What the last play() used. */
@@ -130,6 +147,10 @@ export class SongPlayer {
   constructor(
     private song: Song,
     public opts: PlayerOptions,
+    /** Without one, the stems only play at the original key and speed. */
+    private loadVariant?: VariantLoader,
+    /** Called when stemsStatus changes. */
+    private onStemsChange?: () => void,
   ) {
     this.rangeEnd = song.durationMs;
   }
@@ -139,38 +160,82 @@ export class SongPlayer {
     return Boolean(this.song.audio?.instrumental) && !this.stemsFailed;
   }
 
-  /** Stems play at original key and speed only; anything else uses the synth. */
+  private get key(): string {
+    return variantKey(this.opts.transpose, this.opts.tempo);
+  }
+
+  private get isOriginal(): boolean {
+    return this.key === variantKey(0, 1);
+  }
+
+  /** Whether stems can play at the current key / speed at all (maybe after loading). */
   get stemsUsable(): boolean {
-    return this.hasStems && this.opts.preferStems !== false && this.opts.transpose === 0 && this.opts.tempo === 1;
+    return this.hasStems && this.opts.preferStems !== false && (this.isOriginal || !!this.loadVariant);
   }
 
-  /** Starts downloading the stems (decoded on first play). Safe to call repeatedly. */
+  /** State of the stems for the current key / speed. */
+  get stemsStatus(): StemsStatus {
+    if (!this.stemsUsable) return "none";
+    if (!this.settled.has(this.key)) return "loading";
+    return this.settled.get(this.key) ? "ready" : "failed";
+  }
+
+  /**
+   * Starts fetching the stems for the current key / speed (the original right away, other keys
+   * after a short pause so a slider drag asks only once). Safe to call repeatedly.
+   */
   preload() {
-    const a = this.song.audio;
-    if (this.stemData || !a?.instrumental) return;
-    const opt = (url?: string) => (url ? fetchArrayBuffer(url).catch(() => undefined) : Promise.resolve(undefined));
-    this.stemData = Promise.all([fetchArrayBuffer(a.instrumental), opt(a.maleVocal), opt(a.femaleVocal)])
-      .then(([instrumental, male, female]) => ({ instrumental, male, female }))
-      .catch(() => {
-        this.stemsFailed = true;
-        return null;
-      });
+    if (!this.stemsUsable || this.stems.has(this.key)) return;
+    if (this.isOriginal) {
+      void this.fetchStems(this.key);
+      return;
+    }
+    if (this.variantTimer) clearTimeout(this.variantTimer);
+    const key = this.key;
+    this.variantTimer = setTimeout(() => {
+      this.variantTimer = null;
+      if (this.key === key && this.stemsUsable) void this.fetchStems(key);
+    }, VARIANT_DEBOUNCE_MS);
+    this.onStemsChange?.();
   }
 
-  private async loadStems(ctx: AudioContext): Promise<Stems | null> {
-    if (this.stems) return this.stems;
-    this.preload();
-    const data = await this.stemData;
-    if (!data) return null;
-    try {
-      const decode = (b?: ArrayBuffer) => (b ? ctx.decodeAudioData(b.slice(0)).catch(() => undefined) : Promise.resolve(undefined));
-      const [instrumental, male, female] = await Promise.all([ctx.decodeAudioData(data.instrumental.slice(0)), decode(data.male), decode(data.female)]);
-      this.stems = { instrumental, male, female };
-      return this.stems;
-    } catch {
-      this.stemsFailed = true;
-      return null;
-    }
+  private fetchStems(key: string): Promise<Stems | null> {
+    const existing = this.stems.get(key);
+    if (existing) return existing;
+    const { transpose, tempo } = this.opts;
+    const original = key === variantKey(0, 1);
+    const job = (async (): Promise<Stems | null> => {
+      try {
+        const urls: StemUrls = original || !this.loadVariant ? (this.song.audio ?? {}) : await this.loadVariant(transpose, tempo);
+        if (!urls.instrumental) throw new Error("no instrumental");
+        const opt = (url?: string) => (url ? fetchArrayBuffer(url).catch(() => undefined) : Promise.resolve(undefined));
+        const [instrumental, male, female] = await Promise.all([fetchArrayBuffer(urls.instrumental), opt(urls.maleVocal), opt(urls.femaleVocal)]);
+        const ctx = await getAudioContext();
+        const decode = (b?: ArrayBuffer) => (b ? ctx.decodeAudioData(b).catch(() => undefined) : Promise.resolve(undefined));
+        const [i, m, f] = await Promise.all([ctx.decodeAudioData(instrumental), decode(male), decode(female)]);
+        return { instrumental: i, male: m, female: f, tempo: original ? 1 : tempo };
+      } catch {
+        if (original) this.stemsFailed = true;
+        return null;
+      }
+    })();
+    this.stems.set(key, job);
+    void job.then((stems) => {
+      this.settled.set(key, stems);
+      // A failed variant is asked for again on the next play / change (the server may be back).
+      if (!stems && !original) this.stems.delete(key);
+      // Keep memory bounded: the original and the variant in use.
+      for (const k of [...this.stems.keys()]) {
+        if (k !== key && k !== this.key && k !== variantKey(0, 1)) {
+          this.stems.delete(k);
+          this.settled.delete(k);
+        }
+      }
+      this.onStemsChange?.();
+      // Switch from the synth to the stems that just arrived, where the song is now.
+      if (stems && this.playing && key === this.key && this.source === "synth" && this.stemsUsable) void this.play(this.positionMs, this.rangeEnd);
+    });
+    return job;
   }
 
   /** Current song position in ms (song time, i.e. already corrected for tempo). */
@@ -186,7 +251,16 @@ export class SongPlayer {
   async play(fromMs: number, toMs = this.song.durationMs) {
     const ctx = await getAudioContext();
     this.ctx = ctx;
-    const stems = this.stemsUsable ? await this.loadStems(ctx) : null;
+    // The original stems are worth waiting for (preloaded on open); a new key plays the synth
+    // until its stems are ready, then play() runs again from fetchStems().
+    let stems: Stems | null = null;
+    if (this.stemsUsable) {
+      if (this.isOriginal) stems = await this.fetchStems(this.key);
+      else {
+        stems = this.settled.get(this.key) ?? null;
+        if (!stems) this.preload();
+      }
+    }
     this.silence();
     const bus = ctx.createGain();
     bus.gain.value = 0.9;
@@ -227,11 +301,15 @@ export class SongPlayer {
     const pos = this.positionMs;
     this.opts = { ...this.opts, ...opts };
     if (this.playing) await this.play(pos, this.rangeEnd);
-    else this.songStart = pos;
+    else {
+      this.songStart = pos;
+      this.preload();
+    }
   }
 
   dispose() {
     this.playing = false;
+    if (this.variantTimer) clearTimeout(this.variantTimer);
     this.silence();
   }
 
@@ -257,15 +335,17 @@ export class SongPlayer {
 
   private scheduleStems(ctx: AudioContext, bus: GainNode, stems: Stems, from: number, to: number, t0: number) {
     const { choice, guideOwn, click } = this.opts;
+    // Variant stems are already stretched: song time t sits at t / tempo in the buffer.
+    const sec = (ms: number) => ms / 1000 / stems.tempo;
     const play = (buf: AudioBuffer | undefined, gain: number) => {
-      if (!buf || gain <= 0 || from / 1000 >= buf.duration) return;
+      if (!buf || gain <= 0 || sec(from) >= buf.duration) return;
       const src = ctx.createBufferSource();
       src.buffer = buf;
       const g = ctx.createGain();
       g.gain.value = gain;
       src.connect(g);
       g.connect(bus);
-      src.start(t0, from / 1000, Math.max(0, Math.min(buf.duration - from / 1000, (to - from) / 1000)));
+      src.start(t0, sec(from), Math.max(0, Math.min(buf.duration - sec(from), sec(to - from))));
       this.nodes.push(src);
     };
     play(stems.instrumental, 0.8);
@@ -275,7 +355,7 @@ export class SongPlayer {
     play(stems.female, choice === "male" ? 0.9 : own);
     if (click) {
       const beatMs = 60000 / this.song.bpm;
-      for (let b = Math.ceil(from / beatMs); b * beatMs < to; b++) this.nodes.push(this.click(ctx, bus, t0 + (b * beatMs - from) / 1000, b % 4 === 0));
+      for (let b = Math.ceil(from / beatMs); b * beatMs < to; b++) this.nodes.push(this.click(ctx, bus, t0 + sec(b * beatMs - from), b % 4 === 0));
     }
   }
 

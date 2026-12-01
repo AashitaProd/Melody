@@ -14,6 +14,7 @@ import { MockMusicProvider, mockAudioUrls } from './music/mock.ts';
 import { ElevenLabsMusicProvider } from './music/elevenlabs.ts';
 import { AceStepClient, AceStepMusicProvider } from './music/acestep.ts';
 import { StemSplitClient } from './music/split.ts';
+import { StemVariants } from './music/variants.ts';
 import type { MusicProvider } from './music/provider.ts';
 import { mockSongs } from './shared.ts';
 import { createStorage } from './storage/index.ts';
@@ -46,13 +47,17 @@ const { repo, label: storage } = await openRepo();
 
 const audioStorage = createStorage(config);
 
+const stemSplit = config.stemSplitUrl ? new StemSplitClient({ baseUrl: config.stemSplitUrl, apiKey: config.stemSplitApiKey }) : undefined;
+const stemVariants = stemSplit ? new StemVariants(audioStorage, stemSplit) : undefined;
+
 function makeMusicProvider(): MusicProvider {
   if (config.musicProvider === 'elevenlabs') return new ElevenLabsMusicProvider(config.elevenLabsApiKey);
   if (config.musicProvider === 'acestep') {
     return new AceStepMusicProvider(
       new AceStepClient({ baseUrl: config.aceStepUrl!, apiKey: config.aceStepApiKey }),
-      new StemSplitClient({ baseUrl: config.stemSplitUrl!, apiKey: config.stemSplitApiKey }),
+      stemSplit!,
       audioStorage,
+      stemVariants,
     );
   }
   return new MockMusicProvider(config.publicBaseUrl);
@@ -75,6 +80,7 @@ const app = createApp({
   musicProviderName: provider.name,
   storage: audioStorage,
   maxAudioBytes: config.maxAudioBytes,
+  stemVariants,
 });
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {

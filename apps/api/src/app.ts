@@ -22,7 +22,10 @@ import type { MockTrack } from './music/synth.ts';
 import { AUDIO_TYPES, baseContentType, isValidKey, MEDIA_ROUTE_PREFIX, MemoryStorage } from './storage/storage.ts';
 import type { AudioStorage } from './storage/storage.ts';
 import { songAudioPrefix } from './music/acestep.ts';
+import { NoStoredAudioError, roundTempo } from './music/variants.ts';
+import type { StemVariants } from './music/variants.ts';
 import {
+  AudioVariantBodySchema,
   CoachPlanBodySchema,
   CreateTakeBodySchema,
   DraftSongBodySchema,
@@ -48,6 +51,8 @@ export interface AppDeps {
   maxAudioBytes?: number;
   /** Clock for billing days (tests move it). Default: real time. */
   now?: () => Date;
+  /** Key / tempo variants of generated stems (needs the stem-split service). Unset: not offered. */
+  stemVariants?: StemVariants;
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -429,7 +434,26 @@ export function createApp(deps: AppDeps) {
     await deleteStoredAudio(takes.filter((t) => isOwnTakeAudio(t.id, t.audioUrl)).map((t) => t.audioUrl));
     // Generated song audio (MUSIC_PROVIDER=acestep stores it under songs/<id>/).
     await deleteStoredAudio(Object.values(song.audio ?? {}).filter((u) => !!u && !!storage.keyForUrl(u)?.startsWith(songAudioPrefix(song.id))));
+    await deps.stemVariants?.deleteAll(song.id);
     return c.body(null, 204);
+  });
+
+  // The generated stems re-rendered at another key / speed for the studio (first request per
+  // combination waits for the render, later ones come from storage).
+  app.post('/api/songs/:id/audio/variant', async (c) => {
+    const song = await getSongOr404(c, c.req.param('id'));
+    const { transpose, tempo } = await body(c, AudioVariantBodySchema);
+    if (song.status !== 'ready' || !song.audio?.instrumental) throw new HttpError(409, 'no_audio', 'This song has no generated music yet.');
+    const variants = deps.stemVariants;
+    if (!variants) throw new HttpError(503, 'variants_unavailable', 'Changing the key of the generated music is not available on this server.');
+    try {
+      const audio = await variants.get(song, transpose, tempo);
+      return c.json({ transpose, tempo: roundTempo(tempo), audio });
+    } catch (err) {
+      if (err instanceof NoStoredAudioError) throw new HttpError(409, 'no_stored_audio', err.message);
+      console.warn(`[variants] ${song.id} k${transpose} t${tempo}:`, err instanceof Error ? err.message : err);
+      throw new HttpError(502, 'variant_failed', 'Could not prepare the music in that key. Try again in a moment.');
+    }
   });
 
   app.put('/api/songs/:id', async (c) => {
