@@ -120,3 +120,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 export function ffmpegPath(env: Record<string, string | undefined> = process.env): string {
   return env.FFMPEG_PATH?.trim() || 'ffmpeg';
 }
+
+// catalog
+// Catalog songs (PRIVATE TESTING ONLY, see catalog/service.ts). On when STEM_SPLIT_URL is set.
+
+export interface CatalogConfig {
+  /** yt-dlp binary (YTDLP_PATH, default `yt-dlp` on the PATH). */
+  ytDlpPath: string;
+  /** ffmpeg binary (FFMPEG_PATH, default `ffmpeg` on the PATH). */
+  ffmpegPath: string;
+  /** LRCLIB base URL (LRCLIB_URL, default https://lrclib.net). */
+  lrclibUrl: string;
+}
+
+export function loadCatalogConfig(env: NodeJS.ProcessEnv = process.env): CatalogConfig {
+  return {
+    ytDlpPath: env.YTDLP_PATH || 'yt-dlp',
+    ffmpegPath: ffmpegPath(env),
+    lrclibUrl: (env.LRCLIB_URL || 'https://lrclib.net').replace(/\/+$/, ''),
+  };
+}

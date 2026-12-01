@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Song } from './shared.ts';
 import type { Repo } from './repo.ts';
-import type { GenerationStep, MusicProvider } from './music/provider.ts';
+import type { GenerationProgress, GenerationStep, MusicProvider } from './music/provider.ts';
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
 
@@ -32,11 +32,80 @@ export interface JobView {
   song?: Song;
 }
 
+/** What an import task hands back: the song fields it worked out (lines, audio, …). */
+export interface ImportOutcome {
+  patch: Partial<Song>;
+  /** Removes the stored audio again (the song was deleted while importing). */
+  discard(): Promise<void>;
+}
+
+/**
+ * The work of an `import_catalog` job (catalog/importer.ts). It reports progress and throws an
+ * Error with a message fit for the user when the song can't be imported.
+ */
+export type ImportTask = (onProgress: (p: GenerationProgress) => Promise<void>) => Promise<ImportOutcome>;
+
 export class JobRunner {
   constructor(
     private repo: Repo,
     private provider: MusicProvider,
   ) {}
+
+  /**
+   * Starts a catalog import for a song already saved as `generating` (catalog/index.ts). Free:
+   * no credits are spent. On success the song becomes `ready` with the task's fields; on failure
+   * it goes back to `draft` without audio and the job carries the task's error message.
+   */
+  async startImport(userId: string, song: Song, task: ImportTask): Promise<Job> {
+    const now = new Date().toISOString();
+    const job: Job = {
+      id: `job-${randomUUID()}`,
+      kind: 'import_catalog',
+      userId,
+      songId: song.id,
+      status: 'queued',
+      progress: 0,
+      step: 'downloading',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.repo.saveJob(job);
+    void this.runImport(job, task);
+    return job;
+  }
+
+  private async runImport(job: Job, task: ImportTask) {
+    // Progress can be reported from timers; chain the writes so an old one never lands after a newer one.
+    let writes: Promise<unknown> = Promise.resolve();
+    const progress = (p: GenerationProgress) => {
+      const next = writes.then(() => this.update(job, { step: p.step, progress: Math.round(Math.max(job.progress, Math.min(99, p.progress))) }));
+      writes = next.catch(() => {});
+      return next;
+    };
+    try {
+      await this.update(job, { status: 'running' });
+      const outcome = await task(progress);
+      await writes;
+      const latest = await this.repo.getSong(job.userId, job.songId);
+      if (!latest) {
+        // Deleted while importing: its job row went with it, so only the stored audio is left to remove.
+        await outcome.discard().catch((err) => console.warn(`[jobs] ${job.id} cleanup:`, err instanceof Error ? err.message : err));
+        return;
+      }
+      await this.repo.saveSong(job.userId, { ...latest, ...outcome.patch, status: 'ready' });
+      await this.update(job, { status: 'done', step: 'done', progress: 100 });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[jobs] ${job.id} failed:`, message);
+      await writes;
+      const latest = await this.repo.getSong(job.userId, job.songId);
+      if (!latest) return;
+      const draft: Song = { ...latest, status: 'draft' };
+      delete draft.audio;
+      await this.repo.saveSong(job.userId, draft);
+      await this.update(job, { status: 'failed', error: message });
+    }
+  }
 
   /** Starts generation for a song (or returns the job already running for it). */
   async startGeneration(userId: string, song: Song): Promise<{ job: Job; existing: boolean }> {

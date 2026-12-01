@@ -27,8 +27,10 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `OPENAI_MODEL` | `gpt-6-luna` | Any OpenAI model that supports structured outputs and `reasoning.effort`. `gpt-6-luna` is the cheapest; `gpt-6.2-sol` writes better lyrics at 20x the price. (`gpt-5*` shuts down 2026-12-11.) |
 | `MUSIC_PROVIDER` | `mock` | `mock` simulates generation in about 6 s and serves synthesized WAVs. `acestep` renders real songs on a self-hosted GPU box (see [Music generation](#music-generation)); it needs `ACESTEP_URL` and `STEM_SPLIT_URL` or falls back to mock. `elevenlabs` is a skeleton: jobs fail with "not implemented". |
 | `ACESTEP_URL` / `ACESTEP_API_KEY` | – | ACE-Step 1.5 API server (`acestep-api`), e.g. `http://gpu-box:8001`; the key only if the server runs with one |
-| `STEM_SPLIT_URL` / `STEM_SPLIT_API_KEY` | – | Stem-split service (`apps/stem-split`) on the same box, e.g. `http://gpu-box:8002` |
-| `FFMPEG_PATH` | `ffmpeg` | ffmpeg on the API host, used for [own voice](#own-voice) songs (reference prep and duet gating). Homebrew: `brew install ffmpeg`. |
+| `STEM_SPLIT_URL` / `STEM_SPLIT_API_KEY` | – | Stem-split service (`apps/stem-split`) on the same box, e.g. `http://gpu-box:8002`. Also turns on [catalog songs](#catalog-songs). |
+| `YTDLP_PATH` | `yt-dlp` | yt-dlp binary for catalog songs (search, download). |
+| `FFMPEG_PATH` | `ffmpeg` | ffmpeg on the API host, used for [own voice](#own-voice) songs (reference prep and duet gating) and catalog songs (audio → FLAC). Homebrew: `brew install ffmpeg`. |
+| `LRCLIB_URL` | `https://lrclib.net` | Synced-lyrics source for catalog songs. |
 | `ELEVENLABS_API_KEY` | – | For the future ElevenLabs provider |
 | `DATABASE_URL` | – | Postgres, e.g. `postgres://localhost:5432/songmate` (`createdb songmate` first). Empty: data lives in memory and resets on restart. |
 | `SEED_DEMO_DATA` | `1` | Gives the guest user `song-1..3` from `mockSongs` (status `ready`, with mock audio URLs) when the guest has no songs. Set `0` to start empty. |
@@ -145,6 +147,12 @@ Starts music generation. The song becomes `generating`. If a job is already runn
 - 503 `variants_unavailable`: no `STEM_SPLIT_URL`.
 - 502 `variant_failed`: the render failed.
 
+### `GET /api/catalog/search?q=…` → `CatalogHit[]`
+Up to 10 existing songs from YouTube for the query (2–120 characters; "song" is added unless the query already says song / lyrics / audio). Each hit: `{ videoId, title, artist, originalTitle, durationMs, thumbnailUrl }`, with the title cleaned of "Full Video", "Lyrical", label names and film credits. Videos over 12 minutes, under a minute, and live streams are left out. 503 `catalog_unavailable` without `STEM_SPLIT_URL`; 502 when yt-dlp fails. See [Catalog songs](#catalog-songs).
+
+### `POST /api/catalog/songs` `{ videoId }` → 201 `{ song, jobId }`
+Imports a hit (free, no credits). The song comes back at once with `source: "catalog"`, `catalog` info, `status: "generating"` and no lines; poll `GET /api/jobs/:jobId` (steps `downloading → splitting_parts → done`). 404 when the video is gone, 422 `too_long` over 12 minutes, 503 without the catalog. A catalog song's lines, `bpm` and `isDuet` can't be edited (409 `catalog_song`).
+
 ### `GET /api/audio/mock/:songId/{instrumental|full|male|female}.wav`
 Small synthesized 8 kHz WAVs: a click track, plus sine-tone guide vocals that follow each line's melody. The male and female tracks are gated per part by the duet gating function. They are placeholders for the real audio.
 
@@ -231,6 +239,26 @@ A song created with `ownVoice: true` is sung in the user's own voice. The refere
 
 Any failure fails the job with an error that starts with `Couldn't sing it in your voice:`, e.g. "…: the voice service failed (Stem split /convert failed (HTTP 503): …)" or "…: ffmpeg is not installed on the API server." Files stored by the failed run are deleted and the song keeps its previous audio. ffmpeg comes from `FFMPEG_PATH` (default `ffmpeg` on `PATH`).
 
+## Catalog songs
+
+> **Private testing only.** Downloading songs from YouTube breaks YouTube's terms of service and the songs' copyright. This exists to try the sing-along experience with songs people know; it must not ship to the public without licences (and a licensed source instead of YouTube).
+
+Search any song (Bollywood first), pick a version, and sing along to its backing while the pitch is tracked. On when `STEM_SPLIT_URL` is set and the stem-split service has `POST /split-audio?f0=1`; this machine needs `yt-dlp` and `ffmpeg` on the PATH (or `YTDLP_PATH` / `FFMPEG_PATH`). Code: `src/catalog/`.
+
+- **Search** (`youtube.ts`): `yt-dlp --flat-playlist -J "ytsearch10:<q> song"`, run without a shell, 20 s timeout. Titles are cleaned up and the artist comes from singers named in the title, else the channel. A hit whose title YouTube localised into Devanagari is looked up again on import (`yt-dlp -J <url>`) to get the romanised title LRCLIB knows.
+- **Import job** (`importer.ts`, `import_catalog` in `jobs.ts`), in this order:
+  1. Synced lyrics from LRCLIB (`lrclib.ts`; generic User-Agent, only title / artist / length are sent). No synced lyrics → the job fails with "No synced lyrics were found for …" before anything is downloaded.
+  2. `yt-dlp -f bestaudio` into a temp folder, then ffmpeg to 16-bit 44.1 kHz stereo FLAC (~30 MB for 4½ min). The folder is always removed.
+  3. Stem-split `POST /split-audio?f0=1`: full, instrumental and vocals MP3s plus the vocal pitch (f0).
+  4. Analysis (`analysis.ts`): of up to 6 LRCLIB candidates, the one whose line starts fit the vocal best, shifted by up to ±20 s for videos with a longer intro. Line ends stop at the next line, at 12 s, or 250 ms after the singing stops. Repeated lines are `chorus`, others `verse` (a lone first / last line 8 s apart is `intro` / `outro`). Text is capped at 200 characters.
+  5. Parts from the vocal pitch: a duet shows two clusters of line pitches (≥ 6 semitones apart and either side of 300 Hz, or ≥ 3.5 semitones when the title names a man and a woman). Low lines are `male`, high lines `female`, lines with plenty of both `both`. Duets are then gated (`/gate`, `computePartGates`) into `maleVocal` and `femaleVocal`.
+     Solo songs get `part: "both"` on every line (so any singer choice scores them) and store the vocal as `maleVocal` **or** `femaleVocal` by the singer's gender: singers of one gender named in the title win (Arijit Singh → male), else the vocal's median pitch against 300 Hz. Film singing sits far above speech, so the usual 165 Hz split would call most male playback singers female. When the other gender sings, the key can be moved with `POST /api/songs/:id/audio/variant` like any stored song.
+  6. Melody notes from the f0: stable runs of ≥ 120 ms rounded to semitones, 40 ms consonant gaps bridged, same notes merged, octave-error blips dropped. Key by Krumhansl–Schmuckler over the notes; BPM is a rough guess from note onsets (90 when unsure); language from the lyrics' script and common words; mood from lyric keywords.
+  7. The MP3s go into `AudioStorage` under `songs/<id>/` like ACE-Step songs, so key / tempo variants and song delete work the same. The song becomes `ready` with genre `bollywood`.
+- **Progress**: `downloading` 0–32, `splitting_parts` 35–99, `done` 100. Any failure leaves the song a `draft` without audio and the job `failed` with a message for the user; stored files of a failed or deleted import are removed.
+
+Known limits: the gender thresholds are set from what playback singers usually sing and still need checking on real f0 from many songs. LRCLIB timings come from a different release than the video, and the alignment only fixes a constant shift. The BPM is rough. Lyrics may come back in Devanagari when LRCLIB has nothing romanised.
+
 ## Storage
 
 `Repo` (`src/repo.ts`) is the storage boundary; every user-owned call takes the user id. `PgRepo` (`src/db/pg-repo.ts`) is used when `DATABASE_URL` is set, `MemoryRepo` otherwise (and in most tests). The schema is `db/migrations/0001_init.sql`: users, sessions, voice_profiles, songs + song_lines, takes, exercises, jobs. Migrations are plain SQL files applied in name order and recorded in `schema_migrations`; add `0002_….sql` for changes, never edit an applied one. (`supabase/` holds the earlier Supabase draft of the schema and is no longer used.)
@@ -255,7 +283,8 @@ src/ai/               claude.ts (SDK call + error mapping), prompts.ts, service.
 src/coach.ts          rule-based plan, exercise notes, tricky spots
 src/voice.ts          voice-test analysis
 src/duet.ts           per-part gating
-src/jobs.ts           job runner
+src/jobs.ts           job runner (song generation, catalog imports)
+src/catalog/          catalog songs (private testing): yt-dlp search/download, LRCLIB lyrics, f0 analysis, import pipeline
 src/music/            provider interface, mock provider, WAV synth, ACE-Step provider + stem-split client, ElevenLabs skeleton
 src/storage/          AudioStorage: local disk, S3/R2 (SigV4), in-memory for tests
 src/shared.ts         re-exports @songmate/shared (see note below)
