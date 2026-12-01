@@ -28,6 +28,7 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `MUSIC_PROVIDER` | `mock` | `mock` simulates generation in about 6 s and serves synthesized WAVs. `acestep` renders real songs on a self-hosted GPU box (see [Music generation](#music-generation)); it needs `ACESTEP_URL` and `STEM_SPLIT_URL` or falls back to mock. `elevenlabs` is a skeleton: jobs fail with "not implemented". |
 | `ACESTEP_URL` / `ACESTEP_API_KEY` | – | ACE-Step 1.5 API server (`acestep-api`), e.g. `http://gpu-box:8001`; the key only if the server runs with one |
 | `STEM_SPLIT_URL` / `STEM_SPLIT_API_KEY` | – | Stem-split service (`apps/stem-split`) on the same box, e.g. `http://gpu-box:8002` |
+| `FFMPEG_PATH` | `ffmpeg` | ffmpeg on the API host, used for [own voice](#own-voice) songs (reference prep and duet gating). Homebrew: `brew install ffmpeg`. |
 | `ELEVENLABS_API_KEY` | – | For the future ElevenLabs provider |
 | `DATABASE_URL` | – | Postgres, e.g. `postgres://localhost:5432/songmate` (`createdb songmate` first). Empty: data lives in memory and resets on restart. |
 | `SEED_DEMO_DATA` | `1` | Gives the guest user `song-1..3` from `mockSongs` (status `ready`, with mock audio URLs) when the guest has no songs. Set `0` to start empty. |
@@ -108,6 +109,15 @@ Body: `CreateSongInput`, plus an optional `voiceProfile` (`VoiceProfile`), which
 Returns a `Song` with `status: "draft"`, id `song-<uuid>`, and lines built with `buildLines` (ids `<songId>-l<i>`, timings, melody notes). Every line has `part`. Solo songs are all `"both"`.
 In live mode Claude writes the title, the sectioned lyrics in the requested language (Hindi and Punjabi romanized, Hinglish mixed), the parts and the key. In mock mode the lyrics come from the shared `draftSong`, which is always English.
 
+Create-song options:
+- `lyrics` (`{ title, lines: [{ section, text, part }] }`): what the user picked from `/api/songs/suggest`, edited or typed. The AI writes nothing; the title and lines are kept as sent and only get timings, melody and a key. `thoughts` is still required (send the title when there was no thought).
+- `instruments` (up to 8 of `drums tabla dholak harmonium sitar santoor sarangi shehnai flute guitar piano strings bass synth`, default `[]`): replace the genre's default instruments in the ACE-Step caption ("…, featuring tabla, dholak and flute, …") and are mentioned in the lyric prompt. Empty: the genre decides, caption unchanged. With `light: true` the light wording stays, however many instruments.
+- `ownVoice` (default `false`): generate the vocals in the user's voice (see [Own voice](#own-voice)). Without a stored consent recording on the voice profile: 409 `no_voice_recording`.
+
+### `POST /api/songs/suggest` → `{ suggestions: SongLyrics[] }`
+`{ thoughts, mood, genre, language, isDuet, count? }` (`count` 4 or 5, default 4). Free (no credit). Returns exactly `count` different takes on the thought, each `{ title, lines: [{ section, text, part }] }` with no timings; send the chosen one back as `lyrics` to `/api/songs/draft`.
+Live mode makes one structured call (`src/ai/prompts.ts`, `SUGGEST_SYSTEM`): each take uses its own angle (a memory, a letter to someone, a promise, this moment, a playful turn), with its own title, hook and images, 12–20 lines, parts as in drafting (solo: all `"both"`). Ghazal styles come as couplets with a radif refrain, a different radif per take. Takes with fewer than 4 lines or a title / opening line repeated from an earlier take are dropped; if fewer than `count` remain the call fails with 502 `ai_bad_output` ("The AI returned only 3 of 4 lyric ideas…"). Mock mode returns five fixed, differently angled English songs built around the thought.
+
 ### `GET /api/songs` → `Song[]` (newest first) · `GET /api/songs/:id` → `Song` · `DELETE /api/songs/:id` → 204 (its takes and jobs go too)
 
 ### `PUT /api/songs/:id` → `Song`
@@ -126,7 +136,7 @@ Starts music generation. The song becomes `generating`. If a job is already runn
     "instrumental": "http://localhost:8787/api/audio/mock/song-…/instrumental.wav",
     "full": "…/full.wav", "maleVocal": "…/male.wav", "femaleVocal": "…/female.wav" } } }
 ```
-`status`: `queued | running | done | failed` (with `error` when failed; the song returns to `draft`). `step`: `composing → recording_voices → splitting_parts → done`. Progress only goes up. Poll about once a second.
+`status`: `queued | running | done | failed` (with `error` when failed; the song returns to `draft`). `step`: `composing → recording_voices → splitting_parts → done` (own-voice songs: `… → splitting_parts → converting_voice → done`). Progress only goes up. Poll about once a second.
 
 ### `POST /api/songs/:id/audio/variant` → `{ transpose, tempo, audio }`
 `{ "transpose": -2, "tempo": 0.9 }` (`transpose` is an integer from -12 to 12; `tempo` runs from 0.5 to 2 and defaults to 1). Returns the song's `instrumental`, `maleVocal` and `femaleVocal` stems in that key and at that speed, with the pitch kept, so the studio's backing follows the singer. The first request for a combination renders it on the stem-split service (`POST /shift`). This takes a few seconds per stem, and the request waits. After that the files are stored next to the originals as `<stem>.k-2.t90.mp3` and listed in `songs/<id>/variants.json`. Concurrent requests share one render. With no change, the original URLs come back. Variants are deleted when the song is regenerated or deleted. Stretched audio runs on `songMs / tempo`. Errors:
@@ -187,7 +197,7 @@ Today's plan for the signed-in user, built from the stored voice profile and the
 2. Calls go to `client.beta.messages.parse` with:
    - `model: "claude-opus-5-5"`
    - structured output from Zod (`betaZodOutputFormat`)
-   - `output_config.effort`: medium for lyrics and plans, low for take tips
+   - `output_config.effort`: medium for lyrics, lyric suggestions and plans, low for take tips
    - the `server-side-fallback-2026-07-01` beta with `fallbacks: "default"`
    - no `thinking` param and no prefill
 
@@ -209,6 +219,17 @@ Today's plan for the signed-in user, built from the stored voice profile and the
 
 Measured on an RTX 5060 Ti: a 74 s Hinglish duet takes well under a minute end to end (split about 7 s). Known limitation: ACE-Step doesn't follow our planned line timings (2 bars per line) exactly, so duet gating can cut a line early or late, and the karaoke lyrics drift.
  `ElevenLabsMusicProvider` (`src/music/elevenlabs.ts`) builds the documented `/v1/music/detailed` composition-plan request and the `/v1/music/stem-separation` request but never sends them. The header comment lists what was verified in the ElevenLabs docs and the `TODO(elevenlabs)` items that still need checking. The duet split (`src/duet.ts`, `computePartGates`) turns the vocal stem duration and the line timings into male and female gate windows. "Both" lines go to both tracks, and padding never reaches into the other part's lines.
+
+## Own voice
+
+A song created with `ownVoice: true` is sung in the user's own voice. The reference is the voice test's consent recording (`VoiceProfile.consentAudioUrl`, uploaded with `PUT /api/profile/voice/consent-audio`). Only `MUSIC_PROVIDER=acestep` does this; the mock provider ignores it. The logic is in `src/music/own-voice.ts`.
+
+1. Before any GPU work, the API reads the recording from its own storage (any other URL is refused, never fetched) and converts it with ffmpeg **on the API host** to a 44.1 kHz mono 16-bit WAV: silence stripped (`silenceremove`), cut to 30 s. Under 1.5 s of voice left fails the job. webm, ogg, m4a, wav and the other stored audio types all work.
+2. ACE-Step renders and stem-split separates the song as usual, but only the `instrumental` is kept from the split.
+3. The job reports step `converting_voice` while the stem-split service's `POST /convert` (Seed-VC, with the split id and the reference WAV) re-sings the vocals. The API downloads the converted vocals and the converted full mix and stores them under `songs/<songId>/` as `…-voice-full.mp3` and `…-voice-vocals.mp3`.
+4. `audio.full` is the converted mix and `audio.maleVocal` the converted vocals; `instrumental` is unchanged. For a duet, ffmpeg cuts the converted vocals locally into `maleVocal` and `femaleVocal` with the same `computePartGates` windows the split used (both parts are in the user's voice; the studio mutes whichever part they sing).
+
+Any failure fails the job with an error that starts with `Couldn't sing it in your voice:`, e.g. "…: the voice service failed (Stem split /convert failed (HTTP 503): …)" or "…: ffmpeg is not installed on the API server." Files stored by the failed run are deleted and the song keeps its previous audio. ffmpeg comes from `FFMPEG_PATH` (default `ffmpeg` on `PATH`).
 
 ## Storage
 

@@ -11,10 +11,11 @@
  *  - Every response is wrapped as { data, code, error, timestamp, extra }.
  *  - Optional auth: `Authorization: Bearer <ACESTEP_API_KEY>`.
  */
-import type { Genre, Language, Rhythm, Song } from '../shared.ts';
+import type { Genre, Instrument, Language, Rhythm, Song } from '../shared.ts';
 import type { AudioStorage } from '../storage/storage.ts';
-import type { GeneratedAudio, GenerationProgress, MusicProvider } from './provider.ts';
+import type { GenerateOptions, GeneratedAudio, GenerationProgress, MusicProvider } from './provider.ts';
 import { computePartGates } from '../duet.ts';
+import { OwnVoiceConverter } from './own-voice.ts';
 import type { StemSplitClient, SplitTrack } from './split.ts';
 import type { StemVariants } from './variants.ts';
 
@@ -185,19 +186,40 @@ export const ACESTEP_LANGUAGE: Record<Language, string> = {
   punjabi: 'pa',
 };
 
-const GENRE_CAPTION: Record<Song['genre'], string> = {
-  pop: 'catchy pop',
-  bollywood: 'Bollywood film song, tabla, strings, acoustic guitar',
-  acoustic: 'acoustic, fingerpicked guitar, soft percussion',
-  rnb: 'R&B, smooth groove, electric piano',
-  rock: 'rock, electric guitars, live drums',
-  lofi: 'lo-fi, mellow beat, warm keys, vinyl texture',
-  edm: 'EDM, synth leads, four-on-the-floor beat',
-  ghazal: 'classical ghazal, harmonium, tabla, sarangi, unhurried vocal with graceful ornaments',
-  filmiGhazal: 'Bollywood film ghazal, lush strings, bansuri flute, santoor, tabla, tender romantic vocal',
-  modernGhazal: 'modern ghazal, piano, soft synth pads, acoustic guitar, light tabla, smooth vocal',
-  sufiGhazal: 'sufi ghazal, harmonium, dholak, tabla, hand claps, soulful devotional vocal',
+/**
+ * Each genre's caption as style, default instruments and the rest. The user's instruments, when
+ * chosen, replace the defaults ("featuring tabla, dholak and flute"); with none the caption is
+ * `style, instruments, rest`.
+ */
+const GENRE_CAPTION: Record<Song['genre'], { style: string; instruments?: string; rest?: string }> = {
+  pop: { style: 'catchy pop' },
+  bollywood: { style: 'Bollywood film song', instruments: 'tabla, strings, acoustic guitar' },
+  acoustic: { style: 'acoustic', instruments: 'fingerpicked guitar, soft percussion' },
+  rnb: { style: 'R&B, smooth groove', instruments: 'electric piano' },
+  rock: { style: 'rock', instruments: 'electric guitars, live drums' },
+  lofi: { style: 'lo-fi, mellow beat', instruments: 'warm keys', rest: 'vinyl texture' },
+  edm: { style: 'EDM', instruments: 'synth leads', rest: 'four-on-the-floor beat' },
+  ghazal: { style: 'classical ghazal', instruments: 'harmonium, tabla, sarangi', rest: 'unhurried vocal with graceful ornaments' },
+  filmiGhazal: { style: 'Bollywood film ghazal', instruments: 'lush strings, bansuri flute, santoor, tabla', rest: 'tender romantic vocal' },
+  modernGhazal: { style: 'modern ghazal', instruments: 'piano, soft synth pads, acoustic guitar, light tabla', rest: 'smooth vocal' },
+  sufiGhazal: { style: 'sufi ghazal', instruments: 'harmonium, dholak, tabla, hand claps', rest: 'soulful devotional vocal' },
 };
+
+/** Caption words for instruments whose name alone is ambiguous to the model. */
+const INSTRUMENT_WORDS: Partial<Record<Instrument, string>> = { bass: 'bass guitar' };
+
+/** "tabla, dholak and flute". */
+function listWords(items: readonly string[]): string {
+  return items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
+/** The genre part of the caption, with the user's instruments in place of the genre's defaults. */
+function genreCaption(song: Pick<Song, 'genre' | 'instruments'>): string {
+  const g = GENRE_CAPTION[song.genre] ?? { style: song.genre };
+  const chosen = [...new Set(song.instruments ?? [])].map((i) => INSTRUMENT_WORDS[i] ?? i);
+  const instruments = chosen.length ? `featuring ${listWords(chosen)}` : g.instruments;
+  return [g.style, instruments, g.rest].filter(Boolean).join(', ');
+}
 
 /**
  * Each rhythm's words for the caption and its ACE-Step time signature. ACE-Step only takes 2, 3, 4
@@ -247,12 +269,15 @@ export function keyScale(key: string): string {
   return `${m[1].toUpperCase()}${m[2]} ${m[3][0].toUpperCase()}${m[3].slice(1).toLowerCase()}`;
 }
 
-/** Style caption: genre, rhythm, light feel, mood, voices. */
+/**
+ * Style caption: genre (with the chosen instruments), rhythm, light feel, mood, voices. The light
+ * wording stays even with many instruments, so they are played softly rather than dropped.
+ */
 export function caption(song: Song): string {
   const voices = song.isDuet ? 'male and female duet vocals, alternating lines' : 'expressive lead vocal';
   const lang = song.language === 'english' ? '' : `, ${song.language === 'hinglish' ? 'Hindi and English' : song.language[0].toUpperCase() + song.language.slice(1)} lyrics`;
   const rhythm = songRhythm(song);
-  const parts = [GENRE_CAPTION[song.genre] ?? song.genre, rhythm && RHYTHM_STYLE[rhythm].caption, song.light && LIGHT_CAPTION, `${song.mood} mood`, voices];
+  const parts = [genreCaption(song), rhythm && RHYTHM_STYLE[rhythm].caption, song.light && LIGHT_CAPTION, `${song.mood} mood`, voices];
   return `${parts.filter(Boolean).join(', ')}${lang}`;
 }
 
@@ -318,9 +343,14 @@ export const songAudioPrefix = (songId: string) => `songs/${songId.replace(/[^A-
  * Duets: maleVocal/femaleVocal are the vocal stem gated by our planned line timings. ACE-Step
  * does not follow those timings exactly, so lines can be cut early/late (known limitation).
  * Solo songs: the whole vocal is in maleVocal and femaleVocal is left unset.
+ *
+ * Own voice (`opts.voiceReferenceUrl`): after the split, the vocals are converted to the user's
+ * voice (see own-voice.ts); `full` becomes the converted mix and the vocal track(s) the converted
+ * vocals (gated per part for duets). The instrumental is the same as without own voice.
  */
 export class AceStepMusicProvider implements MusicProvider {
   readonly name = 'acestep';
+  private ownVoice: OwnVoiceConverter;
 
   constructor(
     private aceStep: AceStepClient,
@@ -328,10 +358,15 @@ export class AceStepMusicProvider implements MusicProvider {
     private storage: AudioStorage,
     /** Key / tempo variants of the previous generation get deleted with it. */
     private variants?: Pick<StemVariants, 'deleteAll'>,
-  ) {}
+    ownVoice?: OwnVoiceConverter,
+  ) {
+    this.ownVoice = ownVoice ?? new OwnVoiceConverter(splitter, storage);
+  }
 
-  async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<GeneratedAudio> {
+  async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>, opts: GenerateOptions = {}): Promise<GeneratedAudio> {
     await onProgress({ step: 'composing', progress: 3 });
+    // Read and clean the voice recording first, so a bad one fails before any GPU work.
+    const reference = opts.voiceReferenceUrl ? await this.ownVoice.prepareReference(opts.voiceReferenceUrl) : undefined;
     const params = text2musicParams(song);
     const seconds = params.audio_duration as number;
     // Rough guess at render time (≈6 s for 30 s on an RTX 5060 Ti, plus queueing) to drive the bar.
@@ -348,27 +383,56 @@ export class AceStepMusicProvider implements MusicProvider {
     const gates = song.isDuet ? computePartGates(song.lines, audioMs, { timelineDurationMs: song.durationMs }) : undefined;
     const split = await this.splitter.split(aceStepAudioPath(result.file), gates);
 
-    const wanted: [keyof GeneratedAudio, SplitTrack][] = [
-      ['full', 'full'],
-      ['instrumental', 'instrumental'],
-      ...(song.isDuet
-        ? ([
-            ['maleVocal', 'male'],
-            ['femaleVocal', 'female'],
-          ] as [keyof GeneratedAudio, SplitTrack][])
-        : ([['maleVocal', 'vocals']] as [keyof GeneratedAudio, SplitTrack][])),
-    ];
+    // With own voice only the instrumental is kept from the split; the rest comes from the conversion.
+    const wanted: [keyof GeneratedAudio, SplitTrack][] = reference
+      ? [['instrumental', 'instrumental']]
+      : [
+          ['full', 'full'],
+          ['instrumental', 'instrumental'],
+          ...(song.isDuet
+            ? ([
+                ['maleVocal', 'male'],
+                ['femaleVocal', 'female'],
+              ] as [keyof GeneratedAudio, SplitTrack][])
+            : ([['maleVocal', 'vocals']] as [keyof GeneratedAudio, SplitTrack][])),
+        ];
     const prefix = songAudioPrefix(song.id);
     const stamp = Date.now().toString(36);
     const audio: GeneratedAudio = {};
     const newKeys = new Set<string>();
-    for (const [i, [field, track]] of wanted.entries()) {
-      const url = split.tracks[track];
-      if (!url) throw new Error(`Stem split returned no ${track} track.`);
-      const key = `${prefix}${stamp}-${track}.mp3`;
-      audio[field] = await this.storage.put(key, await this.splitter.download(url), 'audio/mpeg');
+    const put = async (name: string, bytes: Uint8Array) => {
+      const key = `${prefix}${stamp}-${name}.mp3`;
+      const url = await this.storage.put(key, bytes, 'audio/mpeg');
       newKeys.add(key);
-      await onProgress({ step: 'splitting_parts', progress: 70 + (29 * (i + 1)) / wanted.length });
+      return url;
+    };
+    const splitSpan = reference ? 10 : 29;
+    try {
+      for (const [i, [field, track]] of wanted.entries()) {
+        const url = split.tracks[track];
+        if (!url) throw new Error(`Stem split returned no ${track} track.`);
+        audio[field] = await put(track, await this.splitter.download(url));
+        await onProgress({ step: 'splitting_parts', progress: 70 + (splitSpan * (i + 1)) / wanted.length });
+      }
+
+      if (reference) {
+        await onProgress({ step: 'converting_voice', progress: 82 });
+        const voice = await this.ownVoice.convert(split.id, reference);
+        await onProgress({ step: 'converting_voice', progress: 92 });
+        audio.full = await put('voice-full', voice.full);
+        if (song.isDuet) {
+          const parts = await this.ownVoice.gateParts(voice.vocals, gates ?? { male: [], female: [] });
+          audio.maleVocal = await put('voice-male', parts.male);
+          audio.femaleVocal = await put('voice-female', parts.female);
+        } else {
+          audio.maleVocal = await put('voice-vocals', voice.vocals);
+        }
+        await onProgress({ step: 'converting_voice', progress: 99 });
+      }
+    } catch (err) {
+      // Don't leave half a generation behind; the song keeps its previous audio.
+      for (const key of newKeys) await this.storage.delete(key).catch(() => {});
+      throw err;
     }
 
     // Best-effort: drop the previous generation's files.

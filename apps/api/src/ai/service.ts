@@ -50,6 +50,47 @@ const SECTION_BANK: Record<SectionKind, string[]> = {
   outro: ['So we sing it, me and you', 'Just one more time, me and you'],
 };
 
+interface MockTake {
+  title: (base: string) => string;
+  verse1: (topic: string) => string[];
+  chorus: string[];
+  verse2: string[];
+}
+
+/** Five differently angled mock songs (memory, letter, promise, right now, playful). */
+const MOCK_TAKES: MockTake[] = [
+  {
+    title: (b) => b,
+    verse1: (t) => [`I keep on thinking of ${t}`, 'Every little moment plays again', 'Rain against the window of that train', 'Your laugh still echoing my name'],
+    chorus: ['Take me back to where it started', 'Back before the summer parted', 'Every road was ours to roam', 'Every street would lead us home'],
+    verse2: ['Polaroids inside a drawer', 'Sand still hiding on the floor', 'Little things I can’t forget', 'Songs we never finished yet'],
+  },
+  {
+    title: () => 'Dear You',
+    verse1: (t) => [`I'm writing this about ${t}`, 'Ink is running, hands are slow', 'There are things you need to know', 'Things I never let you know'],
+    chorus: ['Dear you, if you read this line', 'Know that you were always mine', 'Every word I couldn’t say', 'Folded in this note today'],
+    verse2: ['Sealed it with a shaking hand', 'Hoping that you’ll understand', 'Read it slowly, read it twice', 'Every page a little light'],
+  },
+  {
+    title: () => 'When We Get There',
+    verse1: (t) => [`Someday soon, past ${t}`, 'We will build a little place', 'Morning sun across your face', 'Time will slow to our own pace'],
+    chorus: ['When we get there, hold my hand', 'Footprints walking on the sand', 'I promise you, I promise true', 'Every sunrise starts with you'],
+    verse2: ['Paint the walls in yellow light', 'Dance together late at night', 'Every year a brand new start', 'Keep a window in your heart'],
+  },
+  {
+    title: () => 'Right Now',
+    verse1: (t) => [`Here tonight with ${t}`, 'Lights are spinning all around', 'Feel the beat beneath the ground', 'Nothing else can make a sound'],
+    chorus: ['Right now, right here', 'Every doubt just disappears', 'Hold this moment, don’t let go', 'Right now is all we need to know'],
+    verse2: ['Clock is stopping on the wall', 'We don’t need to think at all', 'Breathing slow and breathing deep', 'This is one I’m going to keep'],
+  },
+  {
+    title: () => 'Smile Anyway',
+    verse1: (t) => [`So they told me about ${t}`, 'Said it wouldn’t last a day', 'Funny how we found a way', 'Laughing all the clouds away'],
+    chorus: ['Smile anyway, smile anyway', 'Turn the grey to gold today', 'Spin around and sing it loud', 'Dancing right above the crowd'],
+    verse2: ['Trip and fall and stand back tall', 'Write our names across the wall', 'Every no becomes a yes', 'Life is just a happy mess'],
+  },
+];
+
 export class MockAi implements AiService {
   readonly mode = 'mock' as const;
 
@@ -59,12 +100,18 @@ export class MockAi implements AiService {
   }
 
   async suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]> {
-    const base = draftSong({ ...input, tempo: 'medium' });
-    const lines = base.lines.map(({ section, text, part }) => ({ section, text, part }));
-    // Rotate the verse lines so each suggestion reads a little differently.
-    return Array.from({ length: input.count }, (_, i) => ({
-      title: i === 0 ? base.title : `${base.title} (${i + 1})`,
-      lines: lines.map((l, j) => (l.section === 'verse' ? { ...l, text: SECTION_BANK.verse[(j + i) % SECTION_BANK.verse.length] } : l)),
+    const topic = (input.thoughts.trim().split(/[.,!?\n]/)[0].slice(0, 40) || 'this feeling').toLowerCase();
+    const base = draftSong({ ...input, tempo: 'medium' }).title;
+    const [m, f]: [Part, Part] = input.isDuet ? ['male', 'female'] : ['both', 'both'];
+    // One template per angle: own title, own hook, own verses, so the takes read as different songs.
+    return MOCK_TAKES.slice(0, input.count).map((t) => ({
+      title: t.title(base),
+      lines: [
+        ...t.verse1(topic).map((text, i) => ({ section: 'verse' as const, part: i < 2 ? m : f, text })),
+        ...t.chorus.map((text, i) => ({ section: 'chorus' as const, part: i < 2 ? ('both' as const) : i === 2 ? m : f, text })),
+        ...t.verse2.map((text, i) => ({ section: 'verse' as const, part: i < 2 ? f : m, text })),
+        ...t.chorus.map((text) => ({ section: 'chorus' as const, part: 'both' as const, text })),
+      ],
     }));
   }
 
@@ -94,6 +141,22 @@ const LyricsSchema = z.object({
   key: z.string().describe('Suggested key, e.g. "G major" or "F# minor".'),
   lines: z.array(z.object({ section: SectionKindSchema, part: PartSchema, text: z.string() })),
 });
+
+// No array min/max here: structured outputs only enforce minItems 0/1, so the count is checked after parsing.
+const SuggestionsSchema = z.object({
+  suggestions: z.array(
+    z.object({
+      angle: z.string().describe('A few words naming the angle this take uses.'),
+      title: z.string().describe('Short song title, max 5 words. Different from every other take.'),
+      lines: z.array(z.object({ section: SectionKindSchema, part: PartSchema, text: z.string() })),
+    }),
+  ),
+});
+
+/** Comparison key: lowercase letters/digits only. */
+function norm(t: string): string {
+  return t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
 
 const SectionSchema = z.object({
   lines: z.array(z.object({ part: PartSchema, text: z.string() })),
@@ -154,8 +217,35 @@ export class LiveAi implements AiService {
   }
 
   async suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]> {
-    // TODO(api-create): one structured Claude call returning `count` distinct suggestions.
-    return new MockAi().suggestLyrics(input);
+    const out = await this.call({
+      label: 'suggest',
+      system: P.SUGGEST_SYSTEM,
+      user: P.suggestUserPrompt(input),
+      schema: SuggestionsSchema,
+      effort: 'medium',
+      // Under the SDK's non-streaming limit (~21k); 5 short songs plus thinking fit easily.
+      maxTokens: 20000,
+    });
+    const seen = new Set<string>();
+    const takes: SongLyrics[] = [];
+    for (const s of out.suggestions) {
+      const lines = s.lines
+        .map((l) => ({ section: l.section, part: input.isDuet ? l.part : ('both' as const), text: cleanText(l.text) }))
+        .filter((l) => l.text.length > 0)
+        .slice(0, 40);
+      if (lines.length < 4) continue;
+      const title = cleanText(s.title).slice(0, 80) || 'Untitled Song';
+      // Drop near-duplicates: same title or same opening line as an earlier take.
+      const keys = [norm(title), norm(lines[0].text)];
+      if (keys.some((k) => seen.has(k))) continue;
+      keys.forEach((k) => seen.add(k));
+      takes.push({ title, lines });
+      if (takes.length === input.count) break;
+    }
+    if (takes.length < input.count) {
+      throw new HttpError(502, 'ai_bad_output', `The AI returned only ${takes.length} of ${input.count} lyric ideas. Please try again.`);
+    }
+    return takes;
   }
 
   async rewriteSection(song: Song, section: SectionKind, instruction?: string): Promise<Omit<RawLine, 'section'>[]> {
