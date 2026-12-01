@@ -141,7 +141,7 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
               height: 52,
               padding: const EdgeInsets.fromLTRB(8, 0, 16, 0),
               decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: c.border)),
+                border: Border(bottom: BorderSide(color: c.separator, width: 0.5)),
               ),
               child: Row(
                 children: [
@@ -298,7 +298,7 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
               padding: EdgeInsets.fromLTRB(16, 12, 16, 12 + MediaQuery.paddingOf(context).bottom),
               decoration: BoxDecoration(
                 color: c.bg,
-                border: Border(top: BorderSide(color: c.border)),
+                border: Border(top: BorderSide(color: c.separator, width: 0.5)),
               ),
               child: Row(
                 children: [

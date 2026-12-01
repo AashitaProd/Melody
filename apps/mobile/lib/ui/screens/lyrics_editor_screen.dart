@@ -363,10 +363,7 @@ class _LyricsEditorScreenState extends State<LyricsEditorScreen> {
                           _edits++;
                           _save();
                         },
-                        style: TextButton.styleFrom(
-                          foregroundColor: c.danger,
-                          visualDensity: VisualDensity.compact,
-                        ),
+                        style: TextButton.styleFrom(foregroundColor: c.danger, visualDensity: VisualDensity.compact),
                         icon: const Icon(Icons.warning_amber_rounded, size: 15),
                         label: const Text(
                           'Not saved · Retry',
@@ -452,7 +449,7 @@ class _LyricsEditorScreenState extends State<LyricsEditorScreen> {
       bottomNavigationBar: DecoratedBox(
         decoration: BoxDecoration(
           color: c.bg,
-          border: Border(top: BorderSide(color: c.border)),
+          border: Border(top: BorderSide(color: c.separator, width: 0.5)),
         ),
         child: SafeArea(
           top: false,
@@ -471,7 +468,10 @@ class _LyricsEditorScreenState extends State<LyricsEditorScreen> {
                 Text.rich(
                   TextSpan(
                     children: [
-                      TextSpan(text: '${song.lines.length}', style: monoStyle(fontSize: 12, color: c.textFaint)),
+                      TextSpan(
+                        text: '${song.lines.length}',
+                        style: monoStyle(fontSize: 12, color: c.textFaint),
+                      ),
                       const TextSpan(text: ' lines · '),
                       TextSpan(
                         text: '~${(song.durationMs / 1000).round()}s',
@@ -537,7 +537,10 @@ class _LyricsEditorScreenState extends State<LyricsEditorScreen> {
               child: Container(
                 margin: const EdgeInsets.only(right: AppSpacing.sm),
                 decoration: BoxDecoration(
-                  border: Border(top: BorderSide(color: c.border), bottom: BorderSide(color: c.border)),
+                  border: Border(
+                    top: BorderSide(color: c.separator, width: 0.5),
+                    bottom: BorderSide(color: c.separator, width: 0.5),
+                  ),
                 ),
                 child: Column(
                   children: [
@@ -581,8 +584,7 @@ class _LyricsEditorScreenState extends State<LyricsEditorScreen> {
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(
           children: [
-            if (song.isDuet)
-              PartTag(line.part, compact: true, onTap: _regenStart == null ? () => _cyclePart(i) : null),
+            if (song.isDuet) PartTag(line.part, compact: true, onTap: _regenStart == null ? () => _cyclePart(i) : null),
             const SizedBox(width: 8),
             Expanded(
               child: TextField(
@@ -665,14 +667,18 @@ class _KeyCard extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
             decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: c.border), bottom: BorderSide(color: c.border)),
+              border: Border(
+                top: BorderSide(color: c.separator, width: 0.5),
+                bottom: BorderSide(color: c.separator, width: 0.5),
+              ),
             ),
             child: Row(
               children: [
-                Expanded(
-                  child: Text('Music will be created in', style: context.text.bodyMedium),
+                Expanded(child: Text('Music will be created in', style: context.text.bodyMedium)),
+                Text(
+                  newKey,
+                  style: monoStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text),
                 ),
-                Text(newKey, style: monoStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text)),
               ],
             ),
           ),
@@ -681,7 +687,10 @@ class _KeyCard extends StatelessWidget {
             TextSpan(
               children: [
                 const TextSpan(text: 'Original key '),
-                TextSpan(text: song.key, style: monoStyle(fontSize: 12, color: c.textFaint)),
+                TextSpan(
+                  text: song.key,
+                  style: monoStyle(fontSize: 12, color: c.textFaint),
+                ),
                 TextSpan(text: ' · $st.'),
               ],
             ),

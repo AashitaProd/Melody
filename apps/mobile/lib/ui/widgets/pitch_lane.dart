@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../core/core.dart';
+import '../theme.dart';
 import 'meters.dart';
 
 /// A target note bar in the lane (already transposed).
@@ -43,7 +44,7 @@ class PitchLanePainter extends CustomPainter {
     required this.highMidi,
     this.beforeMs = 2500,
     this.afterMs = 4500,
-    this.palette = AppPalette.dark,
+    this.palette = UiPalette.dark,
   });
 
   final AppPalette palette;

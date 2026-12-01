@@ -185,7 +185,7 @@ class _AuthScreenState extends State<AuthScreen> {
               Container(
                 padding: const EdgeInsets.only(top: AppSpacing.lg),
                 decoration: BoxDecoration(
-                  border: Border(top: BorderSide(color: c.border)),
+                  border: Border(top: BorderSide(color: c.separator, width: 0.5)),
                 ),
                 child: Text(
                   'No account needed to try it. You can keep using SongMate as a guest.',

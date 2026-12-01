@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../core/core.dart';
 import '../../state/app_store.dart';
+import '../tabs.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
-import '../widgets/create_song_tiles.dart';
+import '../widgets/song_rows.dart';
 import 'take_review_screen.dart';
 
 enum _Filter { all, duets, drafts }
@@ -44,39 +45,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return ColoredBox(
       color: c.bg,
       child: RefreshIndicator(
+        color: c.accent,
         onRefresh: () => Future.wait([store.loadSongs(silent: true), store.loadTakes(silent: true)]),
         child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.xl, AppSpacing.lg, 0),
+              padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.xl, AppSpacing.xl, 0),
               sliver: SliverList.list(
                 children: [
-                  PageHeader(
-                    title: 'Your music',
-                    subtitle: "Every song you've written and every take you've sung.",
-                    action: PrimaryButton(
-                      label: 'New song',
-                      icon: Icons.add_rounded,
-                      height: 38,
-                      expand: false,
-                      onPressed: () => store.setTab(1),
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      SegmentedControl<bool>(
-                        expand: false,
-                        segments: [
-                          Segment(false, 'Songs', count: '${all.length}'),
-                          Segment(true, 'Takes', count: '${takes.length}'),
-                        ],
-                        selected: _takesTab,
-                        onChanged: (v) => setState(() => _takesTab = v),
-                      ),
+                  const PageHeader(title: 'Library'),
+                  SegmentedControl<bool>(
+                    segments: [
+                      Segment(false, 'Songs', count: '${all.length}'),
+                      Segment(true, 'Takes', count: '${takes.length}'),
                     ],
+                    selected: _takesTab,
+                    onChanged: (v) => setState(() => _takesTab = v),
                   ),
-                  const SizedBox(height: AppSpacing.md),
+                  const SizedBox(height: AppSpacing.lg),
                   if (!_takesTab) ...[
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
@@ -95,7 +82,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: AppSpacing.lg),
+                    const SizedBox(height: AppSpacing.md),
                   ] else
                     const SizedBox(height: AppSpacing.sm),
                 ],
@@ -130,17 +117,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       icon: Icons.add_rounded,
                       expand: false,
                       height: 44,
-                      onPressed: () => store.setTab(1),
+                      onPressed: () => store.setTab(AppTab.create),
                     ),
                   ),
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
                   sliver: SliverList.separated(
                     itemCount: songs.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
-                    itemBuilder: (_, i) => SongListTile(key: ValueKey(songs[i].id), song: songs[i]),
+                    separatorBuilder: (_, _) => const _Hairline(indent: 56 + AppSpacing.md + 2),
+                    itemBuilder: (_, i) => SongRow(key: ValueKey(songs[i].id), song: songs[i]),
                   ),
                 ),
             ] else ...[
@@ -165,13 +152,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
                   sliver: SliverList.separated(
                     itemCount: takes.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
+                    separatorBuilder: (_, _) => const _Hairline(indent: 48 + AppSpacing.md + 2),
                     itemBuilder: (context, i) {
                       final t = takes[i];
-                      return TakeTile(
+                      return TakeRow(
                         take: t,
                         songTitle: store.songById(t.songId)?.title ?? 'Deleted song',
                         onTap: () => pushPage(context, TakeReviewScreen(takeId: t.id)),
@@ -180,7 +167,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 ),
             ],
-            SliverToBoxAdapter(child: SizedBox(height: 96 + MediaQuery.paddingOf(context).bottom)),
+            SliverToBoxAdapter(child: SizedBox(height: AppSpacing.xxl + MediaQuery.paddingOf(context).bottom)),
           ],
         ),
       ),
@@ -188,8 +175,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 }
 
-/// Song filter (web: outlined chip, accent border + text when selected,
-/// mono count).
+/// Hairline between list rows, inset past the cover.
+class _Hairline extends StatelessWidget {
+  const _Hairline({required this.indent});
+  final double indent;
+
+  @override
+  Widget build(BuildContext context) =>
+      Divider(height: 1, thickness: 0.5, indent: indent, color: context.colors.separator);
+}
+
+/// Song filter: a soft pill; the selected one is filled with the text colour.
 class _FilterChip extends StatelessWidget {
   const _FilterChip({required this.label, required this.count, required this.selected, required this.onTap});
 
@@ -201,30 +197,31 @@ class _FilterChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Pressable(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        height: 34,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: c.card,
-          borderRadius: BorderRadius.circular(AppRadius.sm),
-          border: Border.all(color: selected ? c.accent : c.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              label,
-              style: context.text.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w500,
-                color: selected ? c.accent : c.textMuted,
+    final fg = selected ? c.bg : c.text;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Pressable(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: selected ? c.text : c.fill,
+            borderRadius: BorderRadius.circular(AppRadius.full),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600, color: fg),
               ),
-            ),
-            const SizedBox(width: 6),
-            Text('$count', style: monoStyle(fontSize: 12.5, color: c.textFaint)),
-          ],
+              const SizedBox(width: 6),
+              Text('$count', style: monoStyle(fontSize: 13, color: fg.withValues(alpha: 0.6))),
+            ],
+          ),
         ),
       ),
     );

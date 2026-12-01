@@ -6,6 +6,7 @@ import '../../state/app_store.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/create_song_tiles.dart';
+import '../widgets/song_rows.dart';
 import 'generating_screen.dart';
 import 'lyrics_editor_screen.dart';
 import 'sing_studio_screen.dart';
@@ -107,15 +108,28 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
             : _error != null && !_error!.isNotFound
             ? ErrorView(error: _error!, onRetry: _refresh)
             : const Center(
-                child: EmptyState(icon: Icons.music_off_rounded, title: 'Song not found', message: 'It may have been deleted.'),
+                child: EmptyState(
+                  icon: Icons.music_off_rounded,
+                  title: 'Song not found',
+                  message: 'It may have been deleted.',
+                ),
               ),
       );
     }
     final choice = _effectiveChoice(song, store.profile);
     final takes = [...store.takesFor(song.id)]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final ready = song.status == SongStatus.ready;
-    final meta = context.text.bodySmall?.copyWith(color: c.textMuted);
-    final mono = monoStyle(fontSize: 12.5, color: c.textMuted);
+    final catalog = song.source == SongSource.catalog;
+    final canEdit = !catalog;
+    final width = MediaQuery.sizeOf(context).width;
+    final coverSize = (width - 2 * AppSpacing.xxxl).clamp(160.0, 260.0);
+    final meta = [
+      if (!catalog) capitalize(song.mood.name),
+      if (!catalog) _languageLabel[song.language]!,
+      song.key,
+      '${song.bpm} bpm',
+      formatMs(song.durationMs),
+    ].join(' · ');
 
     return Scaffold(
       backgroundColor: c.bg,
@@ -123,29 +137,24 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
         backgroundColor: c.bg,
         surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
-        title: Text('Library', style: context.text.bodyMedium?.copyWith(color: c.textMuted)),
-        titleSpacing: 0,
         actions: [
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_horiz_rounded),
-            color: c.card,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              side: BorderSide(color: c.border),
-            ),
+            tooltip: 'More',
             onSelected: (v) {
               if (v == 'edit') pushPage(context, LyricsEditorScreen(songId: song.id));
               if (v == 'delete') _confirmDelete(song);
             },
             itemBuilder: (_) => [
-              const PopupMenuItem(
-                value: 'edit',
-                child: ListTile(
-                  leading: Icon(Icons.edit_outlined),
-                  title: Text('Edit lyrics'),
-                  contentPadding: EdgeInsets.zero,
+              if (canEdit)
+                const PopupMenuItem(
+                  value: 'edit',
+                  child: ListTile(
+                    leading: Icon(Icons.edit_outlined),
+                    title: Text('Edit lyrics'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
                 ),
-              ),
               PopupMenuItem(
                 value: 'delete',
                 child: ListTile(
@@ -156,72 +165,67 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
               ),
             ],
           ),
+          const SizedBox(width: AppSpacing.xs),
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, AppSpacing.xl),
+        padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.sm, AppSpacing.xl, AppSpacing.xxl),
         children: [
-          // Hero: cover, badges, title, thoughts, metadata.
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              SongCover(song: song, size: 104, radius: AppRadius.lg),
-              const SizedBox(width: AppSpacing.lg),
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    song.isDuet
-                        ? AppBadge('Duet', color: c.both, icon: Icons.people_outline_rounded)
-                        : const AppBadge('Solo'),
-                    StatusBadge(song.status),
-                  ],
-                ),
+          // Hero: big centred cover, title, artist or style, a few labels.
+          Center(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(UiRadius.card),
+                boxShadow: [
+                  BoxShadow(
+                    color: c.shadowColor.withValues(alpha: c.isDark ? 0.5 : 0.14),
+                    blurRadius: 30,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
               ),
-            ],
+              child: SongCover(song: song, size: coverSize),
+            ),
           ),
-          const SizedBox(height: AppSpacing.lg),
-          Text(song.title, style: context.text.headlineMedium),
-          if (song.thoughts.trim().isNotEmpty) ...[
-            const SizedBox(height: 6),
+          const SizedBox(height: AppSpacing.xl),
+          Text(song.title, textAlign: TextAlign.center, style: context.text.headlineMedium),
+          const SizedBox(height: 4),
+          Text(
+            songSubtitle(song),
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.bodyLarge?.copyWith(color: c.accent, fontWeight: FontWeight.w500),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            meta,
+            textAlign: TextAlign.center,
+            style: context.text.bodySmall?.copyWith(color: c.textMuted),
+          ),
+          if (song.isDuet || song.ownVoice || !ready) ...[
+            const SizedBox(height: AppSpacing.md),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (song.isDuet) AppBadge('Duet', color: c.both, icon: Icons.people_outline_rounded),
+                if (song.ownVoice) const OwnVoiceLabel(),
+                if (!ready) StatusBadge(song.status),
+              ],
+            ),
+          ],
+          if (!catalog && song.thoughts.trim().isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.md),
             Text(
               '“${song.thoughts.trim()}”',
+              textAlign: TextAlign.center,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: context.text.bodyMedium?.copyWith(color: c.textMuted, height: 1.45),
             ),
           ],
-          const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: 16,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(capitalize(song.mood.name), style: meta),
-              Text(styleLabel(song), style: meta),
-              Text(_languageLabel[song.language]!, style: meta),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.key_outlined, size: 14, color: c.textMuted),
-                  const SizedBox(width: 4),
-                  Text(song.key, style: mono),
-                ],
-              ),
-              Text.rich(TextSpan(children: [TextSpan(text: '${song.bpm}', style: mono), const TextSpan(text: ' bpm')]), style: meta),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.schedule_rounded, size: 14, color: c.textMuted),
-                  const SizedBox(width: 4),
-                  Text(formatMs(song.durationMs), style: mono),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xl),
-          Divider(height: 1, color: c.border),
           const SizedBox(height: AppSpacing.xl),
 
           if (!ready) ...[
@@ -229,76 +233,55 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
               tone: NoticeTone.warn,
               child: Text(
                 song.status == SongStatus.draft
-                    ? 'This song is still a draft. Finish the lyrics and create the music to sing it.'
+                    ? catalog
+                          ? 'This song is not ready yet.'
+                          : 'This song is still a draft. Finish the lyrics and create the music to sing it.'
+                    : catalog
+                    ? 'The song is still being prepared.'
                     : 'Music is still being generated.',
               ),
             ),
-            const SizedBox(height: AppSpacing.lg),
+            const SizedBox(height: AppSpacing.xl),
           ],
 
-          if (ready) ...[
-            _PartPicker(
-              song: song,
-              choice: choice,
-              onChanged: (v) => setState(() => _choice = v),
-            ),
-            const SizedBox(height: AppSpacing.lg),
+          if (ready && song.isDuet) ...[
+            _PartPicker(song: song, choice: choice, onChanged: (v) => setState(() => _choice = v)),
+            const SizedBox(height: AppSpacing.xxl),
           ],
 
           _Lyrics(
             song: song,
             choice: ready ? choice : null,
-            onEdit: () => pushPage(context, LyricsEditorScreen(songId: song.id)),
+            onEdit: canEdit ? () => pushPage(context, LyricsEditorScreen(songId: song.id)) : null,
           ),
 
-          if (takes.isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.lg),
-            _Takes(takes: takes),
-          ],
+          if (takes.isNotEmpty) ...[const SizedBox(height: AppSpacing.xxl), _Takes(takes: takes)],
         ],
       ),
-      bottomNavigationBar: DecoratedBox(
-        decoration: BoxDecoration(
-          color: c.bg,
-          border: Border(top: BorderSide(color: c.border)),
-        ),
+      bottomNavigationBar: ColoredBox(
+        color: c.bg,
         child: SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.md, AppSpacing.lg, AppSpacing.md),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                switch (song.status) {
-                  SongStatus.ready => PrimaryButton(
-                    label: 'Start singing',
-                    icon: Icons.mic_none_rounded,
-                    onPressed: () => pushPage(context, SingStudioScreen(songId: song.id, choice: choice), fullscreen: true),
-                  ),
-                  SongStatus.draft => PrimaryButton(
-                    label: 'Finish lyrics',
-                    icon: Icons.edit_outlined,
-                    onPressed: () => replacePage(context, LyricsEditorScreen(songId: song.id)),
-                  ),
-                  SongStatus.generating => PrimaryButton(
-                    label: 'View progress',
-                    icon: Icons.graphic_eq_rounded,
-                    onPressed: () => replacePage(context, GeneratingScreen(songId: song.id)),
-                  ),
-                },
-                if (ready) ...[
-                  const SizedBox(height: AppSpacing.sm),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.headphones_outlined, size: 14, color: c.textFaint),
-                      const SizedBox(width: 6),
-                      Text('Headphones recommended', style: context.text.bodySmall?.copyWith(color: c.textFaint)),
-                    ],
-                  ),
-                ],
-              ],
-            ),
+            padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.sm, AppSpacing.xl, AppSpacing.md),
+            child: switch (song.status) {
+              SongStatus.ready => PrimaryButton(
+                label: 'Start singing',
+                icon: Icons.mic_none_rounded,
+                onPressed: () => pushPage(context, SingStudioScreen(songId: song.id, choice: choice), fullscreen: true),
+              ),
+              SongStatus.draft when catalog => const SizedBox.shrink(),
+              SongStatus.draft => PrimaryButton(
+                label: 'Finish lyrics',
+                icon: Icons.edit_outlined,
+                onPressed: () => replacePage(context, LyricsEditorScreen(songId: song.id)),
+              ),
+              SongStatus.generating => PrimaryButton(
+                label: 'View progress',
+                icon: Icons.graphic_eq_rounded,
+                onPressed: () => replacePage(context, GeneratingScreen(songId: song.id)),
+              ),
+            },
           ),
         ),
       ),
@@ -306,7 +289,7 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
   }
 }
 
-/// "I'll sing…" card: 2-column part options, then a one-line explainer.
+/// "I'll sing…" for duets: a segmented control of parts and a one-line explainer.
 class _PartPicker extends StatelessWidget {
   const _PartPicker({required this.song, required this.choice, required this.onChanged});
 
@@ -324,94 +307,33 @@ class _PartPicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final options = song.isDuet ? SingChoice.values : const [SingChoice.solo];
+    const options = SingChoice.values;
     final mine = linesForChoice(song.lines, choice).length;
-    final rows = <List<SingChoice>>[
-      for (var i = 0; i < options.length; i += 2) options.sublist(i, (i + 2).clamp(0, options.length)),
-    ];
-    return AppCard(
-      padding: const EdgeInsets.all(AppSpacing.lg + 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(child: Text("I'll sing…", style: context.text.titleLarge)),
-              Text('$mine of ${song.lines.length} lines', style: monoStyle(fontSize: 12, color: c.textMuted)),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Semantics(
-            label: 'Part to sing',
-            child: Column(
-              children: [
-                for (var r = 0; r < rows.length; r++) ...[
-                  if (r > 0) const SizedBox(height: AppSpacing.sm),
-                  Row(
-                    children: [
-                      for (var i = 0; i < rows[r].length; i++) ...[
-                        if (i > 0) const SizedBox(width: AppSpacing.sm),
-                        Expanded(child: _option(context, rows[r][i])),
-                      ],
-                      if (rows[r].length == 1 && options.length > 1) ...[
-                        const SizedBox(width: AppSpacing.sm),
-                        const Expanded(child: SizedBox.shrink()),
-                      ],
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Text.rich(
-            _explain(c, choice, song.isDuet),
-            style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.5),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _option(BuildContext context, SingChoice v) {
-    final c = context.colors;
-    final selected = v == choice;
-    final count = linesForChoice(song.lines, v).length;
-    return Semantics(
-      selected: selected,
-      inMutuallyExclusiveGroup: true,
-      button: true,
-      child: Pressable(
-        onTap: () => onChanged(v),
-        scale: 0.98,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: selected ? c.card : c.bgElevated,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: selected ? c.accent : c.border, width: selected ? 1.5 : 1),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(color: choiceColor(v, c), shape: BoxShape.circle),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(_titles[v]!, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text('$count lines', style: monoStyle(fontSize: 11.5, color: c.textMuted)),
-            ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(child: Text("I'll sing", style: context.text.headlineSmall)),
+            Text('$mine of ${song.lines.length} lines', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Semantics(
+          label: 'Part to sing',
+          child: SegmentedControl<SingChoice>(
+            segments: [for (final v in options) Segment(v, _titles[v]!)],
+            selected: choice,
+            onChanged: onChanged,
           ),
         ),
-      ),
+        const SizedBox(height: AppSpacing.md),
+        Text.rich(
+          _explain(c, choice, song.isDuet),
+          style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.5),
+        ),
+      ],
     );
   }
 
@@ -424,52 +346,65 @@ class _PartPicker extends StatelessWidget {
       return const TextSpan(text: 'Solo song. You sing every line while the AI plays the music under you.');
     }
     return switch (v) {
-      SingChoice.male => TextSpan(children: [
-        const TextSpan(text: 'The AI sings the '),
-        TextSpan(text: 'female lines', style: pink),
-        const TextSpan(text: '. You sing the '),
-        TextSpan(text: 'male lines', style: blue),
-        const TextSpan(text: ', and the '),
-        TextSpan(text: 'both lines', style: purple),
-        const TextSpan(text: ' together.'),
-      ]),
-      SingChoice.female => TextSpan(children: [
-        const TextSpan(text: 'The AI sings the '),
-        TextSpan(text: 'male lines', style: blue),
-        const TextSpan(text: '. You sing the '),
-        TextSpan(text: 'female lines', style: pink),
-        const TextSpan(text: ', and the '),
-        TextSpan(text: 'both lines', style: purple),
-        const TextSpan(text: ' together.'),
-      ]),
-      SingChoice.both => TextSpan(children: [
-        const TextSpan(text: 'The AI sings the '),
-        TextSpan(text: 'male', style: blue),
-        const TextSpan(text: ' and '),
-        TextSpan(text: 'female', style: pink),
-        const TextSpan(text: ' solo lines. You join in on the '),
-        TextSpan(text: 'both lines', style: purple),
-        const TextSpan(text: '.'),
-      ]),
-      SingChoice.solo => TextSpan(children: [
-        const TextSpan(text: 'You sing '),
-        TextSpan(text: 'every line', style: TextStyle(color: p.accent3, fontWeight: w)),
-        const TextSpan(text: '. The AI only plays the music.'),
-      ]),
+      SingChoice.male => TextSpan(
+        children: [
+          const TextSpan(text: 'The AI sings the '),
+          TextSpan(text: 'female lines', style: pink),
+          const TextSpan(text: '. You sing the '),
+          TextSpan(text: 'male lines', style: blue),
+          const TextSpan(text: ', and the '),
+          TextSpan(text: 'both lines', style: purple),
+          const TextSpan(text: ' together.'),
+        ],
+      ),
+      SingChoice.female => TextSpan(
+        children: [
+          const TextSpan(text: 'The AI sings the '),
+          TextSpan(text: 'male lines', style: blue),
+          const TextSpan(text: '. You sing the '),
+          TextSpan(text: 'female lines', style: pink),
+          const TextSpan(text: ', and the '),
+          TextSpan(text: 'both lines', style: purple),
+          const TextSpan(text: ' together.'),
+        ],
+      ),
+      SingChoice.both => TextSpan(
+        children: [
+          const TextSpan(text: 'The AI sings the '),
+          TextSpan(text: 'male', style: blue),
+          const TextSpan(text: ' and '),
+          TextSpan(text: 'female', style: pink),
+          const TextSpan(text: ' solo lines. You join in on the '),
+          TextSpan(text: 'both lines', style: purple),
+          const TextSpan(text: '.'),
+        ],
+      ),
+      SingChoice.solo => TextSpan(
+        children: [
+          const TextSpan(text: 'You sing '),
+          TextSpan(
+            text: 'every line',
+            style: TextStyle(color: p.accent3, fontWeight: w),
+          ),
+          const TextSpan(text: '. The AI only plays the music.'),
+        ],
+      ),
     };
   }
 }
 
-/// Lyrics card: section labels, part dots, your lines in full text colour,
-/// the AI's muted with a small bot icon.
+/// Lyrics, without a card: section labels, part dots, your lines in full
+/// text colour and the AI's muted with a small bot icon.
 class _Lyrics extends StatelessWidget {
-  const _Lyrics({required this.song, required this.choice, required this.onEdit});
+  const _Lyrics({required this.song, required this.choice, this.onEdit});
 
   final Song song;
 
   /// When set, the user's lines are emphasised and the AI's are muted.
   final SingChoice? choice;
-  final VoidCallback onEdit;
+
+  /// Null hides the Edit action (e.g. found songs keep their lyrics).
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -479,74 +414,83 @@ class _Lyrics extends StatelessWidget {
     for (final l in song.lines) {
       if (l.section != last) {
         last = l.section;
-        children.add(Padding(
-          padding: EdgeInsets.only(top: children.isEmpty ? 0 : AppSpacing.lg, bottom: 6),
-          child: Text(
-            sectionLabel[l.section]!,
-            style: context.text.bodySmall?.copyWith(color: c.textFaint, fontWeight: FontWeight.w500),
-          ),
-        ));
-      }
-      final mine = choice == null || isUserLine(l.part, choice!);
-      children.add(Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 8,
-              height: 8,
-              margin: const EdgeInsets.only(right: 12, top: 8),
-              decoration: BoxDecoration(color: c.part(l.part), shape: BoxShape.circle),
-            ),
-            Expanded(
-              child: Text(
-                l.text,
-                style: context.text.bodyLarge?.copyWith(
-                  fontSize: 17,
-                  height: 1.35,
-                  color: mine ? c.text : c.textMuted,
-                  fontWeight: mine ? FontWeight.w500 : FontWeight.w400,
-                ),
+        children.add(
+          Padding(
+            padding: EdgeInsets.only(top: children.isEmpty ? 0 : AppSpacing.xl, bottom: AppSpacing.sm),
+            child: Text(
+              sectionLabel[l.section]!.toUpperCase(),
+              style: context.text.labelSmall?.copyWith(
+                color: c.textFaint,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.8,
               ),
             ),
-            if (choice != null && song.isDuet && !mine)
-              Padding(
-                padding: const EdgeInsets.only(left: 8, top: 4),
-                child: Semantics(
-                  label: 'AI sings this line',
-                  child: Icon(Icons.smart_toy_outlined, size: 16, color: c.textFaint),
+          ),
+        );
+      }
+      final mine = choice == null || isUserLine(l.part, choice!);
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (song.isDuet)
+                Container(
+                  width: 8,
+                  height: 8,
+                  margin: const EdgeInsets.only(right: 12, top: 9),
+                  decoration: BoxDecoration(color: c.part(l.part), shape: BoxShape.circle),
                 ),
+              Expanded(
+                child: Text(
+                  l.text,
+                  style: context.text.bodyLarge?.copyWith(
+                    fontSize: 18,
+                    height: 1.4,
+                    color: mine ? c.text : c.textFaint,
+                    fontWeight: mine ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+              if (choice != null && song.isDuet && !mine)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, top: 5),
+                  child: Semantics(
+                    label: 'AI sings this line',
+                    child: Icon(Icons.smart_toy_outlined, size: 16, color: c.textFaint),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text('Lyrics', style: context.text.headlineSmall)),
+            if (onEdit != null)
+              TextButton(
+                onPressed: onEdit,
+                style: TextButton.styleFrom(foregroundColor: c.accent, visualDensity: VisualDensity.compact),
+                child: const Text('Edit'),
               ),
           ],
         ),
-      ));
-    }
-    return AppCard(
-      padding: const EdgeInsets.all(AppSpacing.lg + 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(child: Text('Lyrics', style: context.text.titleLarge)),
-              TextButton.icon(
-                onPressed: onEdit,
-                icon: const Icon(Icons.edit_outlined, size: 16),
-                label: const Text('Edit'),
-                style: TextButton.styleFrom(foregroundColor: c.textMuted, visualDensity: VisualDensity.compact),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
+        const SizedBox(height: AppSpacing.md),
+        if (children.isEmpty)
+          Text('No lyrics yet.', style: context.text.bodyMedium?.copyWith(color: c.textMuted))
+        else
           ...children,
-        ],
-      ),
+      ],
     );
   }
 }
 
-/// "Your takes": a divided list with the mono score in its score colour.
+/// "Your takes": flat rows with the score in its colour, hairlines between.
 class _Takes extends StatelessWidget {
   const _Takes({required this.takes});
 
@@ -555,54 +499,21 @@ class _Takes extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return AppCard(
-      padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.sm),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('Your takes', style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-          const SizedBox(height: AppSpacing.sm),
-          for (var i = 0; i < takes.length; i++)
-            InkWell(
-              onTap: () => pushPage(context, TakeReviewScreen(takeId: takes[i].id)),
-              borderRadius: BorderRadius.circular(AppRadius.sm),
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                decoration: BoxDecoration(
-                  border: i == 0 ? null : Border(top: BorderSide(color: c.border)),
-                ),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 36,
-                      child: Text(
-                        takes[i].score?.overall.toString() ?? '–',
-                        style: monoStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: takes[i].score == null ? c.textFaint : c.score(takes[i].score!.overall),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(choiceLabel[takes[i].choice]!, style: context.text.bodyMedium),
-                          Text(
-                            relativeDate(takes[i].createdAt),
-                            style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Icon(Icons.play_arrow_outlined, size: 18, color: c.textFaint),
-                  ],
-                ),
-              ),
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Your takes', style: context.text.headlineSmall),
+        const SizedBox(height: AppSpacing.sm),
+        for (var i = 0; i < takes.length; i++) ...[
+          if (i > 0) Divider(height: 1, thickness: 0.5, indent: 48 + AppSpacing.md + 2, color: c.separator),
+          TakeRow(
+            take: takes[i],
+            songTitle: choiceLabel[takes[i].choice]!,
+            subtitle: relativeDate(takes[i].createdAt),
+            onTap: () => pushPage(context, TakeReviewScreen(takeId: takes[i].id)),
+          ),
         ],
-      ),
+      ],
     );
   }
 }

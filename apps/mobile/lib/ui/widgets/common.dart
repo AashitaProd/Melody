@@ -83,15 +83,15 @@ class _PressableState extends State<Pressable> {
   }
 }
 
-/// Primary call to action: solid accent, 8px radius, no shadow (web
-/// `Button variant="primary" size="lg"`).
+/// Primary call to action: solid accent, soft 14px radius, no shadow. Use
+/// one per screen.
 class PrimaryButton extends StatelessWidget {
   const PrimaryButton({
     super.key,
     required this.label,
     required this.onPressed,
     this.icon,
-    this.height = 48,
+    this.height = 52,
     this.expand = true,
     this.busy = false,
     this.color,
@@ -127,7 +127,7 @@ class PrimaryButton extends StatelessWidget {
           child: Text(
             label,
             overflow: TextOverflow.ellipsis,
-            style: context.text.labelLarge?.copyWith(color: ink, fontWeight: FontWeight.w600, fontSize: 15),
+            style: context.text.labelLarge?.copyWith(color: ink, fontWeight: FontWeight.w600, fontSize: 16),
           ),
         ),
       ],
@@ -146,7 +146,10 @@ class PrimaryButton extends StatelessWidget {
         child: Container(
           height: height,
           padding: const EdgeInsets.symmetric(horizontal: 20),
-          decoration: BoxDecoration(color: color ?? c.accent, borderRadius: BorderRadius.circular(AppRadius.md)),
+          decoration: BoxDecoration(
+            color: color ?? c.accent,
+            borderRadius: BorderRadius.circular(height >= 44 ? UiRadius.control : height / 2),
+          ),
           child: content,
         ),
       ),
@@ -158,15 +161,14 @@ class PrimaryButton extends StatelessWidget {
 @Deprecated('Renamed: use PrimaryButton.')
 typedef GradientButton = PrimaryButton;
 
-/// Secondary button: card fill, hairline border, 8px radius (web
-/// `Button variant="secondary"`).
+/// Secondary button: soft grey fill, no border, 14px radius.
 class GhostButton extends StatelessWidget {
   const GhostButton({
     super.key,
     required this.label,
     required this.onPressed,
     this.icon,
-    this.height = 48,
+    this.height = 52,
     this.expand = true,
     this.color,
   });
@@ -193,9 +195,8 @@ class GhostButton extends StatelessWidget {
           height: height,
           padding: const EdgeInsets.symmetric(horizontal: 18),
           decoration: BoxDecoration(
-            color: c.card,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: c.border),
+            color: c.fill,
+            borderRadius: BorderRadius.circular(height >= 44 ? UiRadius.control : height / 2),
           ),
           child: Row(
             mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
@@ -206,7 +207,7 @@ class GhostButton extends StatelessWidget {
                 child: Text(
                   label,
                   overflow: TextOverflow.ellipsis,
-                  style: context.text.labelLarge?.copyWith(color: fg, fontWeight: FontWeight.w600, fontSize: 15),
+                  style: context.text.labelLarge?.copyWith(color: fg, fontWeight: FontWeight.w600, fontSize: 16),
                 ),
               ),
             ],
@@ -217,7 +218,7 @@ class GhostButton extends StatelessWidget {
   }
 }
 
-/// Card: flat `card` fill, hairline border, 12px radius (web `Card`).
+/// Card: soft grey `card` fill, no border, 18px radius.
 class AppCard extends StatelessWidget {
   const AppCard({
     super.key,
@@ -226,7 +227,7 @@ class AppCard extends StatelessWidget {
     this.onTap,
     this.color,
     this.borderColor,
-    this.radius = AppRadius.lg,
+    this.radius = UiRadius.card,
     this.shadow = false,
     @Deprecated('Ignored: no gradient cards in the redesign. Use `color` (e.g. context.colors.accentSoft).')
     this.gradient,
@@ -240,7 +241,7 @@ class AppCard extends StatelessWidget {
   /// Fill; defaults to `card`.
   final Color? color;
 
-  /// Border; defaults to `border` (hairline).
+  /// Optional border (none by default).
   final Color? borderColor;
   final double radius;
 
@@ -258,8 +259,8 @@ class AppCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: color ?? c.card,
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: borderColor ?? c.border),
-        boxShadow: shadow ? c.cardShadow : null,
+        border: borderColor == null ? null : Border.all(color: borderColor!),
+        boxShadow: shadow ? c.softShadow : null,
       ),
       child: child,
     );
@@ -293,7 +294,7 @@ class PageHeader extends StatelessWidget {
                   Text(eyebrow!, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
                   const SizedBox(height: 6),
                 ],
-                Text(title, style: context.text.headlineMedium),
+                Text(title, style: context.text.headlineLarge),
                 if (subtitle != null) ...[
                   const SizedBox(height: 6),
                   Text(subtitle!, style: context.text.bodyMedium?.copyWith(color: c.textMuted)),
@@ -330,7 +331,7 @@ class SectionHeader extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: context.text.titleLarge),
+                Text(title, style: context.text.headlineSmall),
                 if (subtitle != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
@@ -389,11 +390,7 @@ class PartTag extends StatelessWidget {
     final tag = Container(
       height: compact ? 22 : 28,
       padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8),
-      decoration: BoxDecoration(
-        color: c.card,
-        borderRadius: BorderRadius.circular(AppRadius.sm),
-        border: Border.all(color: c.border),
-      ),
+      decoration: BoxDecoration(color: c.fill, borderRadius: BorderRadius.circular(UiRadius.tag)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -418,8 +415,8 @@ class PartTag extends StatelessWidget {
   }
 }
 
-/// Toggleable chip (web `Chip`): hairline border and card fill; when
-/// selected, a [color] border (accent by default) and an 8% tint.
+/// Toggleable pill: soft grey fill; when selected, a [color] tint (accent by
+/// default) with [color] text.
 class ChoicePill extends StatelessWidget {
   const ChoicePill({
     super.key,
@@ -446,21 +443,24 @@ class ChoicePill extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
-        height: 36,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        height: 38,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
-          color: selected ? c.tint(tone, 8) : c.card,
-          borderRadius: BorderRadius.circular(AppRadius.sm),
-          border: Border.all(color: selected ? tone : c.border),
+          color: selected ? c.tint(tone, 14) : c.fill,
+          borderRadius: BorderRadius.circular(AppRadius.full),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (emoji != null) ...[Text(emoji!, style: const TextStyle(fontSize: 15)), const SizedBox(width: 6)],
-            if (icon != null) ...[Icon(icon, size: 16, color: selected ? tone : c.textFaint), const SizedBox(width: 6)],
+            if (icon != null) ...[Icon(icon, size: 16, color: selected ? tone : c.textMuted), const SizedBox(width: 6)],
             Text(
               label,
-              style: TextStyle(color: selected ? c.text : c.textMuted, fontWeight: FontWeight.w500, fontSize: 13.5),
+              style: TextStyle(
+                color: selected ? tone : c.text,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                fontSize: 14,
+              ),
             ),
           ],
         ),
@@ -482,15 +482,15 @@ class AppBadge extends StatelessWidget {
     final c = context.colors;
     final tone = color ?? c.textMuted;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(color: c.tint(tone, 12), borderRadius: BorderRadius.circular(AppRadius.sm)),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(color: c.tint(tone, 12), borderRadius: BorderRadius.circular(AppRadius.full)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[Icon(icon, size: 12, color: tone), const SizedBox(width: 4)],
           Text(
             label,
-            style: TextStyle(color: tone, fontSize: 11.5, fontWeight: FontWeight.w500),
+            style: TextStyle(color: tone, fontSize: 12, fontWeight: FontWeight.w600),
           ),
         ],
       ),
@@ -500,7 +500,7 @@ class AppBadge extends StatelessWidget {
 
 enum NoticeTone { info, warn, error }
 
-/// Inline message box (web `Notice`): tinted border and fill, icon, text.
+/// Inline message box: soft tinted fill, icon, text. No border.
 class Notice extends StatelessWidget {
   const Notice({super.key, required this.child, this.tone = NoticeTone.info});
 
@@ -517,12 +517,8 @@ class Notice extends StatelessWidget {
       NoticeTone.error => c.danger,
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: c.tint(color, 7),
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: c.tint(color, 35)),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(color: c.tint(color, 10), borderRadius: BorderRadius.circular(UiRadius.control)),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -594,9 +590,10 @@ class _LogoPainter extends CustomPainter {
   bool shouldRepaint(_LogoPainter old) => old.color != color;
 }
 
-/// Square artwork for a song (web `SongCover`): a flat tile in the song's
-/// mood colour (deepened so white type reads in both themes), the title's
-/// initial, and a short waveform strip unique to the song.
+/// Square artwork for a song. A catalog song shows its video thumbnail
+/// (the colour tile shows while it loads or if it fails); any other song gets
+/// a flat tile in its mood colour with the title's initial and a short
+/// waveform strip unique to the song.
 class SongCover extends StatelessWidget {
   const SongCover({super.key, required this.song, this.size = 56, this.radius, this.showIcon = true});
 
@@ -609,95 +606,124 @@ class SongCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
-    // Same ink in both themes, like the web cover (color-mix with #1b1916).
-    final base = Color.lerp(AppPalette.light.text, hexColor(song.coverGradient[0]), 0.72)!;
-    final big = size >= 120;
     final r =
         radius ??
-        (big
-            ? AppRadius.lg
+        (size >= 120
+            ? UiRadius.card
             : size >= 60
-            ? AppRadius.md
-            : AppRadius.sm);
+            ? UiRadius.control
+            : UiRadius.tag);
+    final thumb = song.source == SongSource.catalog ? (song.catalog?.thumbnailUrl ?? '') : '';
+    final tile = _tile(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(r),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: thumb.isEmpty
+            ? tile
+            : Image.network(
+                thumb,
+                fit: BoxFit.cover,
+                width: size,
+                height: size,
+                gaplessPlayback: true,
+                semanticLabel: '${song.title} artwork',
+                frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : tile,
+                errorBuilder: (_, _, _) => tile,
+              ),
+      ),
+    );
+  }
+
+  Widget _tile(BuildContext context) {
+    final c = context.colors;
+    // Same ink in both themes: the mood colour, deepened just enough for white type.
+    final base = Color.lerp(const Color(0xFF1D1D1F), hexColor(song.coverGradient[0]), 0.84)!;
+    final big = size >= 120;
     final initial = song.title.trim().isEmpty ? 'S' : song.title.trim()[0].toUpperCase();
     final bars = _seeded(song.id, big ? 28 : 12);
     final pad = big ? 16.0 : size * 0.1;
     final dot = big ? 10.0 : (size * 0.1).clamp(5.0, 7.0);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(r),
-      child: Container(
-        width: size,
-        height: size,
-        color: base,
-        child: !showIcon
-            ? null
-            : Stack(
-                children: [
-                  Positioned(
-                    top: big ? 12 : size * 0.06,
-                    left: pad,
-                    child: Text(
-                      initial,
-                      style: displayStyle(
-                        fontSize: big ? size * 0.36 : size * 0.4,
-                        color: Colors.white.withValues(alpha: 0.9),
-                        height: 1,
-                      ),
+    return Container(
+      width: size,
+      height: size,
+      color: base,
+      child: !showIcon
+          ? null
+          : Stack(
+              children: [
+                Positioned(
+                  top: big ? 12 : size * 0.06,
+                  left: pad,
+                  child: Text(
+                    initial,
+                    style: displayStyle(
+                      fontSize: big ? size * 0.36 : size * 0.4,
+                      color: Colors.white.withValues(alpha: 0.9),
+                      height: 1,
                     ),
                   ),
-                  Positioned(
-                    left: pad,
-                    right: pad,
-                    bottom: big ? 16 : size * 0.1,
-                    height: big ? 40 : size * 0.2,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        for (var i = 0; i < bars.length; i++) ...[
-                          if (i > 0) SizedBox(width: big ? 3 : 1),
-                          Expanded(
-                            child: FractionallySizedBox(
-                              heightFactor: 0.2 + bars[i] * 0.8,
-                              alignment: Alignment.bottomCenter,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.45),
-                                  borderRadius: BorderRadius.circular(AppRadius.full),
-                                ),
+                ),
+                Positioned(
+                  left: pad,
+                  right: pad,
+                  bottom: big ? 16 : size * 0.1,
+                  height: big ? 40 : size * 0.2,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      for (var i = 0; i < bars.length; i++) ...[
+                        if (i > 0) SizedBox(width: big ? 3 : 1),
+                        Expanded(
+                          child: FractionallySizedBox(
+                            heightFactor: 0.2 + bars[i] * 0.8,
+                            alignment: Alignment.bottomCenter,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.45),
+                                borderRadius: BorderRadius.circular(AppRadius.full),
                               ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (song.isDuet)
+                  Positioned(
+                    top: big ? 16 : size * 0.07,
+                    right: big ? 16 : size * 0.07,
+                    child: Row(
+                      children: [
+                        for (final pc in [c.male, c.female]) ...[
+                          Container(
+                            width: dot,
+                            height: dot,
+                            margin: const EdgeInsets.only(left: 3),
+                            decoration: BoxDecoration(
+                              color: pc,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white.withValues(alpha: 0.7)),
                             ),
                           ),
                         ],
                       ],
                     ),
                   ),
-                  if (song.isDuet)
-                    Positioned(
-                      top: big ? 16 : size * 0.07,
-                      right: big ? 16 : size * 0.07,
-                      child: Row(
-                        children: [
-                          for (final pc in [c.male, c.female]) ...[
-                            Container(
-                              width: dot,
-                              height: dot,
-                              margin: const EdgeInsets.only(left: 3),
-                              decoration: BoxDecoration(
-                                color: pc,
-                                shape: BoxShape.circle,
-                                border: Border.all(color: Colors.white.withValues(alpha: 0.7)),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-      ),
+              ],
+            ),
     );
   }
+}
+
+/// Second line under a song title: the artist for a catalog song, otherwise
+/// the style ("Filmi ghazal · Dadra").
+String songSubtitle(Song song) {
+  final artist = song.catalog?.artist.trim() ?? '';
+  if (song.source == SongSource.catalog && artist.isNotEmpty) return artist;
+  return styleLabel(song);
 }
 
 /// Deterministic 0..1 values from a string (same hash as the web cover).
@@ -793,7 +819,7 @@ class IconBadge extends StatelessWidget {
         height: size,
         decoration: BoxDecoration(
           color: c.tint(tone, 10),
-          borderRadius: BorderRadius.circular(size >= 48 ? AppRadius.lg : AppRadius.md),
+          borderRadius: BorderRadius.circular(size >= 48 ? UiRadius.control : size * 0.3),
         ),
         child: Icon(icon, color: tone, size: size * 0.5),
       ),
@@ -1002,7 +1028,7 @@ class Segment<T> {
   final String? caption;
 }
 
-/// Segmented switch (web: elevated track, the selected segment is a card).
+/// Segmented switch: soft grey track, the selected segment a raised white thumb.
 /// Segments share the width when [expand], otherwise the track hugs them.
 /// A null [onChanged] disables it.
 class SegmentedControl<T> extends StatelessWidget {
@@ -1061,12 +1087,12 @@ class SegmentedControl<T> extends StatelessWidget {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
             constraints: const BoxConstraints(minHeight: 36),
-            padding: EdgeInsets.symmetric(horizontal: expand ? 8 : 14, vertical: 6),
+            padding: EdgeInsets.symmetric(horizontal: expand ? 8 : 16, vertical: 6),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: on ? c.card : Colors.transparent,
-              borderRadius: BorderRadius.circular(AppRadius.sm),
-              boxShadow: on ? c.cardShadow : null,
+              color: on ? c.thumb : Colors.transparent,
+              borderRadius: BorderRadius.circular(UiRadius.control - 3),
+              boxShadow: on ? c.softShadow : null,
             ),
             child: s.caption == null
                 ? label
@@ -1084,12 +1110,8 @@ class SegmentedControl<T> extends StatelessWidget {
     }
 
     return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: c.bgElevated,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: c.border),
-      ),
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(color: c.fill, borderRadius: BorderRadius.circular(UiRadius.control)),
       child: Row(
         mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
         children: [

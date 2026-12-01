@@ -3,17 +3,50 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/core.dart';
 import '../../state/app_store.dart';
+import '../tabs.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import 'lyrics_editor_screen.dart';
 import 'song_detail_screen.dart';
 
-const _steps = [
-  ('Composing music', 'Instrumental in your key', Icons.music_note_outlined),
-  ('Recording AI voices', 'Male + female guide vocals', Icons.mic_none_rounded),
-  ('Splitting parts', 'One vocal track per part', Icons.content_cut_rounded),
-];
+/// One visible generation step: the job step it tracks, a friendly title,
+/// a short note and an icon.
+typedef GenStep = (JobStep, String, String, IconData);
+
+/// The steps shown for [song]: a found song is downloaded and split; a new
+/// song is composed, voiced and split; own-voice songs end with the voice
+/// conversion.
+List<GenStep> generationSteps(Song? song) {
+  final catalog = song?.source == SongSource.catalog;
+  return [
+    if (catalog)
+      (JobStep.downloading, 'Downloading the song', 'Fetching the original track', Icons.download_rounded)
+    else ...[
+      (JobStep.composing, 'Composing music', 'Instrumental in your key', Icons.music_note_outlined),
+      (JobStep.recordingVoices, 'Recording AI voices', 'Male + female guide vocals', Icons.mic_none_rounded),
+    ],
+    (
+      JobStep.splittingParts,
+      'Splitting parts',
+      catalog ? 'Vocals and music on their own tracks' : 'One vocal track per part',
+      Icons.content_cut_rounded,
+    ),
+    if (song?.ownVoice ?? false)
+      (
+        JobStep.convertingVoice,
+        'Singing it in your voice',
+        'Using your voice recording',
+        Icons.record_voice_over_outlined,
+      ),
+  ];
+}
+
+/// Index of the active row in [steps] for [step]: every listed step that
+/// comes earlier in the job's order is done. `done` is past the last row.
+int generationStepIndex(List<GenStep> steps, JobStep step) =>
+    step == JobStep.done ? steps.length : steps.where((s) => s.$1.index < step.index).length;
 
 /// Generation screen: starts `POST /api/songs/:id/generate`, polls the job
 /// about once a second and opens the finished song.
@@ -63,13 +96,9 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
 
   void _onJob(JobView job) {
     if (!mounted) return;
-    final step = switch (job.step) {
-      JobStep.downloading || JobStep.composing => 0,
-      JobStep.recordingVoices => 1,
-      JobStep.splittingParts || JobStep.convertingVoice => 2,
-      JobStep.done => _steps.length,
-    };
-    if (step != _step && step < _steps.length) HapticFeedback.selectionClick();
+    final steps = generationSteps(AppScope.read(context).songById(widget.songId));
+    final step = generationStepIndex(steps, job.step);
+    if (step != _step && step < steps.length) HapticFeedback.selectionClick();
     setState(() => _step = step);
     _progress.animateTo(
       (job.progress / 100).clamp(0, 1).toDouble(),
@@ -98,7 +127,7 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
     await Future<void>.delayed(const Duration(milliseconds: 700));
     if (!mounted) return;
     // The song page's back button says "Library": land there, not on Create.
-    AppScope.read(context).setTab(2);
+    AppScope.read(context).setTab(AppTab.library);
     replacePage(context, SongDetailScreen(songId: widget.songId));
   }
 
@@ -114,6 +143,7 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
     final c = context.colors;
     final song = AppScope.of(context).songById(widget.songId);
     final failed = _error != null;
+    final steps = generationSteps(song);
     return PopScope(
       canPop: failed,
       child: Scaffold(
@@ -121,7 +151,7 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
         body: SafeArea(
           child: LayoutBuilder(
             builder: (context, box) => SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
               child: ConstrainedBox(
                 constraints: BoxConstraints(minHeight: box.maxHeight),
                 child: IntrinsicHeight(
@@ -129,7 +159,7 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
                     animation: _progress,
                     builder: (context, _) {
                       final v = _progress.value;
-                      final step = _done ? _steps.length : _step;
+                      final step = _done ? steps.length : _step;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -137,16 +167,15 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
                           Align(
                             alignment: Alignment.centerLeft,
                             child: song != null
-                                ? SongCover(song: song, size: 96)
+                                ? SongCover(song: song, size: 112)
                                 : Container(
-                                    width: 96,
-                                    height: 96,
+                                    width: 112,
+                                    height: 112,
                                     decoration: BoxDecoration(
-                                      color: c.card,
-                                      borderRadius: BorderRadius.circular(AppRadius.lg),
-                                      border: Border.all(color: c.border),
+                                      color: c.fill,
+                                      borderRadius: BorderRadius.circular(UiRadius.control),
                                     ),
-                                    child: Icon(Icons.music_note_outlined, color: c.textFaint, size: 32),
+                                    child: Icon(Icons.music_note_outlined, color: c.textFaint, size: 36),
                                   ),
                           ),
                           const SizedBox(height: AppSpacing.xl),
@@ -175,7 +204,10 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
                           ),
                           if (song != null) ...[
                             const SizedBox(height: 4),
-                            Text('${song.key} · ${song.bpm} bpm', style: monoStyle(fontSize: 12.5, color: c.textMuted)),
+                            Text(
+                              song.source == SongSource.catalog ? songSubtitle(song) : '${song.key} · ${song.bpm} bpm',
+                              style: context.text.bodyMedium?.copyWith(color: c.textMuted),
+                            ),
                           ],
                           const SizedBox(height: AppSpacing.xl),
                           if (!failed) ...[
@@ -184,17 +216,16 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
                               borderRadius: BorderRadius.circular(AppRadius.full),
                               child: LinearProgressIndicator(
                                 value: v < 0.03 ? 0.03 : v,
-                                minHeight: 4,
+                                minHeight: 6,
                                 color: c.accent,
-                                backgroundColor: c.border,
+                                backgroundColor: c.fill,
                               ),
                             ),
                             const SizedBox(height: AppSpacing.sm),
                             Text('${(v * 100).round()}%', style: monoStyle(fontSize: 12, color: c.textFaint)),
                             const SizedBox(height: AppSpacing.lg),
                           ],
-                          for (var i = 0; i < _steps.length; i++)
-                            _StepRow(index: i, current: step, last: i == _steps.length - 1),
+                          for (var i = 0; i < steps.length; i++) _StepRow(step: steps[i], index: i, current: step),
                           const Spacer(flex: 3),
                           const SizedBox(height: AppSpacing.xl),
                           if (failed) ...[
@@ -202,10 +233,13 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
                             const SizedBox(height: AppSpacing.lg),
                             PrimaryButton(label: 'Try again', icon: Icons.refresh_rounded, onPressed: _start),
                             const SizedBox(height: AppSpacing.sm),
-                            GhostButton(
-                              label: 'Back to lyrics',
-                              onPressed: () => replacePage(context, LyricsEditorScreen(songId: widget.songId)),
-                            ),
+                            if (song?.source == SongSource.catalog)
+                              GhostButton(label: 'Go back', onPressed: () => Navigator.of(context).maybePop())
+                            else
+                              GhostButton(
+                                label: 'Back to lyrics',
+                                onPressed: () => replacePage(context, LyricsEditorScreen(songId: widget.songId)),
+                              ),
                           ] else
                             Text(
                               'This usually takes under a minute.',
@@ -226,59 +260,49 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
   }
 }
 
-/// One generation step: check / spinner / step icon, title and note,
-/// separated by hairlines (web GeneratingScreen).
+/// One generation step: check / spinner / step icon, title and note.
 class _StepRow extends StatelessWidget {
-  const _StepRow({required this.index, required this.current, required this.last});
+  const _StepRow({required this.step, required this.index, required this.current});
 
+  final GenStep step;
   final int index;
   final int current;
-  final bool last;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final (title, subtitle, icon) = _steps[index];
+    final (_, title, subtitle, icon) = step;
     final done = index < current;
     final active = index == current;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 13),
-      decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(color: c.border),
-          bottom: last ? BorderSide(color: c.border) : BorderSide.none,
-        ),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
         children: [
-          SizedBox(
-            width: 20,
-            height: 20,
+          Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: done ? c.tint(c.success, 14) : c.fill, shape: BoxShape.circle),
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 200),
               child: done
-                  ? Icon(Icons.check_rounded, key: const ValueKey('done'), color: c.success, size: 18)
+                  ? Icon(Icons.check_rounded, key: const ValueKey('done'), color: c.success, size: 20)
                   : active
-                  ? Padding(
+                  ? SizedBox(
                       key: const ValueKey('active'),
-                      padding: const EdgeInsets.all(2),
-                      child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2.2, color: c.accent),
                     )
                   : Icon(icon, key: const ValueKey('todo'), color: c.textFaint, size: 18),
             ),
           ),
-          const SizedBox(width: AppSpacing.md),
+          const SizedBox(width: AppSpacing.md + 2),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  title,
-                  style: context.text.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: done || active ? c.text : c.textFaint,
-                  ),
-                ),
+                Text(title, style: context.text.titleSmall?.copyWith(color: done || active ? c.text : c.textFaint)),
                 const SizedBox(height: 1),
                 Text(subtitle, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
               ],

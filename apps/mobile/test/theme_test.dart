@@ -36,20 +36,32 @@ void main() {
   });
 
   group('palette', () {
-    test('web tokens', () {
-      expect(AppPalette.light.bg, const Color(0xFFF4F1EA));
-      expect(AppPalette.light.accent, const Color(0xFFBD3F19));
-      expect(AppPalette.dark.bg, const Color(0xFF141210));
-      expect(AppPalette.dark.accent, const Color(0xFFF0703F));
+    test('light, clean tokens with one accent', () {
+      expect(UiPalette.light.bg, const Color(0xFFFFFFFF));
+      expect(UiPalette.light.card, const Color(0xFFF4F4F6));
+      expect(UiPalette.light.accent, const Color(0xFFE8344A));
+      expect(UiPalette.light.isDark, isFalse);
+      expect(UiPalette.dark.bg, const Color(0xFF000000));
+      expect(UiPalette.dark.accent, const Color(0xFFFF4D5E));
+      expect(UiPalette.dark.isDark, isTrue);
+      expect(UiPalette.of(Brightness.dark), UiPalette.dark);
+    });
+
+    test('soft card shadow is subtle in light', () {
+      final light = UiPalette.light.softShadow.single;
+      expect(light.color.a, lessThan(0.1));
+      expect(UiPalette.light.fill, UiPalette.light.card);
+      expect(UiPalette.light.thumb, UiPalette.light.bg);
     });
 
     test('buildTheme carries the palette as an extension', () {
       final light = buildTheme(Brightness.light);
       final dark = buildTheme(Brightness.dark);
       expect(light.brightness, Brightness.light);
-      expect(light.extension<AppPalette>(), AppPalette.light);
-      expect(dark.extension<AppPalette>(), AppPalette.dark);
-      expect(light.scaffoldBackgroundColor, AppPalette.light.bg);
+      expect(light.extension<AppPalette>(), UiPalette.light);
+      expect(dark.extension<AppPalette>(), UiPalette.dark);
+      expect(light.scaffoldBackgroundColor, UiPalette.light.bg);
+      expect(dark.scaffoldBackgroundColor, UiPalette.dark.bg);
     });
 
     testWidgets('ForceDarkTheme pins a subtree to dark', (tester) async {
