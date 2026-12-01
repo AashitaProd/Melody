@@ -64,9 +64,9 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
   void _onJob(JobView job) {
     if (!mounted) return;
     final step = switch (job.step) {
-      JobStep.composing => 0,
+      JobStep.downloading || JobStep.composing => 0,
       JobStep.recordingVoices => 1,
-      JobStep.splittingParts => 2,
+      JobStep.splittingParts || JobStep.convertingVoice => 2,
       JobStep.done => _steps.length,
     };
     if (step != _step && step < _steps.length) HapticFeedback.selectionClick();

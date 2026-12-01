@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { draftSong } from '../shared.ts';
-import type { CreateSongInput, Exercise, LyricLine, Part, SectionKind, Song, Take, TakeScore, VoiceProfile } from '../shared.ts';
+import type { CreateSongInput, Exercise, LyricLine, Part, SectionKind, Song, SongLyrics, SuggestLyricsInput, Take, TakeScore, VoiceProfile } from '../shared.ts';
 import { HttpError } from '../errors.ts';
 import { PartSchema, SectionKindSchema } from '../schemas.ts';
 import { notesFor, rulePlan } from '../coach.ts';
@@ -30,6 +30,8 @@ export type StructuredCaller = <S extends z.ZodType>(call: StructuredCall<S>) =>
 export interface AiService {
   readonly mode: 'mock' | 'live';
   writeSong(input: CreateSongInput, profile?: VoiceProfile): Promise<LyricsDraft>;
+  /** `input.count` (4–5) different lyric takes on the user's thought, for POST /api/songs/suggest. */
+  suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]>;
   /** New lines for the first block of `section` in the song. */
   rewriteSection(song: Song, section: SectionKind, instruction?: string): Promise<Omit<RawLine, 'section'>[]>;
   /** Personalised tips for a take, or null to keep the rule-based tips from scoreTake. */
@@ -54,6 +56,16 @@ export class MockAi implements AiService {
   async writeSong(input: CreateSongInput): Promise<LyricsDraft> {
     const base = draftSong(input);
     return { title: base.title, key: null, lines: base.lines.map(({ section, text, part }) => ({ section, text, part })) };
+  }
+
+  async suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]> {
+    const base = draftSong({ ...input, tempo: 'medium' });
+    const lines = base.lines.map(({ section, text, part }) => ({ section, text, part }));
+    // Rotate the verse lines so each suggestion reads a little differently.
+    return Array.from({ length: input.count }, (_, i) => ({
+      title: i === 0 ? base.title : `${base.title} (${i + 1})`,
+      lines: lines.map((l, j) => (l.section === 'verse' ? { ...l, text: SECTION_BANK.verse[(j + i) % SECTION_BANK.verse.length] } : l)),
+    }));
   }
 
   async rewriteSection(song: Song, section: SectionKind): Promise<Omit<RawLine, 'section'>[]> {
@@ -139,6 +151,11 @@ export class LiveAi implements AiService {
       .slice(0, 40);
     if (lines.length < 4) throw new HttpError(502, 'ai_bad_output', 'The AI returned too few lyric lines. Please try again.');
     return { title: cleanText(out.title).slice(0, 80) || 'Untitled Song', key: KEY_RE.test(out.key.trim()) ? out.key.trim() : null, lines };
+  }
+
+  async suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]> {
+    // TODO(api-create): one structured Claude call returning `count` distinct suggestions.
+    return new MockAi().suggestLyrics(input);
   }
 
   async rewriteSection(song: Song, section: SectionKind, instruction?: string): Promise<Omit<RawLine, 'section'>[]> {

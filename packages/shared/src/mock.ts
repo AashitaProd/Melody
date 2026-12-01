@@ -104,6 +104,9 @@ export const mockSongs: Song[] = [
     isDuet: true,
     rhythm: 'auto',
     light: false,
+    source: 'ai',
+    instruments: [],
+    ownVoice: false,
     createdAt: '2026-11-29T18:20:00Z',
     coverGradient: ['#FF4F81', '#9B6BFF'],
     status: 'ready',
@@ -133,6 +136,9 @@ export const mockSongs: Song[] = [
     isDuet: true,
     rhythm: 'auto',
     light: false,
+    source: 'ai',
+    instruments: [],
+    ownVoice: false,
     createdAt: '2026-11-27T22:05:00Z',
     coverGradient: ['#4F8CFF', '#3DDC97'],
     status: 'ready',
@@ -159,6 +165,9 @@ export const mockSongs: Song[] = [
     isDuet: false,
     rhythm: 'auto',
     light: false,
+    source: 'ai',
+    instruments: [],
+    ownVoice: false,
     createdAt: '2026-11-20T07:40:00Z',
     coverGradient: ['#FF9A4F', '#FF4F81'],
     status: 'ready',
@@ -289,6 +298,9 @@ export function draftSong(input: CreateSongInput): Song {
     isDuet: input.isDuet,
     rhythm: input.rhythm ?? 'auto',
     light: input.light ?? false,
+    source: 'ai',
+    instruments: input.instruments ?? [],
+    ownVoice: input.ownVoice ?? false,
     createdAt: new Date().toISOString(),
     coverGradient: GRADIENTS[hash(id) % GRADIENTS.length],
     lines,
@@ -311,6 +323,7 @@ export function relayoutSong(song: Song): Song {
 export const MOODS = ['happy', 'sad', 'romantic', 'energetic', 'calm', 'nostalgic', 'hopeful'] as const;
 export const GENRES = ['pop', 'bollywood', 'acoustic', 'rnb', 'rock', 'lofi', 'edm', 'ghazal', 'filmiGhazal', 'modernGhazal', 'sufiGhazal'] as const;
 export const RHYTHMS = ['auto', 'keherwa', 'dadra', 'rupak', 'teentaal', 'straight', 'swing', 'waltz'] as const;
+export const INSTRUMENTS = ['drums', 'tabla', 'dholak', 'harmonium', 'sitar', 'santoor', 'sarangi', 'shehnai', 'flute', 'guitar', 'piano', 'strings', 'bass', 'synth'] as const;
 
 /** Genres sung as ghazals: their lyrics are written as couplets with a refrain. */
 export const GHAZAL_GENRES: readonly Genre[] = ['ghazal', 'filmiGhazal', 'modernGhazal', 'sufiGhazal'];

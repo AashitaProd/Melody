@@ -1,6 +1,15 @@
 import type { Song } from '../shared.ts';
 
-export type GenerationStep = 'composing' | 'recording_voices' | 'splitting_parts' | 'done';
+/** `downloading` is only used by catalog imports; `converting_voice` only for own-voice songs. */
+export type GenerationStep = 'downloading' | 'composing' | 'recording_voices' | 'splitting_parts' | 'converting_voice' | 'done';
+
+export interface GenerateOptions {
+  /**
+   * For `song.ownVoice`: URL of the user's voice recording (the voice profile's consentAudioUrl)
+   * to convert the generated vocals to. Unset: sing with the generated voice.
+   */
+  voiceReferenceUrl?: string;
+}
 
 export interface GenerationProgress {
   step: GenerationStep;
@@ -17,5 +26,5 @@ export type GeneratedAudio = NonNullable<Song['audio']>;
  */
 export interface MusicProvider {
   readonly name: string;
-  generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<GeneratedAudio>;
+  generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>, opts?: GenerateOptions): Promise<GeneratedAudio>;
 }

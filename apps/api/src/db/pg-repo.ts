@@ -62,6 +62,9 @@ function toSong(r: Row, lines: Row[]): Song {
     isDuet: r.is_duet,
     rhythm: r.rhythm ?? 'auto',
     light: r.light ?? false,
+    source: r.source ?? 'ai',
+    instruments: r.instruments ?? [],
+    ownVoice: r.own_voice ?? false,
     createdAt: iso(r.created_at),
     coverGradient: [r.cover_gradient[0], r.cover_gradient[1]],
     status: r.status,
@@ -69,6 +72,7 @@ function toSong(r: Row, lines: Row[]): Song {
       (l): LyricLine => ({ id: l.id, section: l.section, text: l.text, part: l.part, startMs: l.start_ms, endMs: l.end_ms, notes: l.notes }),
     ),
   };
+  if (r.catalog) song.catalog = r.catalog;
   if (Object.keys(audio).length) song.audio = audio;
   return song;
 }
@@ -270,15 +274,17 @@ export class PgRepo implements Repo {
     const a = song.audio ?? {};
     const { rowCount } = await c.query(
       `insert into songs (id, user_id, title, thoughts, mood, genre, language, bpm, key, duration_ms, is_duet, status, cover_gradient,
-                          audio_instrumental, audio_male_vocal, audio_female_vocal, audio_full, created_at, rhythm, light)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+                          audio_instrumental, audio_male_vocal, audio_female_vocal, audio_full, created_at, rhythm, light,
+                          source, catalog, instruments, own_voice)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
        on conflict (id) do update set
          title = excluded.title, thoughts = excluded.thoughts, mood = excluded.mood, genre = excluded.genre,
          language = excluded.language, bpm = excluded.bpm, key = excluded.key, duration_ms = excluded.duration_ms,
          is_duet = excluded.is_duet, status = excluded.status, cover_gradient = excluded.cover_gradient,
          audio_instrumental = excluded.audio_instrumental, audio_male_vocal = excluded.audio_male_vocal,
          audio_female_vocal = excluded.audio_female_vocal, audio_full = excluded.audio_full,
-         rhythm = excluded.rhythm, light = excluded.light
+         rhythm = excluded.rhythm, light = excluded.light, source = excluded.source, catalog = excluded.catalog,
+         instruments = excluded.instruments, own_voice = excluded.own_voice
        where songs.user_id = excluded.user_id`,
       [
         song.id,
@@ -301,6 +307,10 @@ export class PgRepo implements Repo {
         song.createdAt,
         song.rhythm ?? 'auto',
         song.light ?? false,
+        song.source ?? 'ai',
+        song.catalog ? JSON.stringify(song.catalog) : null,
+        song.instruments ?? [],
+        song.ownVoice ?? false,
       ],
     );
     if (!rowCount) throw new Error(`Song ${song.id} belongs to another user.`);

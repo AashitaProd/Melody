@@ -199,11 +199,15 @@ enum JobStatus {
   bool get finished => this == done || this == failed;
 }
 
-/// Generation steps, in order: composing → recording_voices → splitting_parts → done.
+/// Generation steps, in order: (downloading →) composing → recording_voices → splitting_parts
+/// (→ converting_voice) → done. `downloading` is only used by catalog imports, `converting_voice`
+/// only by own-voice songs.
 enum JobStep {
+  downloading('downloading'),
   composing('composing'),
   recordingVoices('recording_voices'),
   splittingParts('splitting_parts'),
+  convertingVoice('converting_voice'),
   done('done');
 
   const JobStep(this.wire);

@@ -20,6 +20,27 @@ export interface SplitResult {
   tracks: Partial<Record<SplitTrack, string>>;
 }
 
+/** Vocal pitch from POST /split-audio?f0=1: one value every `hopMs`, null where unvoiced. */
+export interface VocalF0 {
+  hopMs: number;
+  hz: (number | null)[];
+}
+
+export interface SplitAudioResult extends SplitResult {
+  /** Present when asked for with f0=1. */
+  f0?: VocalF0;
+}
+
+export interface ConvertResult {
+  id: string;
+  /** Server-relative MP3 URLs: the converted vocals, and when `stemId` had an instrumental, the mix. */
+  tracks: { vocals: string; full?: string };
+  convertMs: number;
+}
+
+/** Split / gate can queue behind other GPU work; a 5-minute song takes ~30 s on the GPU. */
+const SPLIT_TIMEOUT_MS = 600_000;
+
 export interface StemSplitClientOptions {
   baseUrl: string;
   apiKey?: string;
@@ -86,6 +107,64 @@ export class StemSplitClient {
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (!bytes.length) throw new Error('Stem shift returned no audio.');
     return bytes;
+  }
+
+  private async json<T>(res: Response, what: string, ok: (b: T) => boolean): Promise<T> {
+    const text = await res.text();
+    let body: (T & { error?: string }) | undefined;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // reported below
+    }
+    if (!res.ok || !body || !ok(body)) throw new Error(`${what} failed (HTTP ${res.status}): ${body?.error ?? text.slice(0, 200)}`);
+    return body;
+  }
+
+  /**
+   * Splits uploaded audio (WAV or FLAC made by ffmpeg on this machine; the GPU box has no ffmpeg)
+   * into full / instrumental / vocals. With `f0`, also returns the vocal pitch track.
+   * The vocals stay cached on the service under the returned id for gate() and convert().
+   */
+  async splitAudio(audio: Uint8Array, contentType: 'audio/wav' | 'audio/flac', opts: { f0?: boolean } = {}): Promise<SplitAudioResult> {
+    const res = await this.fetch(`${this.baseUrl}/split-audio${opts.f0 ? '?f0=1' : ''}`, {
+      method: 'POST',
+      headers: { ...this.headers(false), 'content-type': contentType },
+      body: audio as Uint8Array<ArrayBuffer>,
+      signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS),
+    });
+    return this.json<SplitAudioResult>(res, 'Stem split', (b) => !!b.id && !!b.tracks);
+  }
+
+  /** Gates the cached vocals of split `id` per duet part, returning male / female vocal tracks. */
+  async gate(id: string, gates: Pick<PartGates, 'male' | 'female'>): Promise<{ tracks: { male: string; female: string } }> {
+    const strip = (gs: PartGates['male']) => gs.map(({ startMs, endMs, fadeInMs, fadeOutMs }) => ({ startMs, endMs, fadeInMs, fadeOutMs }));
+    const res = await this.fetch(`${this.baseUrl}/gate/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify({ male: strip(gates.male), female: strip(gates.female) }),
+      signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS),
+    });
+    return this.json<{ tracks: { male: string; female: string } }>(res, 'Stem gate', (b) => !!b.tracks?.male && !!b.tracks?.female);
+  }
+
+  /**
+   * Converts the cached vocals of split `stemId` (from split() or splitAudio()) to the voice in
+   * `reference` (a WAV of the user, 5–30 s) with Seed-VC, and remixes them with the instrumental.
+   * `semitones` shifts the reference voice's pitch to fit (0 = automatic).
+   */
+  async convert(stemId: string, reference: Uint8Array, opts: { semitones?: number } = {}): Promise<ConvertResult> {
+    const form = new FormData();
+    form.set('stemId', stemId);
+    form.set('semitones', String(opts.semitones ?? 0));
+    form.set('reference', new Blob([reference as Uint8Array<ArrayBuffer>], { type: 'audio/wav' }), 'reference.wav');
+    const res = await this.fetch(`${this.baseUrl}/convert`, {
+      method: 'POST',
+      headers: this.headers(false),
+      body: form,
+      signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS),
+    });
+    return this.json<ConvertResult>(res, 'Voice conversion', (b) => !!b.id && !!b.tracks?.vocals);
   }
 
   /** Downloads a track URL from split(). Only URLs on this service are fetched. */

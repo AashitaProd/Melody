@@ -1,7 +1,7 @@
 /** Zod request schemas. Shapes mirror the @songmate/shared types so clients can send them as-is. */
 import { z } from 'zod';
-import { GENRES, LANGUAGES, MOODS, RHYTHMS } from './shared.ts';
-import type { CreateSongInput, PitchSample, VoiceProfile } from './shared.ts';
+import { GENRES, INSTRUMENTS, LANGUAGES, MOODS, RHYTHMS } from './shared.ts';
+import type { CreateSongInput, PitchSample, SongLyrics, SuggestLyricsInput, VoiceProfile } from './shared.ts';
 
 export const PartSchema = z.enum(['male', 'female', 'both']);
 export const SingChoiceSchema = z.enum(['male', 'female', 'both', 'solo']);
@@ -12,6 +12,17 @@ const midi = z.number().min(0).max(127);
 const score100 = z.number().min(0).max(100);
 const consentAudioUrl = z.string().url().max(2048).nullish();
 
+export const LyricDraftLineSchema = z.object({
+  section: SectionKindSchema,
+  text: z.string().trim().min(1).max(200),
+  part: PartSchema,
+});
+
+export const SongLyricsSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  lines: z.array(LyricDraftLineSchema).min(1).max(80),
+}) satisfies z.ZodType<SongLyrics>;
+
 export const CreateSongInputSchema = z.object({
   thoughts: z.string().trim().min(3, 'Tell us a little more (at least 3 characters).').max(2000),
   mood: z.enum(MOODS),
@@ -21,7 +32,26 @@ export const CreateSongInputSchema = z.object({
   tempo: z.enum(['slow', 'medium', 'fast']),
   rhythm: z.enum(RHYTHMS).default('auto'),
   light: z.boolean().default(false),
+  lyrics: SongLyricsSchema.optional(),
+  instruments: z.array(z.enum(INSTRUMENTS)).max(8).default([]),
+  ownVoice: z.boolean().default(false),
 }) satisfies z.ZodType<CreateSongInput>;
+
+/** POST /api/songs/suggest. */
+export const SuggestLyricsBodySchema = z.object({
+  thoughts: z.string().trim().min(3, 'Tell us a little more (at least 3 characters).').max(2000),
+  mood: z.enum(MOODS),
+  genre: z.enum(GENRES),
+  language: z.enum(LANGUAGES),
+  isDuet: z.boolean(),
+  count: z.number().int().min(4).max(5).default(4),
+}) satisfies z.ZodType<SuggestLyricsInput>;
+
+/** GET /api/catalog/search?q= */
+export const CatalogSearchQuerySchema = z.object({ q: z.string().trim().min(2).max(120) });
+
+/** POST /api/catalog/songs: a YouTube video id (11 characters). */
+export const CatalogImportBodySchema = z.object({ videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/, 'Not a valid video id.') });
 
 export const VoiceProfileSchema = z
   .object({
@@ -66,6 +96,8 @@ export const UpdateSongBodySchema = z.object({
   isDuet: z.boolean().optional(),
   rhythm: z.enum(RHYTHMS).optional(),
   light: z.boolean().optional(),
+  instruments: z.array(z.enum(INSTRUMENTS)).max(8).optional(),
+  ownVoice: z.boolean().optional(),
   coverGradient: z.tuple([z.string(), z.string()]).optional(),
   lines: z
     .array(z.object({ section: SectionKindSchema, text: z.string().trim().min(1).max(200), part: PartSchema }))

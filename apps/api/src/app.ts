@@ -24,8 +24,11 @@ import type { AudioStorage } from './storage/storage.ts';
 import { songAudioPrefix } from './music/acestep.ts';
 import { NoStoredAudioError, roundTempo } from './music/variants.ts';
 import type { StemVariants } from './music/variants.ts';
+import type { CatalogService } from './catalog/service.ts';
 import {
   AudioVariantBodySchema,
+  CatalogImportBodySchema,
+  CatalogSearchQuerySchema,
   CoachPlanBodySchema,
   CreateTakeBodySchema,
   DraftSongBodySchema,
@@ -34,6 +37,7 @@ import {
   RegenerateSectionBodySchema,
   SaveVoiceProfileBodySchema,
   SignupBodySchema,
+  SuggestLyricsBodySchema,
   UpdateSongBodySchema,
   VoiceAnalyzeBodySchema,
 } from './schemas.ts';
@@ -53,6 +57,8 @@ export interface AppDeps {
   now?: () => Date;
   /** Key / tempo variants of generated stems (needs the stem-split service). Unset: not offered. */
   stemVariants?: StemVariants;
+  /** Catalog search and import (yt-dlp + stem-split). Unset: the catalog routes answer 503. */
+  catalog?: CatalogService;
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -412,7 +418,11 @@ export function createApp(deps: AppDeps) {
     if (!before.canCreateSong) throw outOfCreditsError(before);
 
     const profile = voiceProfile ?? (await repo.getVoiceProfile(uid(c)));
-    const draft = await ai.writeSong(input, profile);
+    if (input.ownVoice && !(await repo.getVoiceProfile(uid(c)))?.consentAudioUrl) {
+      throw new HttpError(409, 'no_voice_recording', 'Take the voice test first so the song can be sung in your voice.');
+    }
+    // Lyrics the user picked, edited or typed are used as they are; otherwise the AI writes them.
+    const draft: LyricsDraft = input.lyrics ? { title: input.lyrics.title, key: null, lines: input.lyrics.lines } : await ai.writeSong(input, profile);
     try {
       const result = await repo.createDraftSong(uid(c), songFromDraft(input, draft, profile), { day: billingDay(now()), idempotencyKey: key });
       return result.status === 'created' ? c.json(result.song, 201) : replay(result.songId);
@@ -421,6 +431,12 @@ export function createApp(deps: AppDeps) {
       if (err instanceof OutOfCreditsError) throw outOfCreditsError(billingInfo(await currentUser(c), now()));
       throw err;
     }
+  });
+
+  // 4–5 lyric suggestions for a thought. Free: only creating the song costs a credit.
+  app.post('/api/songs/suggest', async (c) => {
+    const input = await body(c, SuggestLyricsBodySchema);
+    return c.json({ suggestions: await ai.suggestLyrics(input) });
   });
 
   app.get('/api/songs', async (c) => c.json(await repo.listSongs(uid(c))));
@@ -460,6 +476,9 @@ export function createApp(deps: AppDeps) {
     const song = await getSongOr404(c, c.req.param('id'));
     if (song.status === 'generating') throw new HttpError(409, 'song_generating', 'The song is being generated. Edit it when the job has finished.');
     const patch = await body(c, UpdateSongBodySchema);
+    if (song.source === 'catalog' && (patch.lines || patch.bpm !== undefined || patch.isDuet !== undefined)) {
+      throw new HttpError(409, 'catalog_song', 'The lyrics and timing of an existing song cannot be edited.');
+    }
     const { lines, ...fields } = patch;
     let next: Song = { ...song, ...fields };
     const lyricsChanged =
@@ -495,6 +514,23 @@ export function createApp(deps: AppDeps) {
     if (!song.lines.length) throw new HttpError(400, 'no_lyrics', 'Add some lyrics before generating music.');
     const { job, existing } = await jobs.startGeneration(uid(c), song);
     return c.json({ jobId: job.id, status: job.status, existing }, 202);
+  });
+
+  // ---------- catalog (existing songs for karaoke; YouTube, private testing only) ----------
+
+  const catalogOr503 = () => {
+    if (!deps.catalog) throw new HttpError(503, 'catalog_unavailable', 'Song search is not available on this server.');
+    return deps.catalog;
+  };
+
+  app.get('/api/catalog/search', async (c) => {
+    const { q } = CatalogSearchQuerySchema.parse({ q: c.req.query('q') ?? '' });
+    return c.json(await catalogOr503().search(q));
+  });
+
+  app.post('/api/catalog/songs', async (c) => {
+    const { videoId } = await body(c, CatalogImportBodySchema);
+    return c.json(await catalogOr503().importSong(uid(c), videoId), 201);
   });
 
   app.get('/api/jobs/:id', async (c) => {

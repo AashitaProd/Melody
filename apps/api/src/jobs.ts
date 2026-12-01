@@ -7,7 +7,8 @@ export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
 
 export interface Job {
   id: string;
-  kind: 'generate_song';
+  /** `import_catalog`: a catalog song being downloaded, split and analysed (apps/api/src/catalog). */
+  kind: 'generate_song' | 'import_catalog';
   /** Owner of the song. */
   userId: string;
   songId: string;
@@ -68,8 +69,11 @@ export class JobRunner {
   private async run(job: Job, song: Song) {
     try {
       await this.update(job, { status: 'running' });
-      const audio = await this.provider.generate(song, (p) =>
-        this.update(job, { step: p.step, progress: Math.round(Math.max(job.progress, Math.min(99, p.progress))) }),
+      const voiceReferenceUrl = song.ownVoice ? (await this.repo.getVoiceProfile(job.userId))?.consentAudioUrl : undefined;
+      const audio = await this.provider.generate(
+        song,
+        (p) => this.update(job, { step: p.step, progress: Math.round(Math.max(job.progress, Math.min(99, p.progress))) }),
+        { voiceReferenceUrl },
       );
       // Re-read: the song may have been edited while generating; keep the latest fields.
       const latest = await this.repo.getSong(job.userId, song.id);

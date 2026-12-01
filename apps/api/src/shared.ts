@@ -11,4 +11,4 @@
 export type * from '@songmate/shared/src/types.ts';
 export * from '@songmate/shared/src/music.ts';
 export * from '@songmate/shared/src/scoring.ts';
-export { buildLines, draftSong, relayoutSong, mockSongs, MOODS, GENRES, LANGUAGES, RHYTHMS, GHAZAL_GENRES } from '@songmate/shared/src/mock.ts';
+export { buildLines, draftSong, relayoutSong, mockSongs, MOODS, GENRES, LANGUAGES, RHYTHMS, INSTRUMENTS, GHAZAL_GENRES } from '@songmate/shared/src/mock.ts';
