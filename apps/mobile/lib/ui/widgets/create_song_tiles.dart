@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/core.dart';
+import '../screens/catalog_song_screen.dart';
 import '../screens/generating_screen.dart';
 import '../screens/lyrics_editor_screen.dart';
 import '../screens/song_detail_screen.dart';
@@ -11,8 +12,14 @@ import 'common.dart';
 /// follows a pinned subtree).
 Color scoreColor(int s) => AppPalette.current.score(s);
 
-/// Opens the right screen for a song depending on its status.
+/// Opens the right screen for a song depending on its status. Catalog songs
+/// (found with Search) open their import progress / version picker: they are
+/// never drafted or generated.
 void openSong(BuildContext context, Song song) {
+  if (song.source == SongSource.catalog) {
+    pushPage(context, CatalogSongScreen(songId: song.id));
+    return;
+  }
   switch (song.status) {
     case SongStatus.draft:
       pushPage(context, LyricsEditorScreen(songId: song.id));

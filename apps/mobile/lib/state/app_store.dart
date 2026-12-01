@@ -400,7 +400,11 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// `POST /api/songs/draft`: the AI writes lyrics and assigns parts.
+  /// `POST /api/songs/draft`: the AI writes lyrics and assigns parts, or,
+  /// when [CreateSongInput.lyrics] is set, the user's chosen lyrics are used
+  /// as they are (with [CreateSongInput.instruments] and
+  /// [CreateSongInput.ownVoice]; the latter fails with 409
+  /// `no_voice_recording` before the voice test).
   ///
   /// Pass the same [idempotencyKey] when retrying the same request so it can't
   /// create (or pay for) a second song. On 402 `out_of_credits` the account is
@@ -474,6 +478,56 @@ class AppStore extends ChangeNotifier {
       }
       yield job;
     }
+  }
+
+  // ---------------------------------------------------------------- lyric suggestions + catalog
+
+  /// Whether the voice test's recording is on the profile, so a song can be
+  /// sung in the user's own voice (`CreateSongInput.ownVoice`).
+  bool get hasVoiceRecording => (_profile?.consentAudioUrl ?? '').isNotEmpty;
+
+  /// `POST /api/songs/suggest`: 4–5 lyric takes on a thought (free).
+  Future<List<SongLyrics>> suggestLyrics({
+    required String thoughts,
+    required Mood mood,
+    required Genre genre,
+    required Language language,
+    required bool isDuet,
+    int count = 4,
+  }) =>
+      api.suggestLyrics(thoughts: thoughts, mood: mood, genre: genre, language: language, isDuet: isDuet, count: count);
+
+  /// `GET /api/catalog/search?q=`. Queries shorter than 2 characters return
+  /// nothing without asking the server.
+  Future<List<CatalogHit>> searchCatalog(String query) async {
+    final q = query.trim();
+    if (q.length < 2) return const [];
+    return api.searchCatalog(q);
+  }
+
+  /// The song in the library imported from this video, if any (the most
+  /// usable one: ready first, then still importing).
+  Song? catalogSongFor(String videoId) {
+    Song? best;
+    for (final s in _songs) {
+      if (s.catalog?.videoId != videoId) continue;
+      if (best == null || _importRank(s.status) > _importRank(best.status)) best = s;
+    }
+    return best;
+  }
+
+  static int _importRank(SongStatus s) => switch (s) {
+    SongStatus.ready => 2,
+    SongStatus.generating => 1,
+    SongStatus.draft => 0,
+  };
+
+  /// `POST /api/catalog/songs`: stores the new (`generating`) song and returns
+  /// the job to follow with [watchJob].
+  Future<CatalogImportResult> importCatalogSong(String videoId) async {
+    final r = await api.importCatalogSong(videoId);
+    upsertSong(r.song);
+    return r;
   }
 
   // ---------------------------------------------------------------- takes

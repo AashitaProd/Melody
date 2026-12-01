@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -6,9 +5,12 @@ import 'package:flutter/services.dart';
 
 import '../../core/core.dart';
 import '../../state/app_store.dart';
+import '../../state/create_song_form.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
-import 'lyrics_editor_screen.dart';
+import '../widgets/create_flow_widgets.dart';
+import 'generating_screen.dart';
+import 'voice_test_screen.dart';
 
 const _examples = [
   'Missing my best friend who moved to another city',
@@ -17,40 +19,45 @@ const _examples = [
   'Finally believing in myself after a hard year',
 ];
 
-const _aiSteps = [
-  'Reading your thoughts…',
-  'Writing lyrics…',
-  'Assigning Male / Female parts…',
-  'Fitting it to your voice…',
-];
+/// The Create flow's steps, in order.
+enum CreateStep { idea, pick, edit, style }
 
-const _languageLabel = {
-  Language.english: 'English',
-  Language.hindi: 'Hindi',
-  Language.hinglish: 'Hinglish',
-  Language.punjabi: 'Punjabi',
-};
-
-/// Create tab: thoughts + mood/genre/rhythm/feel/language/tempo/duet → AI draft → lyrics editor.
+/// Create tab, one step at a time: the thought → the AI's lyric suggestions
+/// to pick from → edit them (or write your own) → style, instruments and
+/// "in my voice" → "Create song" (draft with those lyrics, then the
+/// generating screen).
 class CreateScreen extends StatefulWidget {
   const CreateScreen({super.key});
+
+  /// How many lyric suggestions to ask for.
+  static const suggestionCount = 4;
 
   @override
   State<CreateScreen> createState() => _CreateScreenState();
 }
 
 class _CreateScreenState extends State<CreateScreen> {
+  final _form = CreateSongForm();
   final _thoughts = TextEditingController();
   final _focus = FocusNode();
-  Mood _mood = Mood.romantic;
-  Genre _genre = Genre.pop;
-  Language _language = Language.english;
-  Tempo _tempo = Tempo.medium;
-  Rhythm _rhythm = Rhythm.auto;
-  bool _light = false;
-  bool _duet = true;
-  bool _busy = false;
-  int _step = 0;
+  final _scroll = ScrollController();
+  CreateStep _step = CreateStep.idea;
+
+  // Suggestions.
+  List<SongLyrics>? _suggestions;
+  Object? _suggestError;
+  bool _suggesting = false;
+  int _page = 0;
+  late PageController _pages = PageController(viewportFraction: 0.9);
+
+  /// Lyrics as last seen in the editor (kept apart from the picked
+  /// suggestion until "Next").
+  SongLyrics? _editing;
+
+  /// Bumped to give the editor fresh state (another suggestion, "write my own").
+  int _editorGen = 0;
+
+  bool _creating = false;
 
   /// Idempotency-Key for `POST /api/songs/draft`: one per submitted input, so
   /// "Try again" can't create a second song. New inputs get a new key.
@@ -59,98 +66,162 @@ class _CreateScreenState extends State<CreateScreen> {
   @override
   void initState() {
     super.initState();
-    _thoughts.addListener(() => setState(() {}));
-    _focus.addListener(() => setState(() {}));
+    _thoughts.addListener(() {
+      if (_form.thoughts != _thoughts.text) setState(() => _form.thoughts = _thoughts.text);
+    });
   }
 
   @override
   void dispose() {
     _thoughts.dispose();
     _focus.dispose();
+    _scroll.dispose();
+    _pages.dispose();
     super.dispose();
   }
 
-  bool get _canGenerate => _thoughts.text.trim().length >= 8 && !_busy;
-
-  void _reset() {
-    _thoughts.clear();
-    _mood = Mood.romantic;
-    _genre = Genre.pop;
-    _language = Language.english;
-    _tempo = Tempo.medium;
-    _rhythm = Rhythm.auto;
-    _light = false;
-    _duet = true;
+  void _go(CreateStep step) {
+    _focus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _step = step);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
-  Future<void> _generate() async {
+  // ---------------------------------------------------------------- steps
+
+  Future<void> _suggest() async {
+    if (!_form.canSuggest || _suggesting) return;
+    _go(CreateStep.pick);
+    setState(() {
+      _suggesting = true;
+      _suggestError = null;
+      _suggestions = null;
+    });
+    try {
+      final list = await AppScope.read(context).suggestLyrics(
+        thoughts: _form.thoughts.trim(),
+        mood: _form.mood,
+        genre: _form.genre,
+        language: _form.language,
+        isDuet: _form.isDuet,
+        count: CreateScreen.suggestionCount,
+      );
+      if (!mounted) return;
+      _pages.dispose();
+      _pages = PageController(viewportFraction: 0.9);
+      setState(() {
+        _suggestions = list;
+        _page = 0;
+        _suggesting = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _suggestError = e;
+        _suggesting = false;
+      });
+    }
+  }
+
+  void _useSuggestion(SongLyrics s) {
+    HapticFeedback.selectionClick();
+    _form.lyrics = s;
+    _go(CreateStep.style);
+  }
+
+  void _editSuggestion(SongLyrics s) {
+    setState(() {
+      _editing = s;
+      _editorGen++;
+    });
+    _go(CreateStep.edit);
+  }
+
+  void _writeOwn() {
+    setState(() {
+      _editing = const SongLyrics(title: '', lines: []);
+      _editorGen++;
+    });
+    _go(CreateStep.edit);
+  }
+
+  void _editPicked() {
+    setState(() {
+      _editing = _form.lyrics;
+      _editorGen++;
+    });
+    _go(CreateStep.edit);
+  }
+
+  void _finishEditing() {
+    final l = _editing;
+    if (lyricsProblem(l) != null) return;
+    _form.lyrics = l;
+    _go(CreateStep.style);
+  }
+
+  void _back() => _go(switch (_step) {
+    CreateStep.idea || CreateStep.pick => CreateStep.idea,
+    // Back from the editor: to the suggestions when there are some.
+    CreateStep.edit => _suggestions == null ? CreateStep.idea : CreateStep.pick,
+    CreateStep.style => _suggestions == null ? CreateStep.edit : CreateStep.pick,
+  });
+
+  Future<void> _create() async {
     final store = AppScope.read(context);
-    _focus.unfocus();
     if (!store.canCreateSong) {
       _showOutOfCredits();
       return;
     }
-    final input = CreateSongInput(
-      thoughts: _thoughts.text.trim(),
-      mood: _mood,
-      genre: _genre,
-      language: _language,
-      isDuet: _duet,
-      tempo: _tempo,
-      rhythm: _rhythm,
-      light: _light,
-    );
+    if (lyricsProblem(_form.lyrics) != null) return;
+    final input = _form.toInput(ownVoiceAllowed: store.hasVoiceRecording);
     final sig = jsonEncode({...input.toJson(), 'voiceProfile': store.profile?.toJson()});
     if (_draftKey?.input != sig) _draftKey = (input: sig, key: newIdempotencyKey());
-    setState(() {
-      _busy = true;
-      _step = 0;
-    });
-    // Cycle the overlay steps while the AI writes the draft.
-    final ticker = Timer.periodic(const Duration(milliseconds: 1100), (_) {
-      if (!mounted || _step >= _aiSteps.length - 1) return;
-      HapticFeedback.selectionClick();
-      setState(() => _step++);
-    });
+    setState(() => _creating = true);
     Song draft;
     try {
       draft = await store.createDraft(input, idempotencyKey: _draftKey!.key); // POST /api/songs/draft
     } on ApiException catch (e) {
-      ticker.cancel();
       if (!mounted) return;
-      setState(() => _busy = false);
+      setState(() => _creating = false);
       if (e.isOutOfCredits) {
         _showOutOfCredits(e.userMessage);
+      } else if (e.code == 'no_voice_recording') {
+        _showNeedsVoiceTest();
       } else {
         _showDraftError(e);
       }
       return;
     }
-    ticker.cancel();
     if (!mounted) return;
     HapticFeedback.heavyImpact();
     setState(() {
-      _busy = false;
+      _creating = false;
       _draftKey = null;
-      _reset();
+      _form.reset();
+      _thoughts.clear();
+      _suggestions = null;
+      _editing = null;
+      _step = CreateStep.idea;
     });
-    pushPage(context, LyricsEditorScreen(songId: draft.id));
+    pushPage(context, GeneratingScreen(songId: draft.id));
   }
 
-  /// `ai_refused` messages are shown as the server wrote them.
+  // ---------------------------------------------------------------- dialogs
+
   void _showDraftError(ApiException e) {
     HapticFeedback.heavyImpact();
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(e.code == 'ai_refused' ? "Let's try a different idea" : "Couldn't write your song"),
+        title: Text(e.code == 'ai_refused' ? "Let's try a different idea" : "Couldn't create your song"),
         content: Text(e.userMessage),
         actions: [
           if (e.code != 'ai_refused' && e.code != 'validation_error')
             TextButton(
               onPressed: () {
                 Navigator.pop(ctx);
-                _generate();
+                _create();
               },
               child: const Text('Try again'),
             ),
@@ -160,9 +231,31 @@ class _CreateScreenState extends State<CreateScreen> {
     );
   }
 
-  /// Only reachable while billing is on: the server refused (402) or the
-  /// account says today's free songs are used up. No upgrade offer: payments
-  /// aren't live yet.
+  void _showNeedsVoiceTest() {
+    HapticFeedback.heavyImpact();
+    setState(() => _form.ownVoice = false);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Your voice is needed first'),
+        content: const Text('Take the voice test so the song can be sung in your voice. Or create it without.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Not now')),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _openVoiceTest();
+            },
+            child: const Text('Take the voice test'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openVoiceTest() => pushPage(context, const VoiceTestScreen());
+
+  /// Only reachable while billing is on.
   void _showOutOfCredits([String? message]) {
     HapticFeedback.heavyImpact();
     final store = AppScope.read(context);
@@ -195,370 +288,402 @@ class _CreateScreenState extends State<CreateScreen> {
     );
   }
 
+  // ---------------------------------------------------------------- build
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final store = AppScope.of(context);
-    // Credits and plan only show while billing is on (otherwise SongMate is free).
-    final billing = store.billingEnabled ? store.billing : null;
-    final tooShort = _thoughts.text.trim().length < 8;
-    return Stack(
-      children: [
-        ColoredBox(
-          color: c.bg,
-          child: GestureDetector(
-            onTap: () => _focus.unfocus(),
-            behavior: HitTestBehavior.translucent,
-            child: ListView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.xl,
-                AppSpacing.lg,
-                96 + MediaQuery.paddingOf(context).bottom,
+    final bottom = MediaQuery.paddingOf(context).bottom;
+    final (content, action) = switch (_step) {
+      CreateStep.idea => _ideaStep(context),
+      CreateStep.pick => _pickStep(context),
+      CreateStep.edit => _editStep(context),
+      CreateStep.style => _styleStep(context),
+    };
+    return ColoredBox(
+      color: c.bg,
+      child: GestureDetector(
+        onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+        behavior: HitTestBehavior.translucent,
+        child: Column(
+          children: [
+            Expanded(
+              child: _step == CreateStep.pick
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: AppSpacing.xl),
+                      child: content,
+                    )
+                  : ListView(
+                      key: ValueKey(_step),
+                      controller: _scroll,
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.xl, AppSpacing.lg, AppSpacing.lg),
+                      children: [content],
+                    ),
+            ),
+            if (action != null)
+              Padding(
+                // Clear of the shell's bottom bar (the shell extends its body under it).
+                padding: EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, 76 + bottom),
+                child: action,
               ),
-              children: [
-                PageHeader(
-                  title: "What's on your mind?",
-                  subtitle:
-                      "A feeling, a memory, a story. Write it the way you'd tell a friend, and we'll turn it into a song.",
-                  action: billing == null
-                      ? null
-                      : AppBadge(
-                          billing.unlimited
-                              ? 'Pro · unlimited'
-                              : '${billing.songCredits} free ${billing.songCredits == 1 ? 'song' : 'songs'} left',
-                          color: c.accent2,
-                        ),
-                ),
+          ],
+        ),
+      ),
+    );
+  }
 
-                // Thoughts.
-                AppCard(
-                  padding: EdgeInsets.zero,
-                  borderColor: _focus.hasFocus ? c.borderStrong : null,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TextField(
-                        controller: _thoughts,
-                        focusNode: _focus,
-                        minLines: 4,
-                        maxLines: 7,
-                        maxLength: 400,
-                        buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-                        textCapitalization: TextCapitalization.sentences,
-                        style: displayStyle(fontSize: 19, fontWeight: FontWeight.w500, color: c.text, height: 1.4),
-                        onTap: () => setState(() {}),
-                        decoration: InputDecoration(
-                          hintText: "e.g. We met on a rainy evening in Mumbai and I can't stop thinking about it…",
-                          hintStyle: displayStyle(
-                            fontSize: 19,
-                            fontWeight: FontWeight.w500,
-                            color: c.textFaint,
-                            height: 1.4,
-                          ),
-                          filled: false,
-                          contentPadding: const EdgeInsets.fromLTRB(
-                            AppSpacing.lg,
-                            AppSpacing.lg,
-                            AppSpacing.lg,
-                            AppSpacing.md,
-                          ),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-                        decoration: BoxDecoration(
-                          border: Border(top: BorderSide(color: c.border)),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: SizedBox(
-                                height: 30,
-                                child: ListView.separated(
-                                  scrollDirection: Axis.horizontal,
-                                  padding: const EdgeInsets.only(left: AppSpacing.lg),
-                                  itemCount: _examples.length,
-                                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                                  itemBuilder: (_, i) => _ExampleChip(
-                                    text: _examples[i],
-                                    onTap: () {
-                                      _thoughts.text = _examples[i];
-                                      _thoughts.selection = TextSelection.collapsed(offset: _examples[i].length);
-                                    },
-                                  ),
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-                              child: Text(
-                                '${_thoughts.text.length}/400',
-                                style: monoStyle(fontSize: 11.5, color: c.textFaint),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+  (Widget, Widget?) _ideaStep(BuildContext context) {
+    final c = context.colors;
+    final store = AppScope.of(context);
+    final billing = store.billingEnabled ? store.billing : null;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PageHeader(
+          eyebrow: 'Step 1 of 3',
+          title: "What's on your mind?",
+          subtitle: "A feeling, a memory, a story. Tell it like you'd tell a friend.",
+          action: billing == null
+              ? null
+              : AppBadge(
+                  billing.unlimited
+                      ? 'Pro · unlimited'
+                      : '${billing.songCredits} free ${billing.songCredits == 1 ? 'song' : 'songs'} left',
+                  color: c.accent2,
+                ),
+        ),
+        AppCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _thoughts,
+                focusNode: _focus,
+                minLines: 3,
+                maxLines: 6,
+                maxLength: 400,
+                buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                textCapitalization: TextCapitalization.sentences,
+                style: displayStyle(fontSize: 19, fontWeight: FontWeight.w500, color: c.text, height: 1.4),
+                decoration: InputDecoration(
+                  hintText: "e.g. We met on a rainy evening in Mumbai and I can't stop thinking about it…",
+                  hintStyle: displayStyle(fontSize: 19, fontWeight: FontWeight.w500, color: c.textFaint, height: 1.4),
+                  filled: false,
+                  contentPadding: const EdgeInsets.all(AppSpacing.lg),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                ),
+              ),
+              SizedBox(
+                height: 30,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                  itemCount: _examples.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) => _ExampleChip(
+                    text: _examples[i],
+                    onTap: () {
+                      _thoughts.text = _examples[i];
+                      _thoughts.selection = TextSelection.collapsed(offset: _examples[i].length);
+                    },
                   ),
                 ),
-                const SizedBox(height: AppSpacing.xl),
+              ),
+              const SizedBox(height: AppSpacing.md),
+            ],
+          ),
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        const FieldLabel('Song type'),
+        SegmentedControl<bool>(
+          segments: const [
+            Segment(true, 'Duet', icon: Icons.people_outline_rounded, caption: 'male + female'),
+            Segment(false, 'Solo', icon: Icons.person_outline_rounded, caption: 'one voice'),
+          ],
+          selected: _form.isDuet,
+          onChanged: (v) => setState(() => _form.isDuet = v),
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        const FieldLabel('Language'),
+        PillRow<Language>(
+          values: languages,
+          label: (l) => languageLabel[l]!,
+          selected: _form.language,
+          onChanged: (l) => setState(() => _form.language = l),
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        const FieldLabel('Mood'),
+        PillRow<Mood>(
+          values: moods,
+          label: (m) => capitalize(m.name),
+          selected: _form.mood,
+          onChanged: (m) => setState(() => _form.mood = m),
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        const FieldLabel('Style'),
+        PillRow<Genre>(
+          values: genres,
+          label: (g) => genreLabel[g]!,
+          selected: _form.genre,
+          onChanged: (g) => setState(() => _form.genre = g),
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        Center(
+          child: TextButton(onPressed: _writeOwn, child: const Text("I'll write my own lyrics")),
+        ),
+      ],
+    );
+    final action = PrimaryButton(
+      label: 'Write lyrics for me',
+      icon: Icons.auto_awesome_rounded,
+      onPressed: _form.canSuggest ? _suggest : null,
+    );
+    return (content, action);
+  }
 
-                // Mood.
-                _Field(
-                  label: 'Mood',
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final m in moods)
-                        ChoicePill(
-                          label: capitalize(m.name),
-                          selected: _mood == m,
-                          onTap: () => setState(() => _mood = m),
-                        ),
-                    ],
-                  ),
-                ),
-
-                // Genre.
-                _Field(
-                  label: 'Genre',
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final g in genres)
-                        ChoicePill(
-                          label: genreLabel[g]!,
-                          selected: _genre == g,
-                          onTap: () => setState(() => _genre = g),
-                        ),
-                    ],
-                  ),
-                ),
-
-                // Rhythm.
-                _Field(
-                  label: 'Rhythm',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final r in Rhythm.values)
-                            ChoicePill(
-                              label: rhythmLabel[r]!.$1,
-                              selected: _rhythm == r,
-                              onTap: () => setState(() => _rhythm = r),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      Text(
-                        _rhythm == Rhythm.auto
-                            ? (_genre.isGhazal ? 'Auto: a dadra or keherwa taal for ghazals' : 'Auto: fits the genre')
-                            : '${rhythmLabel[_rhythm]!.$1}: ${rhythmLabel[_rhythm]!.$2}',
-                        style: context.text.bodySmall?.copyWith(color: c.textFaint),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Feel.
-                _Field(
-                  label: 'Feel',
-                  child: SegmentedControl<bool>(
-                    segments: const [
-                      Segment(false, 'Full', caption: 'the whole band'),
-                      Segment(true, 'Light & soft', caption: 'gentle, few instruments'),
-                    ],
-                    selected: _light,
-                    onChanged: (v) => setState(() => _light = v),
-                  ),
-                ),
-
-                // Language.
-                _Field(
-                  label: 'Language',
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final l in languages)
-                        ChoicePill(
-                          label: _languageLabel[l]!,
-                          selected: _language == l,
-                          onTap: () => setState(() => _language = l),
-                        ),
-                    ],
-                  ),
-                ),
-
-                // Tempo.
-                _Field(
-                  label: 'Tempo',
-                  child: SegmentedControl<Tempo>(
-                    segments: [
-                      for (final t in Tempo.values) Segment(t, capitalize(t.name), caption: '~${tempoBpm[t]} bpm'),
-                    ],
-                    selected: _tempo,
-                    onChanged: (t) => setState(() => _tempo = t),
-                  ),
-                ),
-
-                // Song type + generate (web: right-hand card).
-                AppCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.all(AppSpacing.lg),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Song type', style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-                            const SizedBox(height: AppSpacing.md),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _TypeOption(
-                                    selected: _duet,
-                                    icon: Icons.people_outline_rounded,
-                                    title: 'Duet',
-                                    subtitle: 'Male + Female parts',
-                                    onTap: () => setState(() => _duet = true),
-                                  ),
-                                ),
-                                const SizedBox(width: AppSpacing.sm),
-                                Expanded(
-                                  child: _TypeOption(
-                                    selected: !_duet,
-                                    icon: Icons.person_outline_rounded,
-                                    title: 'Solo',
-                                    subtitle: 'One voice, all yours',
-                                    onTap: () => setState(() => _duet = false),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: AppSpacing.md),
-                            AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 150),
-                              child: _duet
-                                  ? Row(
-                                      key: const ValueKey('duet'),
-                                      children: [
-                                        for (final p in Part.values) ...[
-                                          Container(
-                                            width: 8,
-                                            height: 8,
-                                            decoration: BoxDecoration(color: c.part(p), shape: BoxShape.circle),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            partLabel[p]!,
-                                            style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                                          ),
-                                          const SizedBox(width: AppSpacing.md),
-                                        ],
-                                        Expanded(
-                                          child: Text(
-                                            'You pick your part.',
-                                            textAlign: TextAlign.right,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: context.text.bodySmall?.copyWith(color: c.textFaint),
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  : Text(
-                                      'You sing every line; the AI plays the music under you.',
-                                      key: const ValueKey('solo'),
-                                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                                    ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.all(AppSpacing.lg),
-                        decoration: BoxDecoration(
-                          border: Border(top: BorderSide(color: c.border)),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text(
-                              store.profile != null
-                                  ? 'Your key will be fitted to your voice profile, so the melody sits in your comfortable range.'
-                                  : 'Take the voice test from your profile so songs are written in your key.',
-                              style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.45),
-                            ),
-                            const SizedBox(height: AppSpacing.md),
-                            PrimaryButton(label: 'Write my song', onPressed: _canGenerate ? _generate : null),
-                            if (tooShort || billing != null) ...[
-                              const SizedBox(height: AppSpacing.sm),
-                              Text(
-                                tooShort
-                                    ? 'Write at least a few words to start'
-                                    : billing!.unlimited
-                                    ? 'Unlimited songs on Pro'
-                                    : billing.canCreateSong
-                                    ? 'Uses ${billing.songCost} of your ${billing.songCredits} free songs'
-                                    : "You've used today's free songs"
-                                          '${billing.creditsResetAt != null ? ' · new ones ${formatResetTime(billing.creditsResetAt!)}' : ''}',
-                                textAlign: TextAlign.center,
-                                style: context.text.bodySmall?.copyWith(color: c.textFaint),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+  (Widget, Widget?) _pickStep(BuildContext context) {
+    final list = _suggestions;
+    final header = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+      child: StepHeader(
+        step: 2,
+        total: 3,
+        title: 'Pick your lyrics',
+        subtitle: list == null ? null : 'Swipe through ${list.length} takes on your idea.',
+        onBack: _back,
+      ),
+    );
+    if (_suggestError != null) {
+      return (
+        Column(
+          children: [
+            header,
+            Expanded(
+              child: ErrorView(error: _suggestError!, onRetry: _suggest, title: "Couldn't write lyrics"),
+            ),
+          ],
+        ),
+        GhostButton(label: 'Write my own instead', icon: Icons.edit_rounded, onPressed: _writeOwn),
+      );
+    }
+    if (list == null || _suggesting) {
+      return (
+        Column(
+          children: [
+            header,
+            const Expanded(child: LoadingView(label: 'Writing a few ideas for you…')),
+          ],
+        ),
+        null,
+      );
+    }
+    if (list.isEmpty) {
+      return (
+        Column(
+          children: [
+            header,
+            Expanded(
+              child: EmptyState(
+                icon: Icons.lyrics_outlined,
+                title: 'No lyrics this time',
+                message: 'Try again, or write your own.',
+                action: GhostButton(label: 'Try again', expand: false, onPressed: _suggest),
+              ),
+            ),
+          ],
+        ),
+        GhostButton(label: 'Write my own', icon: Icons.edit_rounded, onPressed: _writeOwn),
+      );
+    }
+    final page = _page.clamp(0, list.length - 1);
+    final content = Column(
+      children: [
+        header,
+        Expanded(
+          child: PageView.builder(
+            controller: _pages,
+            itemCount: list.length,
+            onPageChanged: (i) {
+              HapticFeedback.selectionClick();
+              setState(() => _page = i);
+            },
+            itemBuilder: (_, i) => Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: SuggestionCard(lyrics: list[i], isDuet: _form.isDuet, selected: i == page),
             ),
           ),
         ),
-        if (_busy)
-          Positioned.fill(
-            child: _WritingView(step: _step, thoughts: _thoughts.text.trim()),
-          ),
+        const SizedBox(height: AppSpacing.md),
+        PageDots(count: list.length, index: page),
+        const SizedBox(height: AppSpacing.sm),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            TextButton.icon(
+              onPressed: () => _editSuggestion(list[page]),
+              icon: const Icon(Icons.edit_rounded, size: 18),
+              label: const Text('Edit'),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            TextButton.icon(
+              onPressed: _suggest,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('New ideas'),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            TextButton.icon(
+              onPressed: _writeOwn,
+              icon: const Icon(Icons.short_text_rounded, size: 18),
+              label: const Text('Write my own'),
+            ),
+          ],
+        ),
       ],
     );
+    return (content, PrimaryButton(label: 'Use these lyrics', onPressed: () => _useSuggestion(list[page])));
   }
-}
 
-/// Labelled form group (web `Field`): small semibold label, then the control.
-class _Field extends StatelessWidget {
-  const _Field({required this.label, required this.child});
-
-  final String label;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: AppSpacing.xl),
-    child: Column(
+  (Widget, Widget?) _editStep(BuildContext context) {
+    final c = context.colors;
+    final problem = lyricsProblem(_editing);
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(label, style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-        const SizedBox(height: AppSpacing.md),
-        child,
+        StepHeader(
+          step: 2,
+          total: 3,
+          title: 'Your lyrics',
+          subtitle: _form.isDuet
+              ? 'Change any line. Tap Male / Female / Both to choose who sings it.'
+              : 'Change any line, add more, or start from scratch.',
+          onBack: _back,
+        ),
+        LyricLinesEditor(
+          key: ValueKey(_editorGen),
+          initial: _editing ?? const SongLyrics(title: '', lines: []),
+          isDuet: _form.isDuet,
+          onChanged: (l) => setState(() => _editing = l),
+        ),
+        if (problem != null) ...[
+          const SizedBox(height: AppSpacing.md),
+          Text(problem, style: context.text.bodySmall?.copyWith(color: c.textFaint)),
+        ],
       ],
-    ),
-  );
+    );
+    return (content, PrimaryButton(label: 'Next', onPressed: problem == null ? _finishEditing : null));
+  }
+
+  (Widget, Widget?) _styleStep(BuildContext context) {
+    final c = context.colors;
+    final store = AppScope.of(context);
+    final lyrics = _form.lyrics;
+    final canVoice = store.hasVoiceRecording;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        StepHeader(step: 3, total: 3, title: 'How should it sound?', onBack: _back),
+        if (lyrics != null) ...[
+          AppCard(
+            padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.sm, AppSpacing.sm, AppSpacing.sm),
+            child: Row(
+              children: [
+                Icon(Icons.lyrics_outlined, color: c.textMuted, size: 20),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(lyrics.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleMedium),
+                      Text(
+                        '${lyrics.lines.where((l) => l.text.trim().isNotEmpty).length} lines · '
+                        '${_form.isDuet ? 'Duet' : 'Solo'} · ${languageLabel[_form.language]}',
+                        style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(onPressed: _editPicked, child: const Text('Edit')),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xl),
+        ],
+        const FieldLabel('Style'),
+        PillRow<Genre>(
+          values: genres,
+          label: (g) => genreLabel[g]!,
+          selected: _form.genre,
+          onChanged: (g) => setState(() => _form.genre = g),
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        FieldLabel(
+          'Rhythm',
+          hint: _form.rhythm == Rhythm.auto
+              ? (_form.genre.isGhazal ? 'Auto: a dadra or keherwa taal' : 'Auto: fits the style')
+              : rhythmLabel[_form.rhythm]!.$2,
+        ),
+        PillRow<Rhythm>(
+          values: Rhythm.values,
+          label: (r) => rhythmLabel[r]!.$1,
+          selected: _form.rhythm,
+          onChanged: (r) => setState(() => _form.rhythm = r),
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        const FieldLabel('Feel'),
+        SegmentedControl<bool>(
+          segments: const [
+            Segment(false, 'Full', caption: 'the whole band'),
+            Segment(true, 'Light & soft', caption: 'gentle, few instruments'),
+          ],
+          selected: _form.light,
+          onChanged: (v) => setState(() => _form.light = v),
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        const FieldLabel('Tempo'),
+        SegmentedControl<Tempo>(
+          segments: [for (final t in Tempo.values) Segment(t, capitalize(t.name), caption: '~${tempoBpm[t]} bpm')],
+          selected: _form.tempo,
+          onChanged: (t) => setState(() => _form.tempo = t),
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        FieldLabel(
+          'Instruments',
+          hint: _form.instruments.isEmpty ? 'Optional: the style decides' : '${_form.instruments.length} picked',
+        ),
+        InstrumentChips(
+          selected: _form.instruments,
+          onToggle: (i) {
+            if (!_form.toggleInstrument(i)) {
+              ScaffoldMessenger.maybeOf(context)
+                ?..hideCurrentSnackBar()
+                ..showSnackBar(const SnackBar(content: Text('Up to ${LyricLimits.instrumentsMax} instruments')));
+            }
+            setState(() {});
+          },
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        OwnVoiceTile(
+          value: _form.ownVoice,
+          available: canVoice,
+          onChanged: (v) => setState(() => _form.ownVoice = v),
+          onTakeVoiceTest: _openVoiceTest,
+        ),
+      ],
+    );
+    return (
+      content,
+      PrimaryButton(
+        label: 'Create song',
+        icon: Icons.music_note_rounded,
+        busy: _creating,
+        onPressed: lyricsProblem(lyrics) == null ? _create : null,
+      ),
+    );
+  }
 }
 
 /// One-tap example prompt under the text box.
@@ -583,136 +708,6 @@ class _ExampleChip extends StatelessWidget {
         child: Text(
           text.length > 34 ? '${text.substring(0, 34)}…' : text,
           style: context.text.bodySmall?.copyWith(color: c.textMuted),
-        ),
-      ),
-    );
-  }
-}
-
-/// Duet / Solo option (web: accent border on card when selected, elevated
-/// fill otherwise).
-class _TypeOption extends StatelessWidget {
-  const _TypeOption({
-    required this.selected,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final bool selected;
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Pressable(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.all(AppSpacing.md),
-        decoration: BoxDecoration(
-          color: selected ? c.card : c.bgElevated,
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          border: Border.all(color: selected ? c.accent : c.border, width: selected ? 1.5 : 1),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 17, color: selected ? c.accent : c.textFaint),
-                const SizedBox(width: 6),
-                Text(title, style: context.text.titleMedium),
-              ],
-            ),
-            const SizedBox(height: 2),
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: context.text.bodySmall?.copyWith(color: c.textMuted),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Shown while the draft is written (web CreateScreen busy state): title,
-/// the quoted thoughts, then a hairline step list.
-class _WritingView extends StatelessWidget {
-  const _WritingView({required this.step, required this.thoughts});
-
-  final int step;
-  final String thoughts;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final current = step.clamp(0, _aiSteps.length - 1);
-    return ColoredBox(
-      color: c.bg,
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Writing your song', style: context.text.headlineSmall),
-              const SizedBox(height: 4),
-              Text(
-                '“$thoughts”',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.text.bodyMedium?.copyWith(color: c.textMuted),
-              ),
-              const SizedBox(height: AppSpacing.xl),
-              for (var i = 0; i < _aiSteps.length; i++)
-                Container(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      top: BorderSide(color: c.border),
-                      bottom: i == _aiSteps.length - 1 ? BorderSide(color: c.border) : BorderSide.none,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: i < current
-                            ? Icon(Icons.check_rounded, size: 20, color: c.success)
-                            : i == current
-                            ? Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
-                              )
-                            : Container(
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: c.borderStrong, width: 2),
-                                ),
-                              ),
-                      ),
-                      const SizedBox(width: AppSpacing.md),
-                      Expanded(
-                        child: Text(
-                          _aiSteps[i],
-                          style: context.text.bodyMedium?.copyWith(color: i <= current ? c.text : c.textFaint),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
         ),
       ),
     );

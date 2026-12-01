@@ -315,6 +315,49 @@ class ApiClient {
 
   Future<void> deleteSong(String id) => _send('DELETE', '/api/songs/${Uri.encodeComponent(id)}');
 
+  /// `POST /api/songs/suggest`: [count] (4 or 5) different lyric takes on
+  /// [thoughts]. Free: only creating the song costs a credit.
+  Future<List<SongLyrics>> suggestLyrics({
+    required String thoughts,
+    required Mood mood,
+    required Genre genre,
+    required Language language,
+    required bool isDuet,
+    int count = 4,
+  }) async {
+    final j = await _send(
+      'POST',
+      '/api/songs/suggest',
+      body: {
+        'thoughts': thoughts,
+        'mood': mood.toJson(),
+        'genre': genre.toJson(),
+        'language': language.toJson(),
+        'isDuet': isDuet,
+        'count': count.clamp(4, 5),
+      },
+      timeout: aiTimeout,
+    );
+    return _parse(j, (j) => _list(_map(j)['suggestions'], SongLyrics.fromJson));
+  }
+
+  // ---------------------------------------------------------------- catalog
+
+  /// `GET /api/catalog/search?q=`: existing songs (Bollywood first). [query]
+  /// must have at least 2 characters. 503 `catalog_unavailable` when the
+  /// server has no catalog.
+  Future<List<CatalogHit>> searchCatalog(String query) async => _parse(
+    await _send('GET', '/api/catalog/search', query: {'q': query.trim()}, timeout: const Duration(seconds: 30)),
+    (j) => _list(j, CatalogHit.fromJson),
+  );
+
+  /// `POST /api/catalog/songs`: imports a search hit for karaoke. The song is
+  /// `generating` until the job ([CatalogImportResult.jobId]) is done.
+  Future<CatalogImportResult> importCatalogSong(String videoId) async => _parse(
+    await _send('POST', '/api/catalog/songs', body: {'videoId': videoId}),
+    (j) => CatalogImportResult.fromJson(_map(j)),
+  );
+
   // ---------------------------------------------------------------- generation
 
   Future<GenerateStart> generate(String songId) async => _parse(

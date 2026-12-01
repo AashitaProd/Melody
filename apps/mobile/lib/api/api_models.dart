@@ -170,6 +170,18 @@ class AuthResult {
   );
 }
 
+/// `POST /api/catalog/songs` (201): the new song (`generating`) and the
+/// import job to poll.
+class CatalogImportResult {
+  const CatalogImportResult({required this.song, required this.jobId});
+
+  final Song song;
+  final String jobId;
+
+  factory CatalogImportResult.fromJson(Map<String, dynamic> j) =>
+      CatalogImportResult(song: Song.fromJson(j['song'] as Map<String, dynamic>), jobId: j['jobId'] as String);
+}
+
 /// `POST /api/songs/:id/generate` (202).
 class GenerateStart {
   const GenerateStart({required this.jobId, required this.status, required this.existing});
