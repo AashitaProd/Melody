@@ -204,6 +204,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       subtitle: 'Pitch is detected on your phone; your voice profile is saved to your account',
                       onTap: () => _showPrivacy(context),
                     ),
+                    _RowDivider(),
+                    _LinkRow(
+                      icon: Icons.dns_outlined,
+                      title: 'Server',
+                      subtitle: store.api.baseUrl,
+                      onTap: () => _editServer(context),
+                    ),
                     if (profile != null) ...[
                       _RowDivider(),
                       _LinkRow(
@@ -255,6 +262,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (context.mounted) showError(context, e);
     } finally {
       if (mounted) setState(() => _signingOut = false);
+    }
+  }
+
+  /// Lets testers point the app at another API (e.g. a new tunnel address).
+  /// The address is used from the next launch.
+  Future<void> _editServer(BuildContext context) async {
+    final store = AppScope.read(context);
+    final ctrl = TextEditingController(text: store.api.baseUrl);
+    String? error;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('Server address'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            decoration: InputDecoration(hintText: 'https://….trycloudflare.com', errorText: error),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await store.saveApiBaseUrl(null);
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              },
+              child: const Text('Reset'),
+            ),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () async {
+                try {
+                  await store.saveApiBaseUrl(ctrl.text);
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                } on FormatException catch (e) {
+                  setDialog(() => error = e.message);
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
+    if (saved == true && context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Saved. Close and reopen SongMate to connect to it.')));
     }
   }
 

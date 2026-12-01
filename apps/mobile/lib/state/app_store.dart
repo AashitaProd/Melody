@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../api/api_client.dart';
+import '../api/api_config.dart';
 import '../api/kv_store.dart';
 import '../audio/temp_wav_stub.dart' if (dart.library.io) '../audio/temp_wav_io.dart';
 import '../core/core.dart';
@@ -20,7 +21,8 @@ enum AppThemeMode {
   light,
   dark;
 
-  static AppThemeMode parse(String? v) => AppThemeMode.values.where((m) => m.name == v).firstOrNull ?? AppThemeMode.light;
+  static AppThemeMode parse(String? v) =>
+      AppThemeMode.values.where((m) => m.name == v).firstOrNull ?? AppThemeMode.light;
 }
 
 /// Progress of `PUT /api/takes/:id/audio` for a take recorded on this device.
@@ -163,6 +165,20 @@ class AppStore extends ChangeNotifier {
     if (_takes.isEmpty) return null;
     final sorted = [..._takes]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return sorted.first;
+  }
+
+  /// Saves the server address used from the next launch (Profile → Server);
+  /// `null` goes back to the build's default. Returns the cleaned address, or
+  /// throws [FormatException] when [address] isn't a usable http(s) URL.
+  Future<String?> saveApiBaseUrl(String? address) async {
+    if (address == null || address.trim().isEmpty) {
+      await _storage.set(apiBaseUrlKey, null);
+      return null;
+    }
+    final url = normalizeApiBaseUrl(address);
+    if (url == null) throw const FormatException('Enter an address like https://example.trycloudflare.com');
+    await _storage.set(apiBaseUrlKey, url);
+    return url;
   }
 
   // ---------------------------------------------------------------- lifecycle

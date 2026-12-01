@@ -9,13 +9,15 @@ import 'ui/screens/shell.dart';
 import 'ui/screens/welcome_screen.dart';
 import 'ui/theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Re-applied by PaletteSync whenever the theme flips.
   SystemChrome.setSystemUIOverlayStyle(systemBarsFor(AppPalette.light));
   final storage = PrefsKeyValueStore();
+  // A server address set in Profile → Server wins over the build's default.
+  final savedApi = await storage.get(apiBaseUrlKey);
   final store = AppStore(
-    api: ApiClient(baseUrl: defaultApiBaseUrl(), storage: storage),
+    api: ApiClient(baseUrl: defaultApiBaseUrl(savedApi), storage: storage),
     storage: storage,
   );
   // Restores the saved session, then loads songs, takes, plan and progress.
