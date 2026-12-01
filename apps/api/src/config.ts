@@ -114,3 +114,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     billingEnabled: env.BILLING_ENABLED === '1' || env.BILLING_ENABLED === 'true',
   };
 }
+
+// catalog
+// Catalog songs (PRIVATE TESTING ONLY, see catalog/service.ts). On when STEM_SPLIT_URL is set.
+
+export interface CatalogConfig {
+  /** yt-dlp binary (YTDLP_PATH, default `yt-dlp` on the PATH). */
+  ytDlpPath: string;
+  /** ffmpeg binary (FFMPEG_PATH, default `ffmpeg` on the PATH). */
+  ffmpegPath: string;
+  /** LRCLIB base URL (LRCLIB_URL, default https://lrclib.net). */
+  lrclibUrl: string;
+}
+
+export function loadCatalogConfig(env: NodeJS.ProcessEnv = process.env): CatalogConfig {
+  return {
+    ytDlpPath: env.YTDLP_PATH || 'yt-dlp',
+    ffmpegPath: env.FFMPEG_PATH || 'ffmpeg',
+    lrclibUrl: (env.LRCLIB_URL || 'https://lrclib.net').replace(/\/+$/, ''),
+  };
+}

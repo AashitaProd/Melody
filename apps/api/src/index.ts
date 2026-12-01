@@ -1,6 +1,10 @@
 import { serve } from '@hono/node-server';
 import Anthropic from '@anthropic-ai/sdk';
-import { loadConfig } from './config.ts';
+import { loadCatalogConfig, loadConfig } from './config.ts';
+import { YtCatalogService } from './catalog/index.ts';
+import { CatalogImporter } from './catalog/importer.ts';
+import { LrcLib } from './catalog/lrclib.ts';
+import { YtDlp, toFlac } from './catalog/youtube.ts';
 import { createApp } from './app.ts';
 import pg from 'pg';
 import { GUEST_USER_ID, MemoryRepo } from './repo.ts';
@@ -72,10 +76,32 @@ function makeAi() {
 }
 const ai = makeAi();
 
+const jobs = new JobRunner(repo, provider);
+
+// Catalog songs (PRIVATE TESTING ONLY: YouTube downloads break its terms and copyright). Needs the
+// stem splitter for stems + vocal pitch, and yt-dlp + ffmpeg on this machine.
+function makeCatalog() {
+  if (!stemSplit) return undefined;
+  const cc = loadCatalogConfig();
+  const ytdlp = new YtDlp({ bin: cc.ytDlpPath });
+  const importer = new CatalogImporter({
+    fetcher: {
+      downloadAudio: (videoId, dir, onProgress) => ytdlp.downloadAudio(videoId, dir, onProgress),
+      toFlac: (src, dst) => toFlac(src, dst, { bin: cc.ffmpegPath }),
+    },
+    splitter: stemSplit,
+    lyrics: new LrcLib({ baseUrl: cc.lrclibUrl }),
+    storage: audioStorage,
+  });
+  return new YtCatalogService({ ytdlp, repo, jobs, importer });
+}
+const catalog = makeCatalog();
+
 const app = createApp({
   repo,
   ai,
-  jobs: new JobRunner(repo, provider),
+  jobs,
+  catalog,
   config,
   musicProviderName: provider.name,
   storage: audioStorage,
@@ -84,5 +110,5 @@ const app = createApp({
 });
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
-  console.log(`SongMate API on http://localhost:${info.port}  (AI: ${ai instanceof LiveAi ? `live/${ai.provider}` : ai.mode}, music: ${provider.name}, storage: ${storage}, audio: ${audioStorage.name}, seed: ${config.seedDemoData}, billing: ${config.billingEnabled ? 'on' : 'off (all free)'})`);
+  console.log(`SongMate API on http://localhost:${info.port}  (AI: ${ai instanceof LiveAi ? `live/${ai.provider}` : ai.mode}, music: ${provider.name}, storage: ${storage}, audio: ${audioStorage.name}, seed: ${config.seedDemoData}, billing: ${config.billingEnabled ? 'on' : 'off (all free)'}, catalog: ${catalog ? 'on (private testing)' : 'off'})`);
 });

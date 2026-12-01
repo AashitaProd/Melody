@@ -1,0 +1,385 @@
+// Catalog import end to end through the API with fakes for yt-dlp, ffmpeg, LRCLIB and the stem
+// splitter: POST /api/catalog/songs → import_catalog job → a ready song with stems, lines and parts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createApp } from '../src/app.ts';
+import { GUEST_USER_ID, MemoryRepo } from '../src/repo.ts';
+import type { Repo } from '../src/repo.ts';
+import type { Job } from '../src/jobs.ts';
+import { JobRunner } from '../src/jobs.ts';
+import { MockAi } from '../src/ai/service.ts';
+import { MockMusicProvider } from '../src/music/mock.ts';
+import { MemoryStorage } from '../src/storage/storage.ts';
+import type { SplitAudioResult, VocalF0 } from '../src/music/split.ts';
+import type { PartGates } from '../src/duet.ts';
+import { YtCatalogService } from '../src/catalog/index.ts';
+import type { CatalogSearcher } from '../src/catalog/index.ts';
+import { CatalogImporter } from '../src/catalog/importer.ts';
+import type { AudioFetcher } from '../src/catalog/importer.ts';
+import type { LrcCandidate, LyricsSource } from '../src/catalog/lrclib.ts';
+import type { YtEntry } from '../src/catalog/youtube.ts';
+import type { CatalogHit } from '../src/shared.ts';
+import { BASE, sleep } from './helpers.ts';
+
+const SOLO_ID = 'BjL7AuPsmEk';
+const DUET_ID = 'Umqb9KENgmk';
+const SONG_MS = 60_000;
+const HOP = 10;
+const midiHz = (m: number) => 440 * 2 ** ((m - 69) / 12);
+
+const HITS: Record<string, CatalogHit> = {
+  [SOLO_ID]: {
+    videoId: SOLO_ID,
+    title: 'Tum Hi Ho',
+    artist: 'Arijit Singh',
+    originalTitle: 'Aashiqui 2: Tum Hi Ho Full Song | Arijit Singh | Mithoon',
+    durationMs: SONG_MS,
+    thumbnailUrl: `https://i.ytimg.com/vi/${SOLO_ID}/hqdefault.jpg`,
+  },
+  [DUET_ID]: {
+    videoId: DUET_ID,
+    title: 'Bakhuda Tumhi Ho',
+    artist: 'Atif Aslam, Alka Yagnik',
+    originalTitle: 'Bakhuda Tumhi Ho Lyrical | Atif Aslam, Alka Yagnik',
+    durationMs: SONG_MS,
+    thumbnailUrl: `https://i.ytimg.com/vi/${DUET_ID}/hqdefault.jpg`,
+  },
+};
+
+/** 10 lines, 5 s apart from 5 s, each sung for 3.5 s; `pitch(i)` gives line i's MIDI note. */
+const LINE_STARTS = Array.from({ length: 10 }, (_, i) => 5000 + i * 5000);
+function songF0(pitch: (i: number) => number): VocalF0 {
+  const hz: (number | null)[] = new Array(SONG_MS / HOP).fill(null);
+  LINE_STARTS.forEach((s, i) => {
+    for (let t = s; t < s + 3500; t += HOP) hz[t / HOP] = midiHz(pitch(i) + (t - s < 1500 ? 0 : 2));
+  });
+  return { hopMs: HOP, hz };
+}
+const lrcFor = (texts: string[]) => LINE_STARTS.map((s, i) => `[00:${String(s / 1000).padStart(2, '0')}.00]${texts[i]}`).join('\n');
+const TEXTS = ['Hum tere bin ab reh nahi sakte', 'Tere bina kya wajood mera', 'Tum hi ho', 'Ab tum hi ho', 'Zindagi ab tum hi ho', 'Chain bhi mera dard bhi', 'Tum hi ho', 'Ab tum hi ho', 'Meri aashiqui ab tum hi ho', 'Tum hi ho'];
+
+interface Fakes {
+  lyrics?: LrcCandidate[] | Error;
+  f0?: VocalF0 | null;
+  splitError?: Error;
+  /** Fails downloads of this track. */
+  badTrack?: string;
+  /** Resolves when the splitter may answer (tests hold it to delete the song mid-import). */
+  splitGate?: Promise<void>;
+  info?: YtEntry | Error;
+}
+
+function setup(fakes: Fakes = {}, opts: { catalog?: boolean; repo?: Repo } = {}) {
+  const calls = { download: 0, flac: 0, split: 0, gate: [] as Pick<PartGates, 'male' | 'female'>[], downloads: [] as string[], progress: [] as number[] };
+  const repo = opts.repo ?? new MemoryRepo({ songs: [] });
+  const saveJob = repo.saveJob.bind(repo);
+  repo.saveJob = async (job: Job) => {
+    calls.progress.push(job.progress);
+    return saveJob(job);
+  };
+  const jobs = new JobRunner(repo, new MockMusicProvider(BASE, 120));
+  const storage = new MemoryStorage(`${BASE}/api/media`);
+
+  const ytdlp: CatalogSearcher = {
+    search: async (q) => (q === 'boom' ? Promise.reject(new Error('yt-dlp exploded')) : Object.values(HITS)),
+    info: async (id) => {
+      if (fakes.info instanceof Error) throw fakes.info;
+      return fakes.info ?? { id, title: 'Kabira (Official Video)', duration: 200, uploader: 'Some Singer - Topic' };
+    },
+  };
+  const fetcher: AudioFetcher = {
+    async downloadAudio(_id, dir, onProgress) {
+      calls.download++;
+      onProgress?.(0.5);
+      onProgress?.(1);
+      const p = join(dir, 'source.webm');
+      await writeFile(p, 'webm');
+      return p;
+    },
+    async toFlac(_src, dst) {
+      calls.flac++;
+      await writeFile(dst, 'fLaC fake');
+    },
+  };
+  const lyrics: LyricsSource = {
+    async find() {
+      if (fakes.lyrics instanceof Error) throw fakes.lyrics;
+      return fakes.lyrics ?? [{ id: 1, trackName: 'x', artistName: 'y', durationMs: SONG_MS, synced: lrcFor(TEXTS) }];
+    },
+  };
+  const splitter = {
+    async splitAudio(bytes: Uint8Array, type: string, o: { f0?: boolean } = {}): Promise<SplitAudioResult> {
+      calls.split++;
+      assert.equal(type, 'audio/flac');
+      assert.equal(o.f0, true);
+      assert.equal(new TextDecoder().decode(bytes), 'fLaC fake');
+      await fakes.splitGate;
+      if (fakes.splitError) throw fakes.splitError;
+      const res: SplitAudioResult = {
+        id: 'stem1',
+        sampleRate: 44100,
+        durationMs: SONG_MS,
+        tracks: { full: '/stems/stem1/full.mp3', instrumental: '/stems/stem1/instrumental.mp3', vocals: '/stems/stem1/vocals.mp3' },
+      };
+      if (fakes.f0 !== null) res.f0 = fakes.f0 ?? songF0((i) => 57 + (i % 3));
+      return res;
+    },
+    async gate(id: string, gates: Pick<PartGates, 'male' | 'female'>) {
+      assert.equal(id, 'stem1');
+      calls.gate.push(gates);
+      return { tracks: { male: '/stems/stem1/male.mp3', female: '/stems/stem1/female.mp3' } };
+    },
+    async download(url: string) {
+      calls.downloads.push(url);
+      if (fakes.badTrack && url.includes(fakes.badTrack)) throw new Error('Stem download failed (HTTP 500).');
+      return new TextEncoder().encode(`mp3 ${url}`);
+    },
+  };
+  const importer = new CatalogImporter({ fetcher, splitter, lyrics, storage });
+  const catalog = opts.catalog === false ? undefined : new YtCatalogService({ ytdlp, repo, jobs, importer });
+  const app = createApp({ repo, ai: new MockAi(), jobs, config: { aiMode: 'mock', musicProvider: 'mock' }, storage, catalog });
+
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await app.request(path, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    return { status: res.status, json: text ? JSON.parse(text) : undefined };
+  };
+  const waitJob = async (jobId: string) => {
+    for (let i = 0; i < 300; i++) {
+      const j = await call('GET', `/api/jobs/${jobId}`);
+      if (j.json.status === 'done' || j.json.status === 'failed') return j.json;
+      await sleep(10);
+    }
+    throw new Error('job did not finish');
+  };
+  return { app, repo, storage, calls, call, waitJob };
+}
+
+test('catalog routes answer 503 when the catalog is not configured', async () => {
+  const { call } = setup({}, { catalog: false });
+  assert.equal((await call('GET', '/api/catalog/search?q=tum%20hi%20ho')).status, 503);
+  assert.equal((await call('POST', '/api/catalog/songs', { videoId: SOLO_ID })).status, 503);
+});
+
+test('search returns hits; a broken yt-dlp is a 502', async () => {
+  const { call } = setup();
+  const res = await call('GET', '/api/catalog/search?q=tum%20hi%20ho');
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json.map((h: CatalogHit) => h.videoId), [SOLO_ID, DUET_ID]);
+  const bad = await call('GET', '/api/catalog/search?q=boom');
+  assert.equal(bad.status, 502);
+});
+
+test('importing a solo song: free, generating at once, then ready with stems, lines and notes', async () => {
+  const { call, waitJob, calls, storage, repo } = setup();
+  await call('GET', '/api/catalog/search?q=tum%20hi%20ho');
+  const me = await call('GET', '/api/me');
+  const res = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  assert.equal(res.status, 201);
+  const { song, jobId } = res.json;
+  assert.equal(song.status, 'generating');
+  assert.equal(song.source, 'catalog');
+  assert.equal(song.genre, 'bollywood');
+  assert.equal(song.title, 'Tum Hi Ho');
+  assert.deepEqual(song.catalog, { videoId: SOLO_ID, artist: 'Arijit Singh', originalTitle: HITS[SOLO_ID].originalTitle, thumbnailUrl: HITS[SOLO_ID].thumbnailUrl });
+  assert.deepEqual(song.lines, []);
+  assert.deepEqual(song.instruments, []);
+  assert.equal(song.ownVoice, false);
+
+  const job = await waitJob(jobId);
+  assert.equal(job.status, 'done', job.error);
+  assert.equal(job.step, 'done');
+  assert.equal(job.progress, 100);
+  const ready = job.song;
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.isDuet, false);
+  assert.equal(ready.durationMs, SONG_MS);
+  assert.equal(ready.lines.length, 10);
+  assert.equal(ready.lines[0].text, TEXTS[0]);
+  assert.equal(ready.lines[0].startMs, 5000);
+  assert.ok(ready.lines.every((l: any) => l.part === 'both' && l.notes.length >= 1 && l.endMs > l.startMs && l.endMs <= l.startMs + 5000));
+  assert.ok(ready.lines.some((l: any) => l.section === 'chorus'));
+  assert.equal(ready.language, 'hindi');
+  assert.ok(ready.bpm >= 40 && ready.bpm <= 220);
+  assert.match(ready.key, /^[A-G]#? (major|minor)$/);
+
+  // Arijit Singh is named: the vocal is the male guide; no gating for a solo song.
+  assert.deepEqual(Object.keys(ready.audio).sort(), ['full', 'instrumental', 'maleVocal']);
+  assert.equal(calls.gate.length, 0);
+  assert.deepEqual(calls.downloads.sort(), ['/stems/stem1/full.mp3', '/stems/stem1/instrumental.mp3', '/stems/stem1/vocals.mp3']);
+  const prefix = `songs/${song.id}/`;
+  for (const url of Object.values(ready.audio) as string[]) {
+    const key = storage.keyForUrl(url);
+    assert.ok(key?.startsWith(prefix), url);
+    assert.ok(storage.objects.has(key!));
+  }
+  assert.equal(storage.objects.size, 3);
+  assert.equal(calls.download, 1);
+  assert.equal(calls.flac, 1);
+
+  // Progress only rises, and the import cost nothing.
+  for (let i = 1; i < calls.progress.length; i++) assert.ok(calls.progress[i] >= calls.progress[i - 1], `progress ${calls.progress.join(',')}`);
+  assert.deepEqual((await call('GET', '/api/me')).json.credits ?? null, me.json.credits ?? null);
+  assert.equal((await repo.getSong(GUEST_USER_ID, song.id))?.status, 'ready');
+
+  // The lyrics of an imported song are locked.
+  const patch = await call('PUT', `/api/songs/${song.id}`, { bpm: 120 });
+  assert.equal(patch.status, 409);
+});
+
+test('importing a duet gates the vocal into male and female tracks', async () => {
+  // Odd lines low (male), even lines high (female).
+  const f0 = songF0((i) => (i % 2 ? 55 : 69));
+  const { call, waitJob, calls, storage } = setup({ f0 });
+  await call('GET', '/api/catalog/search?q=bakhuda');
+  const { json } = await call('POST', '/api/catalog/songs', { videoId: DUET_ID });
+  const job = await waitJob(json.jobId);
+  assert.equal(job.status, 'done', job.error);
+  const song = job.song;
+  assert.equal(song.isDuet, true);
+  assert.deepEqual(
+    song.lines.map((l: any) => l.part),
+    LINE_STARTS.map((_, i) => (i % 2 ? 'male' : 'female')),
+  );
+  assert.equal(calls.gate.length, 1);
+  assert.ok(calls.gate[0].male.length >= 1 && calls.gate[0].female.length >= 1);
+  assert.deepEqual(Object.keys(song.audio).sort(), ['femaleVocal', 'full', 'instrumental', 'maleVocal']);
+  assert.ok(!calls.downloads.includes('/stems/stem1/vocals.mp3'));
+  assert.equal(storage.objects.size, 4);
+});
+
+test('a video looked up by id (not from a search) imports too', async () => {
+  const { call, waitJob } = setup({ lyrics: [{ id: 9, trackName: 'Kabira', artistName: 'Some Singer', durationMs: 200_000, synced: lrcFor(TEXTS) }] });
+  const res = await call('POST', '/api/catalog/songs', { videoId: 'abcdefghijk' });
+  assert.equal(res.status, 201);
+  assert.equal(res.json.song.title, 'Kabira');
+  assert.equal(res.json.song.catalog.artist, 'Some Singer');
+  assert.equal((await waitJob(res.json.jobId)).status, 'done');
+});
+
+test('a hit with a localised Devanagari title takes the romanised title of the video page', async () => {
+  // The search hit's title localised the way YouTube does for viewers in India.
+  HITS[SOLO_ID].title = 'तुम ही हो';
+  try {
+    const { call } = setup({ info: { id: 'x', title: '"Tum Hi Ho" Aashiqui 2 Full Song With Lyrics', duration: 267, uploader: 'T-Series' } });
+    await call('GET', '/api/catalog/search?q=tum');
+    const res = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+    assert.equal(res.status, 201);
+    assert.equal(res.json.song.title, 'Tum Hi Ho');
+  } finally {
+    HITS[SOLO_ID].title = 'Tum Hi Ho';
+  }
+});
+
+test('import rejects long, missing and malformed videos up front', async () => {
+  assert.equal((await setup({ info: { id: 'x', title: 'Jukebox', duration: 3600 } }).call('POST', '/api/catalog/songs', { videoId: 'abcdefghijk' })).status, 422);
+  assert.equal((await setup({ info: new Error('Looking up the video failed: ERROR: Video unavailable') }).call('POST', '/api/catalog/songs', { videoId: 'abcdefghijk' })).status, 404);
+  assert.equal((await setup({ info: new Error('Looking up the video took too long.') }).call('POST', '/api/catalog/songs', { videoId: 'abcdefghijk' })).status, 502);
+  assert.equal((await setup().call('POST', '/api/catalog/songs', { videoId: 'not-a-video-id!' })).status, 400);
+});
+
+test('no synced lyrics: the job fails with a clear message before downloading anything', async () => {
+  const { call, waitJob, calls, storage } = setup({ lyrics: [] });
+  await call('GET', '/api/catalog/search?q=tum');
+  const { json } = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  const job = await waitJob(json.jobId);
+  assert.equal(job.status, 'failed');
+  assert.match(job.error, /No synced lyrics were found for "Tum Hi Ho" by Arijit Singh/);
+  assert.equal(calls.download, 0);
+  const song = (await call('GET', `/api/songs/${json.song.id}`)).json;
+  assert.equal(song.status, 'draft');
+  assert.equal(song.audio, undefined);
+  assert.equal(storage.objects.size, 0);
+});
+
+test('split failures fail the job, leave a draft and store nothing', async () => {
+  for (const fakes of [{ splitError: new Error('Stem split failed (HTTP 500).') }, { f0: null }, { badTrack: 'vocals' }] as Fakes[]) {
+    const { call, waitJob, storage } = setup(fakes);
+    await call('GET', '/api/catalog/search?q=tum');
+    const { json } = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+    const job = await waitJob(json.jobId);
+    assert.equal(job.status, 'failed');
+    assert.ok(job.error.length > 10, job.error);
+    const song = (await call('GET', `/api/songs/${json.song.id}`)).json;
+    assert.equal(song.status, 'draft');
+    assert.equal(song.audio, undefined);
+    assert.equal(storage.objects.size, 0, `stored objects left after: ${job.error}`);
+  }
+});
+
+test('deleting the song mid-import throws the finished audio away', async () => {
+  let release!: () => void;
+  const splitGate = new Promise<void>((r) => (release = r));
+  const { call, calls, storage, repo } = setup({ splitGate });
+  await call('GET', '/api/catalog/search?q=tum');
+  const { json } = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  while (calls.split === 0) await sleep(5);
+  assert.equal((await call('DELETE', `/api/songs/${json.song.id}`)).status, 204);
+  release();
+  for (let i = 0; i < 100 && (calls.downloads.length < 3 || storage.objects.size > 0); i++) await sleep(10);
+  await sleep(20);
+  assert.equal(storage.objects.size, 0);
+  assert.equal(await repo.getSongById(json.song.id), undefined);
+});
+
+/**
+ * The same import against Postgres (job kind import_catalog, step downloading, catalog columns).
+ * Uses its own database next to TEST_DATABASE_URL's (`<name>_catalog_import`, created if missing,
+ * wiped) because pg-repo.test.ts drops the public schema of TEST_DATABASE_URL while running.
+ */
+test('import with Postgres', { skip: process.env.TEST_DATABASE_URL ? false : 'TEST_DATABASE_URL not set' }, async (t) => {
+  const pg = (await import('pg')).default;
+  const { migrate } = await import('../src/db/migrate.ts');
+  const { PgRepo } = await import('../src/db/pg-repo.ts');
+  const base = new URL(process.env.TEST_DATABASE_URL!);
+  const name = `${base.pathname.slice(1)}_catalog_import`;
+  const admin = new pg.Client({ connectionString: base.toString() });
+  await admin.connect();
+  try {
+    const exists = await admin.query('select 1 from pg_database where datname = $1', [name]);
+    if (!exists.rowCount) await admin.query(`create database "${name.replace(/"/g, '')}"`);
+  } catch (err) {
+    t.skip(`cannot create ${name}: ${err instanceof Error ? err.message : err}`);
+    return;
+  } finally {
+    await admin.end();
+  }
+  const url = new URL(base);
+  url.pathname = `/${name}`;
+  const pool = new pg.Pool({ connectionString: url.toString() });
+  try {
+    await pool.query('drop schema public cascade; create schema public;');
+    await migrate(pool, () => {});
+    const repo = new PgRepo(pool);
+    const { call, waitJob } = setup({ f0: songF0((i) => (i % 2 ? 55 : 69)) }, { repo });
+    await call('GET', '/api/catalog/search?q=bakhuda');
+    const res = await call('POST', '/api/catalog/songs', { videoId: DUET_ID });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    const job = await waitJob(res.json.jobId);
+    assert.equal(job.status, 'done', job.error);
+    const stored = await repo.getSong(GUEST_USER_ID, res.json.song.id);
+    assert.equal(stored?.source, 'catalog');
+    assert.equal(stored?.catalog?.videoId, DUET_ID);
+    assert.equal(stored?.isDuet, true);
+    assert.equal(stored?.lines.length, 10);
+    assert.ok(stored?.lines.every((l) => l.notes.length > 0));
+    assert.ok(stored?.audio?.maleVocal && stored.audio.femaleVocal && stored.audio.instrumental);
+    const row = await pool.query('select kind, status, step from jobs where id = $1', [res.json.jobId]);
+    assert.deepEqual(row.rows[0], { kind: 'import_catalog', status: 'done', step: 'done' });
+
+    const failing = setup({ lyrics: [] }, { repo });
+    await failing.call('GET', '/api/catalog/search?q=tum');
+    const f = await failing.call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+    const fj = await failing.waitJob(f.json.jobId);
+    assert.equal(fj.status, 'failed');
+    assert.equal((await repo.getSong(GUEST_USER_ID, f.json.song.id))?.status, 'draft');
+  } finally {
+    await pool.end();
+  }
+});
