@@ -12,7 +12,7 @@ import 'ui/theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Re-applied by PaletteSync whenever the theme flips.
-  SystemChrome.setSystemUIOverlayStyle(systemBarsFor(AppPalette.light));
+  SystemChrome.setSystemUIOverlayStyle(systemBarsFor(UiPalette.light));
   final storage = PrefsKeyValueStore();
   // A server address set in Profile → Server wins over the build's default.
   final savedApi = await storage.get(apiBaseUrlKey);

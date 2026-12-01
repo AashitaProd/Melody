@@ -7,6 +7,7 @@ import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/create_song_tiles.dart';
 import '../widgets/song_rows.dart';
+import '../widgets/version_picker.dart';
 import 'generating_screen.dart';
 import 'lyrics_editor_screen.dart';
 import 'sing_studio_screen.dart';
@@ -29,7 +30,7 @@ class SongDetailScreen extends StatefulWidget {
 }
 
 class _SongDetailScreenState extends State<SongDetailScreen> {
-  SingChoice? _choice;
+  SingVersion? _version;
   bool _loading = false;
   ApiException? _error;
 
@@ -57,10 +58,9 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
     if (mounted) setState(() => _loading = false);
   }
 
-  SingChoice _effectiveChoice(Song song, VoiceProfile? profile) {
-    if (!song.isDuet) return SingChoice.solo;
-    return _choice ?? suggestedChoice(profile);
-  }
+  /// The picked version, else the one for the user's voice (same rules as a
+  /// found song: duet parts, or a solo in its own key or moved for the other voice).
+  SingVersion _effectiveVersion(Song song, VoiceProfile? profile) => _version ?? defaultVersionFor(song, profile);
 
   Future<void> _confirmDelete(Song song) async {
     final danger = context.colors.danger;
@@ -116,7 +116,8 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
               ),
       );
     }
-    final choice = _effectiveChoice(song, store.profile);
+    final version = _effectiveVersion(song, store.profile);
+    final choice = version.choice;
     final takes = [...store.takesFor(song.id)]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final ready = song.status == SongStatus.ready;
     final catalog = song.source == SongSource.catalog;
@@ -244,8 +245,17 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
             const SizedBox(height: AppSpacing.xl),
           ],
 
-          if (ready && song.isDuet) ...[
-            _PartPicker(song: song, choice: choice, onChanged: (v) => setState(() => _choice = v)),
+          if (ready) ...[
+            Text('Choose your version', style: context.text.headlineSmall),
+            const SizedBox(height: AppSpacing.md),
+            VersionPicker(
+              versions: singVersionsFor(song),
+              selected: version,
+              onChanged: (v) {
+                HapticFeedback.selectionClick();
+                setState(() => _version = v);
+              },
+            ),
             const SizedBox(height: AppSpacing.xxl),
           ],
 
@@ -268,7 +278,11 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
               SongStatus.ready => PrimaryButton(
                 label: 'Start singing',
                 icon: Icons.mic_none_rounded,
-                onPressed: () => pushPage(context, SingStudioScreen(songId: song.id, choice: choice), fullscreen: true),
+                onPressed: () => pushPage(
+                  context,
+                  SingStudioScreen(songId: song.id, choice: choice, transpose: version.transpose),
+                  fullscreen: true,
+                ),
               ),
               SongStatus.draft when catalog => const SizedBox.shrink(),
               SongStatus.draft => PrimaryButton(
@@ -286,110 +300,6 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
         ),
       ),
     );
-  }
-}
-
-/// "I'll sing…" for duets: a segmented control of parts and a one-line explainer.
-class _PartPicker extends StatelessWidget {
-  const _PartPicker({required this.song, required this.choice, required this.onChanged});
-
-  final Song song;
-  final SingChoice choice;
-  final ValueChanged<SingChoice> onChanged;
-
-  static const _titles = {
-    SingChoice.male: 'Male',
-    SingChoice.female: 'Female',
-    SingChoice.both: 'Both',
-    SingChoice.solo: 'Solo',
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    const options = SingChoice.values;
-    final mine = linesForChoice(song.lines, choice).length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(child: Text("I'll sing", style: context.text.headlineSmall)),
-            Text('$mine of ${song.lines.length} lines', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.md),
-        Semantics(
-          label: 'Part to sing',
-          child: SegmentedControl<SingChoice>(
-            segments: [for (final v in options) Segment(v, _titles[v]!)],
-            selected: choice,
-            onChanged: onChanged,
-          ),
-        ),
-        const SizedBox(height: AppSpacing.md),
-        Text.rich(
-          _explain(c, choice, song.isDuet),
-          style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.5),
-        ),
-      ],
-    );
-  }
-
-  static TextSpan _explain(AppPalette p, SingChoice v, bool duet) {
-    final w = FontWeight.w600;
-    final blue = TextStyle(color: p.male, fontWeight: w);
-    final pink = TextStyle(color: p.female, fontWeight: w);
-    final purple = TextStyle(color: p.both, fontWeight: w);
-    if (!duet) {
-      return const TextSpan(text: 'Solo song. You sing every line while the AI plays the music under you.');
-    }
-    return switch (v) {
-      SingChoice.male => TextSpan(
-        children: [
-          const TextSpan(text: 'The AI sings the '),
-          TextSpan(text: 'female lines', style: pink),
-          const TextSpan(text: '. You sing the '),
-          TextSpan(text: 'male lines', style: blue),
-          const TextSpan(text: ', and the '),
-          TextSpan(text: 'both lines', style: purple),
-          const TextSpan(text: ' together.'),
-        ],
-      ),
-      SingChoice.female => TextSpan(
-        children: [
-          const TextSpan(text: 'The AI sings the '),
-          TextSpan(text: 'male lines', style: blue),
-          const TextSpan(text: '. You sing the '),
-          TextSpan(text: 'female lines', style: pink),
-          const TextSpan(text: ', and the '),
-          TextSpan(text: 'both lines', style: purple),
-          const TextSpan(text: ' together.'),
-        ],
-      ),
-      SingChoice.both => TextSpan(
-        children: [
-          const TextSpan(text: 'The AI sings the '),
-          TextSpan(text: 'male', style: blue),
-          const TextSpan(text: ' and '),
-          TextSpan(text: 'female', style: pink),
-          const TextSpan(text: ' solo lines. You join in on the '),
-          TextSpan(text: 'both lines', style: purple),
-          const TextSpan(text: '.'),
-        ],
-      ),
-      SingChoice.solo => TextSpan(
-        children: [
-          const TextSpan(text: 'You sing '),
-          TextSpan(
-            text: 'every line',
-            style: TextStyle(color: p.accent3, fontWeight: w),
-          ),
-          const TextSpan(text: '. The AI only plays the music.'),
-        ],
-      ),
-    };
   }
 }
 

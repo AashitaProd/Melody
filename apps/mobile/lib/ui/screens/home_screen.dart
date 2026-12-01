@@ -5,9 +5,9 @@ import '../../state/app_store.dart';
 import '../tabs.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/create_song_tiles.dart';
 import '../widgets/song_rows.dart';
 import 'coach_screen.dart';
-import 'song_detail_screen.dart';
 
 /// Home tab: a greeting, one primary action (continue singing, or create a
 /// song), your songs as a shelf, and a single daily-practice entry.
@@ -72,11 +72,7 @@ class HomeScreen extends StatelessWidget {
 
             // The one primary action.
             if (last != null && lastSong != null)
-              _ContinueCard(
-                song: lastSong,
-                take: last,
-                onTap: () => pushPage(context, SongDetailScreen(songId: lastSong.id)),
-              )
+              _ContinueCard(song: lastSong, take: last, onTap: () => openSong(context, lastSong))
             else
               PrimaryButton(
                 label: 'Create a song',
