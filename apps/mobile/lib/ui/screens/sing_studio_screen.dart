@@ -777,11 +777,7 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
                 child: Container(
                   width: 40,
                   height: 40,
-                  decoration: BoxDecoration(
-                    color: c.card,
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(color: c.border),
-                  ),
+                  decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(AppRadius.md)),
                   child: Icon(Icons.keyboard_arrow_down_rounded, size: 24, color: c.textMuted),
                 ),
               ),
@@ -885,11 +881,7 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 6, 4, 6),
-        decoration: BoxDecoration(
-          color: c.card,
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          border: Border.all(color: c.border),
-        ),
+        decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(AppRadius.md)),
         child: Row(
           children: [
             Icon(Icons.headphones_outlined, size: 18, color: c.textMuted),
@@ -1132,11 +1124,7 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     final c = context.colors;
     return Container(
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: c.card,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: c.border),
-      ),
+      decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(AppRadius.lg)),
       child: ListView.builder(
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(8, 32, 8, 120),
@@ -1257,7 +1245,7 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
       padding: EdgeInsets.fromLTRB(16, 12, 16, 12 + MediaQuery.paddingOf(context).bottom),
       decoration: BoxDecoration(
         color: c.bg,
-        border: Border(top: BorderSide(color: c.border)),
+        border: Border(top: BorderSide(color: c.separator, width: 0.5)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1443,11 +1431,7 @@ class _Stepper extends StatelessWidget {
     return Container(
       height: 64,
       padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
-      decoration: BoxDecoration(
-        color: c.card,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: c.border),
-      ),
+      decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(AppRadius.md)),
       child: Row(
         children: [
           btn(Icons.remove_rounded, onMinus, 'down'),
@@ -1547,11 +1531,7 @@ class _RoundButton extends StatelessWidget {
           Container(
             width: 48,
             height: 48,
-            decoration: BoxDecoration(
-              color: c.card,
-              shape: BoxShape.circle,
-              border: Border.all(color: c.border),
-            ),
+            decoration: BoxDecoration(color: c.card, shape: BoxShape.circle),
             child: Icon(icon, size: 22, color: enabled ? c.text : c.tint(c.textFaint, 60)),
           ),
           const SizedBox(height: 4),

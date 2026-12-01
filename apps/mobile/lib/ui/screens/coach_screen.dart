@@ -22,7 +22,8 @@ import 'voice_test_screen.dart';
   ExerciseKind.trickySpot => (Icons.replay_rounded, c.female, 'Tricky spot'),
 };
 
-/// Coach tab: today's plan, exercises and tricky spots from recent takes.
+/// Daily practice page (pushed from Home and Profile): today's plan,
+/// exercises and tricky spots from recent takes.
 class CoachScreen extends StatelessWidget {
   const CoachScreen({super.key});
 
@@ -36,124 +37,127 @@ class CoachScreen extends StatelessWidget {
     final totalMin = plan.fold<int>(0, (s, e) => s + e.minutes);
     final doneMin = plan.where((e) => e.done ?? false).fold<int>(0, (s, e) => s + e.minutes);
     final spots = _recentTrickySpots(store);
-    final bottomPad = 60 + MediaQuery.paddingOf(context).bottom + AppSpacing.xl;
+    final bottomPad = AppSpacing.xxl + MediaQuery.paddingOf(context).bottom;
 
-    return ColoredBox(
-      color: c.bg,
-      child: SafeArea(
-        bottom: false,
-        child: RefreshIndicator(
-          color: c.accent,
-          backgroundColor: c.card,
-          onRefresh: () => store.loadPlan(silent: true),
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.xl, AppSpacing.lg, bottomPad),
-            children: [
-              PageHeader(
-                title: 'Today\'s practice',
-                subtitle: plan.isEmpty
-                    ? 'Your daily plan is built from your voice profile and recent takes.'
-                    : '${plan.length} exercises · about $totalMin minutes, built for your voice',
-                action: store.profile != null && !store.planRes.isLoading
-                    ? _RefreshButton(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          store.loadPlan(refresh: true);
-                        },
-                      )
-                    : null,
-              ),
-              if (store.profile == null || store.planNeedsVoiceTest) ...[
-                AppCard(
-                  color: c.accentSoft,
-                  borderColor: c.tint(c.accent, 30),
-                  padding: const EdgeInsets.all(AppSpacing.md),
-                  onTap: () => pushPage(context, const VoiceTestScreen()),
-                  child: Row(
-                    children: [
-                      IconBadge(Icons.graphic_eq_rounded, color: c.accent, size: 36),
-                      const SizedBox(width: AppSpacing.md),
-                      Expanded(
-                        child: Text(
-                          'Take the 1-minute voice test so exercises fit your range.',
-                          style: context.text.bodyMedium?.copyWith(color: c.text),
-                        ),
-                      ),
-                      Icon(Icons.chevron_right_rounded, color: c.textMuted),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.lg),
-              ],
+    return Scaffold(
+      backgroundColor: c.bg,
+      appBar: AppBar(
+        backgroundColor: c.bg,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        actions: [
+          if (store.profile != null && !store.planRes.isLoading)
+            _RefreshButton(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                store.loadPlan(refresh: true);
+              },
+            ),
+          const SizedBox(width: AppSpacing.lg),
+        ],
+      ),
+      body: RefreshIndicator(
+        color: c.accent,
+        backgroundColor: c.card,
+        onRefresh: () => store.loadPlan(silent: true),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(AppSpacing.xl, 0, AppSpacing.xl, bottomPad),
+          children: [
+            PageHeader(
+              title: 'Daily practice',
+              subtitle: plan.isEmpty
+                  ? 'Your daily plan is built from your voice profile and recent takes.'
+                  : '${plan.length} exercises · about $totalMin minutes, built for your voice',
+            ),
+            if (store.profile == null || store.planNeedsVoiceTest) ...[
               AppCard(
-                padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.sm),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                color: c.accentSoft,
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                onTap: () => pushPage(context, const VoiceTestScreen()),
+                child: Row(
                   children: [
-                    _PlanHeader(
-                      done: done,
-                      total: plan.length,
-                      doneMin: doneMin,
-                      totalMin: totalMin,
-                      streak: store.streakDays,
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    _ProgressLine(frac: plan.isEmpty ? 0 : done / plan.length),
-                    const SizedBox(height: AppSpacing.sm),
-                    if (plan.isEmpty && store.planRes.isPending)
-                      const LoadingView(label: 'Building your plan…', compact: true)
-                    else if (plan.isEmpty && store.planRes.hasError)
-                      ErrorView(error: store.planRes.error!, compact: true, onRetry: store.loadPlan)
-                    else if (plan.isEmpty)
-                      EmptyState(
-                        icon: Icons.self_improvement_rounded,
-                        title: store.planNeedsVoiceTest ? 'No plan yet' : 'Nothing planned today',
-                        message: store.planNeedsVoiceTest
-                            ? 'Take the voice test and your coach will build a daily plan for your range.'
-                            : 'Sing a song and your coach will pick exercises from your takes.',
+                    IconBadge(Icons.graphic_eq_rounded, color: c.accent, size: 36),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: Text(
+                        'Take the 1-minute voice test so exercises fit your range.',
+                        style: context.text.bodyMedium?.copyWith(color: c.text),
                       ),
-                    for (var i = 0; i < plan.length; i++) ...[
-                      if (i > 0) Divider(height: 1, thickness: 1, color: c.border),
-                      _ExerciseRow(exercise: plan[i], onTap: () => _open(context, plan[i])),
-                    ],
-                    if (plan.isNotEmpty && done == plan.length) ...[
-                      const SizedBox(height: AppSpacing.sm),
-                      Notice(
-                        child: Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(
-                                text: 'Plan complete — great work! ',
-                                style: TextStyle(fontWeight: FontWeight.w600, color: c.text),
-                              ),
-                              const TextSpan(text: 'Your streak is safe. Come back tomorrow for a fresh plan.'),
-                            ],
-                          ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: c.textMuted),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AppSpacing.lg),
+            ],
+            AppCard(
+              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.sm),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _PlanHeader(
+                    done: done,
+                    total: plan.length,
+                    doneMin: doneMin,
+                    totalMin: totalMin,
+                    streak: store.streakDays,
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  _ProgressLine(frac: plan.isEmpty ? 0 : done / plan.length),
+                  const SizedBox(height: AppSpacing.sm),
+                  if (plan.isEmpty && store.planRes.isPending)
+                    const LoadingView(label: 'Building your plan…', compact: true)
+                  else if (plan.isEmpty && store.planRes.hasError)
+                    ErrorView(error: store.planRes.error!, compact: true, onRetry: store.loadPlan)
+                  else if (plan.isEmpty)
+                    EmptyState(
+                      icon: Icons.self_improvement_rounded,
+                      title: store.planNeedsVoiceTest ? 'No plan yet' : 'Nothing planned today',
+                      message: store.planNeedsVoiceTest
+                          ? 'Take the voice test and your coach will build a daily plan for your range.'
+                          : 'Sing a song and your coach will pick exercises from your takes.',
+                    ),
+                  for (var i = 0; i < plan.length; i++) ...[
+                    if (i > 0) Divider(height: 1, thickness: 0.5, indent: 36 + AppSpacing.md, color: c.separator),
+                    _ExerciseRow(exercise: plan[i], onTap: () => _open(context, plan[i])),
+                  ],
+                  if (plan.isNotEmpty && done == plan.length) ...[
+                    const SizedBox(height: AppSpacing.sm),
+                    Notice(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text: 'Plan complete — great work! ',
+                              style: TextStyle(fontWeight: FontWeight.w600, color: c.text),
+                            ),
+                            const TextSpan(text: 'Your streak is safe. Come back tomorrow for a fresh plan.'),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: AppSpacing.sm),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                  ],
+                ],
+              ),
+            ),
+            if (spots.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.xxl),
+              const SectionHeader('Tricky spots', subtitle: 'From your recent takes'),
+              AppCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (var i = 0; i < spots.length; i++) ...[
+                      if (i > 0) Divider(height: 1, thickness: 0.5, indent: AppSpacing.lg, color: c.separator),
+                      _TrickySpotRow(spot: spots[i]),
                     ],
                   ],
                 ),
               ),
-              if (spots.isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.xxl),
-                const SectionHeader('Tricky spots', subtitle: 'From your recent takes'),
-                AppCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      for (var i = 0; i < spots.length; i++) ...[
-                        if (i > 0) Divider(height: 1, thickness: 1, color: c.border),
-                        _TrickySpotRow(spot: spots[i]),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
             ],
-          ),
+          ],
         ),
       ),
     );
@@ -234,20 +238,16 @@ class _RefreshButton extends StatelessWidget {
           onTap: onTap,
           child: Container(
             height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: c.card,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border.all(color: c.border),
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(color: c.fill, borderRadius: BorderRadius.circular(AppRadius.full)),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.refresh_rounded, size: 16, color: c.text),
+                Icon(Icons.refresh_rounded, size: 16, color: c.accent),
                 const SizedBox(width: 6),
                 Text(
                   'Refresh',
-                  style: context.text.labelLarge?.copyWith(color: c.text, fontWeight: FontWeight.w600),
+                  style: context.text.labelLarge?.copyWith(color: c.accent, fontWeight: FontWeight.w600),
                 ),
               ],
             ),
@@ -342,7 +342,7 @@ class _ProgressLine extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppRadius.full),
       child: SizedBox(
-        height: 4,
+        height: 6,
         child: TweenAnimationBuilder<double>(
           tween: Tween(end: frac.clamp(0.0, 1.0)),
           duration: const Duration(milliseconds: 500),

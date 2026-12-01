@@ -92,7 +92,10 @@ class WelcomeScreen extends StatelessWidget {
                           TextSpan(
                             text: 'I already have an account · ',
                             children: [
-                              TextSpan(text: 'Sign in', style: TextStyle(color: c.accent)),
+                              TextSpan(
+                                text: 'Sign in',
+                                style: TextStyle(color: c.accent),
+                              ),
                             ],
                           ),
                         ),
@@ -126,11 +129,7 @@ class _SampleTake extends StatelessWidget {
     final c = context.colors;
     final meta = monoStyle(fontSize: 11.5, color: c.textMuted);
     return Container(
-      decoration: BoxDecoration(
-        color: c.card,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: c.border),
-      ),
+      decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(AppRadius.lg)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -157,7 +156,10 @@ class _SampleTake extends StatelessWidget {
                     style: meta,
                     children: [
                       const TextSpan(text: 'overall '),
-                      TextSpan(text: '78', style: TextStyle(color: c.text)),
+                      TextSpan(
+                        text: '78',
+                        style: TextStyle(color: c.text),
+                      ),
                       const TextSpan(text: '   pitch 74   timing 86'),
                     ],
                   ),
@@ -168,7 +170,9 @@ class _SampleTake extends StatelessWidget {
           for (final (line, part, verdict, score) in _lines)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              decoration: BoxDecoration(border: Border(top: BorderSide(color: c.border))),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: c.separator, width: 0.5)),
+              ),
               child: Row(
                 children: [
                   Container(
@@ -220,7 +224,9 @@ class _Step extends StatelessWidget {
     final line = BorderSide(color: c.border);
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 12),
-      decoration: BoxDecoration(border: Border(top: line, bottom: last ? line : BorderSide.none)),
+      decoration: BoxDecoration(
+        border: Border(top: line, bottom: last ? line : BorderSide.none),
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

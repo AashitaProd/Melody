@@ -19,61 +19,186 @@ LinearGradient get brandGradientH => LinearGradient(colors: [AppColors.accent, A
 /// When false (widget tests), skip google_fonts network loading.
 bool useGoogleFonts = true;
 
+// --------------------------------------------------------------------- palette
+//
+// The redesign's palettes: white / near-black pages, soft grey cards, one
+// coral-red accent. They replace `AppPalette.light` / `.dark` from
+// core/tokens.dart (kept there for the web port); the app reads these through
+// `context.colors` and `AppColors.xxx` as before.
+
+abstract final class UiPalette {
+  /// Light (the app default): white page, soft grey cards, hairline separators.
+  static const light = AppPalette(
+    brightness: Brightness.light,
+    bg: Color(0xFFFFFFFF),
+    bgElevated: Color(0xFFFFFFFF),
+    card: Color(0xFFF4F4F6),
+    cardHover: Color(0xFFEBEBEF),
+    border: Color(0xFFE6E6EA),
+    borderStrong: Color(0xFFD1D1D6),
+    text: Color(0xFF1D1D1F),
+    textMuted: Color(0xFF6E6E73),
+    textFaint: Color(0xFF86868B),
+    accent: Color(0xFFE8344A),
+    accentInk: Color(0xFFFFFFFF),
+    accentSoft: Color(0x1AE8344A),
+    accent2: Color(0xFF5856D6),
+    accent3: Color(0xFFB0650A),
+    male: Color(0xFF2F6BDB),
+    female: Color(0xFFC2367A),
+    both: Color(0xFF7A4FD1),
+    info: Color(0xFF1F78B4),
+    success: Color(0xFF1E8A50),
+    warning: Color(0xFFB0650A),
+    danger: Color(0xFFD7263D),
+    keyWhite: Color(0xFFFFFFFF),
+    keyBlack: Color(0xFF1D1D1F),
+    keyRange: Color(0xFFF6C9CF),
+    keyRangeBlack: Color(0xFF8A3440),
+    keyComfortA: Color(0xFFF26B7C),
+    keyComfortB: Color(0xFFE8344A),
+    keyComfortBlack: Color(0xFFB52537),
+    shadowColor: Color(0xFF000000),
+  );
+
+  /// Dark: true black page, raised grey cards, the accent a touch brighter.
+  static const dark = AppPalette(
+    brightness: Brightness.dark,
+    bg: Color(0xFF000000),
+    bgElevated: Color(0xFF1C1C1E),
+    card: Color(0xFF1C1C1E),
+    cardHover: Color(0xFF2C2C2E),
+    border: Color(0xFF2C2C2E),
+    borderStrong: Color(0xFF48484A),
+    text: Color(0xFFF5F5F7),
+    textMuted: Color(0xFFA1A1A6),
+    textFaint: Color(0xFF8D8D93),
+    accent: Color(0xFFFF4D5E),
+    accentInk: Color(0xFFFFFFFF),
+    accentSoft: Color(0x2EFF4D5E),
+    accent2: Color(0xFF9EA2F2),
+    accent3: Color(0xFFE8A84B),
+    male: Color(0xFF7AA5FF),
+    female: Color(0xFFF080B2),
+    both: Color(0xFFB39BF7),
+    info: Color(0xFF72C0E8),
+    success: Color(0xFF4FD08A),
+    warning: Color(0xFFE8B04B),
+    danger: Color(0xFFFF6B6B),
+    keyWhite: Color(0xFFE5E5EA),
+    keyBlack: Color(0xFF1C1C1E),
+    keyRange: Color(0xFFA8505C),
+    keyRangeBlack: Color(0xFF5C2A32),
+    keyComfortA: Color(0xFFFF7A87),
+    keyComfortB: Color(0xFFFF4D5E),
+    keyComfortBlack: Color(0xFFB8323F),
+    shadowColor: Color(0xFF000000),
+  );
+
+  static AppPalette of(Brightness b) => b == Brightness.dark ? dark : light;
+}
+
+/// Extra tokens of the redesign, on top of [AppPalette].
+extension UiPaletteX on AppPalette {
+  /// Soft grey fill for grouped rows, inputs and segmented tracks (= [AppPalette.card]).
+  Color get fill => card;
+
+  /// The selected thumb of a segmented control: white on the grey track in
+  /// light, a lighter grey in dark.
+  Color get thumb => isDark ? cardHover : bg;
+
+  /// Hairline between list rows (= [AppPalette.border]).
+  Color get separator => border;
+
+  /// A very soft, wide shadow for things floating over the page (thumbs,
+  /// sheets, the mini player). Never on ordinary cards.
+  List<BoxShadow> get softShadow => [
+    BoxShadow(
+      color: shadowColor.withValues(alpha: isDark ? 0.4 : 0.06),
+      offset: const Offset(0, 2),
+      blurRadius: 8,
+    ),
+  ];
+}
+
+/// Corner radii of the redesign (softer than the core `AppRadius` scale).
+abstract final class UiRadius {
+  /// Small tags and badges.
+  static const double tag = 8;
+
+  /// Buttons, inputs, list thumbnails.
+  static const double control = 14;
+
+  /// Cards and covers.
+  static const double card = 18;
+
+  /// Bottom sheets and dialogs.
+  static const double sheet = 24;
+}
+
 // ------------------------------------------------------------------ typography
 //
-// Same families as the web: Schibsted Grotesk for display / headings,
-// Instrument Sans for body and UI, JetBrains Mono for numbers and notes.
+// One family, Inter, close to the system UI fonts: large bold titles with
+// tight tracking, calm body text, tabular figures for numbers.
 
-TextStyle _head(TextStyle? s) => useGoogleFonts ? GoogleFonts.schibstedGrotesk(textStyle: s) : (s ?? const TextStyle());
+TextStyle _font(TextStyle? s) => useGoogleFonts ? GoogleFonts.inter(textStyle: s) : (s ?? const TextStyle());
+
+TextStyle _head(TextStyle? s) => _font(s);
 
 TextTheme _textTheme(TextTheme base, AppPalette p) {
-  final t = useGoogleFonts ? GoogleFonts.instrumentSansTextTheme(base) : base;
+  final t = useGoogleFonts ? GoogleFonts.interTextTheme(base) : base;
   TextStyle head(TextStyle? s, double size, FontWeight w, double tracking, double height) =>
       _head(s).copyWith(fontSize: size, fontWeight: w, letterSpacing: tracking, height: height);
   return t
       .copyWith(
-        displayLarge: head(t.displayLarge, 56, FontWeight.w700, -2, 1.02),
-        displayMedium: head(t.displayMedium, 44, FontWeight.w700, -1.6, 1.05),
-        displaySmall: head(t.displaySmall, 36, FontWeight.w700, -1.2, 1.08),
-        headlineLarge: head(t.headlineLarge, 32, FontWeight.w700, -1, 1.1),
-        headlineMedium: head(t.headlineMedium, 28, FontWeight.w700, -0.8, 1.12),
-        headlineSmall: head(t.headlineSmall, 23, FontWeight.w700, -0.5, 1.15),
-        titleLarge: head(t.titleLarge, 19, FontWeight.w600, -0.3, 1.25),
-        titleMedium: t.titleMedium?.copyWith(fontSize: 15.5, fontWeight: FontWeight.w600, letterSpacing: -0.1),
-        titleSmall: t.titleSmall?.copyWith(fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: 0),
-        bodyLarge: t.bodyLarge?.copyWith(fontSize: 16, height: 1.5, letterSpacing: 0),
-        bodyMedium: t.bodyMedium?.copyWith(fontSize: 14, height: 1.45, letterSpacing: 0),
-        bodySmall: t.bodySmall?.copyWith(fontSize: 12.5, height: 1.4, letterSpacing: 0),
-        labelLarge: t.labelLarge?.copyWith(fontSize: 14, fontWeight: FontWeight.w500, letterSpacing: 0),
-        labelMedium: t.labelMedium?.copyWith(fontSize: 12.5, fontWeight: FontWeight.w500, letterSpacing: 0),
-        labelSmall: t.labelSmall?.copyWith(fontSize: 11, fontWeight: FontWeight.w500, letterSpacing: 0.2),
+        displayLarge: head(t.displayLarge, 52, FontWeight.w700, -1.8, 1.05),
+        displayMedium: head(t.displayMedium, 42, FontWeight.w700, -1.4, 1.08),
+        displaySmall: head(t.displaySmall, 36, FontWeight.w700, -1.1, 1.1),
+        headlineLarge: head(t.headlineLarge, 34, FontWeight.w700, -1, 1.12),
+        headlineMedium: head(t.headlineMedium, 28, FontWeight.w700, -0.7, 1.15),
+        headlineSmall: head(t.headlineSmall, 22, FontWeight.w700, -0.4, 1.2),
+        titleLarge: head(t.titleLarge, 20, FontWeight.w600, -0.3, 1.25),
+        titleMedium: t.titleMedium?.copyWith(
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+          letterSpacing: -0.2,
+          height: 1.3,
+        ),
+        titleSmall: t.titleSmall?.copyWith(fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: -0.1, height: 1.3),
+        bodyLarge: t.bodyLarge?.copyWith(fontSize: 17, height: 1.45, letterSpacing: -0.2),
+        bodyMedium: t.bodyMedium?.copyWith(fontSize: 15, height: 1.4, letterSpacing: -0.1),
+        bodySmall: t.bodySmall?.copyWith(fontSize: 13, height: 1.35, letterSpacing: 0),
+        labelLarge: t.labelLarge?.copyWith(fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: -0.1),
+        labelMedium: t.labelMedium?.copyWith(fontSize: 13, fontWeight: FontWeight.w500, letterSpacing: 0),
+        labelSmall: t.labelSmall?.copyWith(fontSize: 11, fontWeight: FontWeight.w500, letterSpacing: 0.1),
       )
       .apply(bodyColor: p.text, displayColor: p.text);
 }
 
-/// Monospace style (JetBrains Mono) with tabular figures, for scores, Hz,
-/// cents, timers and note names. Colour defaults to the theme's text colour.
+/// Number style with tabular figures, for scores, Hz, cents, timers and note
+/// names (formerly a monospace face; now Inter so numbers sit calmly in the
+/// text). Colour defaults to the theme's text colour.
 TextStyle monoStyle({double fontSize = 14, FontWeight fontWeight = FontWeight.w500, Color? color, double? height}) {
   final s = TextStyle(
     fontSize: fontSize,
     fontWeight: fontWeight,
     color: color,
     height: height,
-    letterSpacing: -0.2,
+    letterSpacing: -0.1,
     fontFeatures: const [FontFeature.tabularFigures()],
   );
-  return useGoogleFonts ? GoogleFonts.jetBrainsMono(textStyle: s) : s.copyWith(fontFamily: 'monospace');
+  return _font(s);
 }
 
-/// Display style (Schibsted Grotesk, bold, tight) at any size, e.g. a huge
-/// countdown number or a hero title that doesn't fit a text-theme slot.
+/// Display style (bold, tight) at any size, e.g. a huge countdown number or a
+/// hero title that doesn't fit a text-theme slot.
 TextStyle displayStyle({double fontSize = 36, FontWeight fontWeight = FontWeight.w700, Color? color, double? height}) =>
     _head(null).copyWith(
       fontSize: fontSize,
       fontWeight: fontWeight,
       color: color,
-      height: height ?? 1.05,
-      letterSpacing: -fontSize * 0.035,
+      height: height ?? 1.08,
+      letterSpacing: -fontSize * 0.03,
     );
 
 // ----------------------------------------------------------------------- theme
@@ -82,7 +207,7 @@ final _cache = <(Brightness, bool), ThemeData>{};
 
 /// The [ThemeData] for [brightness] (light is the app default).
 ThemeData buildTheme([Brightness brightness = Brightness.light]) =>
-    _cache[(brightness, useGoogleFonts)] ??= _build(AppPalette.of(brightness));
+    _cache[(brightness, useGoogleFonts)] ??= _build(UiPalette.of(brightness));
 
 ThemeData _build(AppPalette p) {
   final dark = p.isDark;
@@ -121,10 +246,10 @@ ThemeData _build(AppPalette p) {
   final text = _textTheme(base.textTheme, p);
   final overlay = dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark;
   OutlineInputBorder inputBorder(Color c, [double w = 1]) => OutlineInputBorder(
-    borderRadius: BorderRadius.circular(AppRadius.md),
+    borderRadius: BorderRadius.circular(UiRadius.control),
     borderSide: BorderSide(color: c, width: w),
   );
-  final buttonShape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md));
+  final buttonShape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(UiRadius.control));
   final buttonText = text.labelLarge?.copyWith(fontWeight: FontWeight.w600);
   return base.copyWith(
     extensions: [p],
@@ -151,10 +276,7 @@ ThemeData _build(AppPalette p) {
       color: p.card,
       elevation: 0,
       margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        side: BorderSide(color: p.border),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(UiRadius.card)),
     ),
     dividerTheme: DividerThemeData(color: p.border, space: 1, thickness: 1),
     filledButtonTheme: FilledButtonThemeData(
@@ -163,7 +285,7 @@ ThemeData _build(AppPalette p) {
         foregroundColor: p.accentInk,
         disabledBackgroundColor: p.accent.withValues(alpha: 0.4),
         disabledForegroundColor: p.accentInk.withValues(alpha: 0.8),
-        minimumSize: const Size(64, 44),
+        minimumSize: const Size(64, 50),
         shape: buttonShape,
         textStyle: buttonText,
         elevation: 0,
@@ -173,7 +295,7 @@ ThemeData _build(AppPalette p) {
       style: ElevatedButton.styleFrom(
         backgroundColor: p.accent,
         foregroundColor: p.accentInk,
-        minimumSize: const Size(64, 44),
+        minimumSize: const Size(64, 50),
         shape: buttonShape,
         textStyle: buttonText,
         elevation: 0,
@@ -184,8 +306,8 @@ ThemeData _build(AppPalette p) {
       style: OutlinedButton.styleFrom(
         backgroundColor: p.card,
         foregroundColor: p.text,
-        side: BorderSide(color: p.border),
-        minimumSize: const Size(64, 44),
+        side: BorderSide.none,
+        minimumSize: const Size(64, 50),
         shape: buttonShape,
         textStyle: buttonText,
       ),
@@ -194,19 +316,16 @@ ThemeData _build(AppPalette p) {
       style: TextButton.styleFrom(foregroundColor: p.textMuted, shape: buttonShape, textStyle: buttonText),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: IconButton.styleFrom(
-        foregroundColor: p.textMuted,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
-      ),
+      style: IconButton.styleFrom(foregroundColor: p.textMuted, shape: const CircleBorder()),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: p.card,
       hintStyle: TextStyle(color: p.textFaint),
       labelStyle: TextStyle(color: p.textMuted),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-      border: inputBorder(p.border),
-      enabledBorder: inputBorder(p.border),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+      border: inputBorder(Colors.transparent),
+      enabledBorder: inputBorder(Colors.transparent),
       focusedBorder: inputBorder(p.accent, 1.5),
       errorBorder: inputBorder(p.danger),
       focusedErrorBorder: inputBorder(p.danger, 1.5),
@@ -219,8 +338,8 @@ ThemeData _build(AppPalette p) {
     chipTheme: ChipThemeData(
       backgroundColor: p.card,
       selectedColor: p.accentSoft,
-      side: BorderSide(color: p.border),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+      side: BorderSide.none,
+      shape: const StadiumBorder(),
       labelStyle: text.labelLarge?.copyWith(color: p.text),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
     ),
@@ -232,12 +351,8 @@ ThemeData _build(AppPalette p) {
       trackHeight: 4,
     ),
     switchTheme: SwitchThemeData(
-      thumbColor: WidgetStateProperty.resolveWith(
-        (s) => s.contains(WidgetState.selected) ? p.accentInk : p.textFaint,
-      ),
-      trackColor: WidgetStateProperty.resolveWith(
-        (s) => s.contains(WidgetState.selected) ? p.accent : p.border,
-      ),
+      thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? p.accentInk : p.textFaint),
+      trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? p.accent : p.border),
       trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
     ),
     checkboxTheme: CheckboxThemeData(
@@ -249,9 +364,7 @@ ThemeData _build(AppPalette p) {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.xs)),
     ),
     radioTheme: RadioThemeData(
-      fillColor: WidgetStateProperty.resolveWith(
-        (s) => s.contains(WidgetState.selected) ? p.accent : p.borderStrong,
-      ),
+      fillColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? p.accent : p.borderStrong),
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(
       color: p.accent,
@@ -260,11 +373,11 @@ ThemeData _build(AppPalette p) {
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
-        backgroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? p.cardHover : p.card),
+        backgroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? p.thumb : p.card),
         foregroundColor: WidgetStateProperty.resolveWith(
           (s) => s.contains(WidgetState.selected) ? p.text : p.textMuted,
         ),
-        side: WidgetStatePropertyAll(BorderSide(color: p.border)),
+        side: const WidgetStatePropertyAll(BorderSide.none),
         shape: WidgetStatePropertyAll(buttonShape),
         textStyle: WidgetStatePropertyAll(buttonText),
       ),
@@ -273,26 +386,26 @@ ThemeData _build(AppPalette p) {
       labelColor: p.text,
       unselectedLabelColor: p.textFaint,
       indicatorColor: p.accent,
-      dividerColor: p.border,
+      dividerColor: Colors.transparent,
       labelStyle: text.labelLarge?.copyWith(fontWeight: FontWeight.w600),
       unselectedLabelStyle: text.labelLarge,
     ),
     listTileTheme: ListTileThemeData(
       iconColor: p.textMuted,
       textColor: p.text,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(UiRadius.control)),
     ),
     tooltipTheme: TooltipThemeData(
-      decoration: BoxDecoration(color: p.text, borderRadius: BorderRadius.circular(AppRadius.sm)),
+      decoration: BoxDecoration(color: p.text, borderRadius: BorderRadius.circular(UiRadius.tag)),
       textStyle: text.bodySmall?.copyWith(color: p.bg),
     ),
     snackBarTheme: SnackBarThemeData(
       backgroundColor: p.text,
       contentTextStyle: text.bodyMedium?.copyWith(color: p.bg),
-      actionTextColor: dark ? AppPalette.light.accent : AppPalette.dark.accent,
+      actionTextColor: dark ? UiPalette.light.accent : UiPalette.dark.accent,
       behavior: SnackBarBehavior.floating,
       elevation: 0,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(UiRadius.control)),
     ),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: p.bgElevated,
@@ -300,10 +413,7 @@ ThemeData _build(AppPalette p) {
       showDragHandle: true,
       dragHandleColor: p.borderStrong,
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
-        side: BorderSide(color: p.border),
-      ),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(UiRadius.sheet))),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: p.bgElevated,
@@ -311,19 +421,14 @@ ThemeData _build(AppPalette p) {
       elevation: 0,
       titleTextStyle: text.titleLarge,
       contentTextStyle: text.bodyMedium?.copyWith(color: p.textMuted),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        side: BorderSide(color: p.border),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(UiRadius.sheet)),
     ),
     popupMenuTheme: PopupMenuThemeData(
-      color: p.card,
+      color: p.bgElevated,
       surfaceTintColor: Colors.transparent,
-      elevation: 1,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        side: BorderSide(color: p.border),
-      ),
+      elevation: 6,
+      shadowColor: p.shadowColor.withValues(alpha: p.isDark ? 0.5 : 0.18),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(UiRadius.control)),
     ),
     pageTransitionsTheme: const PageTransitionsTheme(
       builders: {
@@ -369,7 +474,7 @@ class _PaletteSyncState extends State<PaletteSync> {
     if (_applied != b) {
       final first = _applied == null;
       _applied = b;
-      AppPalette.current = AppPalette.of(b);
+      AppPalette.current = UiPalette.of(b);
       SystemChrome.setSystemUIOverlayStyle(systemBarsFor(AppPalette.current));
       if (!first) WidgetsBinding.instance.addPostFrameCallback((_) => _rebuildAll());
     }
@@ -399,8 +504,11 @@ class ForceDarkTheme extends StatelessWidget {
     return Theme(
       data: buildTheme(Brightness.dark),
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: systemBarsFor(AppPalette.dark),
-        child: DefaultTextStyle.merge(style: TextStyle(color: AppPalette.dark.text), child: child),
+        value: systemBarsFor(UiPalette.dark),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(color: UiPalette.dark.text),
+          child: child,
+        ),
       ),
     );
   }

@@ -217,7 +217,7 @@ class _PitchMatchScreenState extends State<PitchMatchScreen> {
         backgroundColor: c.bg,
         surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
-        shape: Border(bottom: BorderSide(color: c.border)),
+        shape: Border(bottom: BorderSide(color: c.separator, width: 0.5)),
         title: Text('Match the note', style: context.text.titleMedium),
         actions: [
           if (_phase == _Phase.active)
