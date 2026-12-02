@@ -23,7 +23,8 @@ import type {
   VoiceType,
 } from "@songmate/shared";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8787").replace(/\/+$/, "");
+/** Unset: the API on this computer in development, this site's own /api in production builds. */
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === "production" ? "" : "http://localhost:8787")).replace(/\/+$/, "");
 
 // ---------- errors ----------
 
@@ -148,12 +149,37 @@ const FALLBACK_MESSAGE: Record<number, string> = {
   503: "The server is busy right now. Please try again shortly.",
 };
 
+let guestSession: Promise<void> | null = null;
+/** False once the server says it has no private guest accounts (one shared guest instead). */
+let privateGuests = true;
+
+/** With no token, gets this visitor their own guest account. Parallel requests share one. */
+function ensureSession(): Promise<void> {
+  if (getToken() || !privateGuests || typeof window === "undefined") return Promise.resolve();
+  guestSession ??= request<AuthResponse>("POST", "/api/auth/guest", undefined, { auth: false })
+    .then(
+      (r) => {
+        // Signed in meanwhile: keep that session.
+        if (!getToken()) setToken(r.token);
+      },
+      (err) => {
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+        privateGuests = false;
+      },
+    )
+    .finally(() => {
+      guestSession = null;
+    });
+  return guestSession;
+}
+
 async function request<T>(
   method: Method,
   path: string,
   body?: unknown,
   opts: { signal?: AbortSignal; auth?: boolean; headers?: Record<string, string> } = {},
 ): Promise<T> {
+  if (opts.auth !== false) await ensureSession();
   const token = opts.auth === false ? null : getToken();
   const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
   // A Blob (take audio) goes up as the raw body with its own type; everything else is JSON.
@@ -194,7 +220,8 @@ async function request<T>(
     const details = Array.isArray(e?.details) ? (e.details as ApiErrorDetail[]) : undefined;
     const ra = res.headers.get("Retry-After");
     const retryAfterSec = ra && /^\d+$/.test(ra.trim()) ? Number(ra) : undefined;
-    if (res.status === 401 && token && onUnauthorized) onUnauthorized();
+    // Only if it's still the current token: a late answer must not drop a newer session.
+    if (res.status === 401 && token && token === getToken() && onUnauthorized) onUnauthorized();
     throw new ApiError(res.status, code, message, details, retryAfterSec);
   }
   return data as T;

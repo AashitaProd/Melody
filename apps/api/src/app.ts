@@ -59,9 +59,16 @@ export interface AppDeps {
   stemVariants?: StemVariants;
   /** Catalog search and import (yt-dlp + stem-split). Unset: the catalog routes answer 503. */
   catalog?: CatalogService;
+  /**
+   * Public servers: each visitor gets their own guest account (POST /api/auth/guest) with a copy of the
+   * demo songs, and requests without a token are refused. Unset: no token means the one shared guest.
+   */
+  privateGuests?: { demoSongs: Song[]; audioFor: (song: Song) => Song['audio'] };
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+/** Reachable without a token on private-guest servers: signing in, and audio that players load by its unguessable URL. */
+const OPEN_PATH = /^\/api\/(auth\/(signup|login|logout|guest)\/?$|audio\/mock\/|media\/)/;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const DEFAULT_MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 /** PUT/POST /api/takes/:id/audio gets its own (larger) body limit. */
@@ -185,6 +192,7 @@ export function createApp(deps: AppDeps) {
   app.use('/api/*', async (c, next) => {
     const token = bearer(c);
     if (!token) {
+      if (deps.privateGuests && !OPEN_PATH.test(c.req.path)) throw new HttpError(401, 'sign_in_required', 'Please sign in or continue as a guest.');
       c.set('userId', GUEST_USER_ID);
       return next();
     }
@@ -313,6 +321,19 @@ export function createApp(deps: AppDeps) {
     }
     const { passwordHash: _, ...user } = found;
     return c.json(await startSession(user));
+  });
+
+  // A private guest account for this visitor (404 on servers with the one shared guest).
+  app.post('/api/auth/guest', async (c) => {
+    const guests = deps.privateGuests;
+    if (!guests) throw new HttpError(404, 'not_found', 'Guest accounts are not available on this server.');
+    const user = await repo.createGuest();
+    for (const demo of guests.demoSongs) {
+      const id = `song-${randomUUID()}`;
+      const song: Song = { ...demo, id, lines: demo.lines.map((l, i) => ({ ...l, id: `${id}-l${i}` })) };
+      await repo.saveSong(user.id, { ...song, audio: guests.audioFor(song) });
+    }
+    return c.json(await startSession(user), 201);
   });
 
   app.post('/api/auth/logout', async (c) => {

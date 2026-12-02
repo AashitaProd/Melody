@@ -37,6 +37,7 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `SEED_DEMO_DATA` | `1` | Gives the guest user `song-1..3` from `mockSongs` (status `ready`, with mock audio URLs) when the guest has no songs. Set `0` to start empty. |
 | `STORAGE` | `local` | Where uploaded take audio goes. `local` = files under `STORAGE_DIR`, served by `GET /api/media/*`. `s3` = S3 or Cloudflare R2 (needs the `S3_*` vars; if bucket or keys are missing the server warns and uses `local`). |
 | `STORAGE_DIR` | `apps/api/data/uploads` | Directory for `local` storage (gitignored). |
+| `CATALOG_ENABLED` | `1` | `0` turns catalog songs (YouTube) off even with `STEM_SPLIT_URL` set. Keep it off on public servers. |
 | `MAX_AUDIO_MB` | `20` | Upload limit for one take recording. |
 | `BILLING_ENABLED` | off | `1` enforces song credits (free plan: 3 a day). Off, everything is free: songs cost 0 and `billing.enabled` is `false`. |
 | `S3_ENDPOINT` | – | S3-compatible endpoint, e.g. `https://<account-id>.r2.cloudflarestorage.com` for R2 (bucket goes in the path). Empty = AWS S3 (`https://<bucket>.s3.<region>.amazonaws.com`). |
@@ -44,6 +45,16 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `S3_BUCKET` | – | Bucket name |
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | – | Credentials (R2: an API token with Object Read & Write on the bucket). |
 | `S3_PUBLIC_BASE_URL` | – | Public prefix for objects (R2 custom domain or `https://pub-….r2.dev`, CloudFront). Empty: the bucket stays private and the API proxies objects at `<PUBLIC_BASE_URL>/api/media/<key>`. |
+
+## On Vercel (inside the website)
+
+The web app serves this API at its own `/api/*` (`apps/web/src/app/api/[[...path]]/route.ts` → `src/serverless.ts`). It needs only a Postgres database: `DATABASE_URL` (or `POSTGRES_URL`). Without one it answers 503 `no_database`. Migrations run during the build (`build:vercel` in `apps/web`).
+
+- Every visitor gets a private guest account: `POST /api/auth/guest` → `{ token, user }`, with its own copy of the demo songs. Requests without a token get 401 `sign_in_required`. On other servers that route is 404 and no token means the one shared guest.
+- Music and AI are the samples (`mock`), catalog songs are off.
+- Recordings are stored in Postgres (`stored_audio`), up to 4 MB each.
+
+Local development is unchanged: the web app talks to `http://localhost:8787`.
 
 ## Errors
 

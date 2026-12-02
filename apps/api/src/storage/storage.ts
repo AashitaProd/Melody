@@ -10,7 +10,7 @@ export interface StoredObject {
 }
 
 export interface AudioStorage {
-  readonly name: 'local' | 's3' | 'memory';
+  readonly name: 'local' | 's3' | 'postgres' | 'memory';
   /** Stores the bytes under `key` (overwriting) and returns the URL players should load. */
   put(key: string, bytes: Uint8Array, contentType: string): Promise<string>;
   /** The object, or undefined when there is none. */

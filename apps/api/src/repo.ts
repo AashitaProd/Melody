@@ -48,6 +48,8 @@ export interface Repo {
   getUserByEmail(email: string): Promise<UserWithSecret | undefined>;
   /** Throws EmailTakenError when the email is already registered (case-insensitive). */
   createUser(input: { email: string; passwordHash: string; displayName: string }): Promise<User>;
+  /** A private guest account (no email or password). */
+  createGuest(): Promise<User>;
   createSession(tokenHash: string, userId: string, expiresAt: Date): Promise<void>;
   /** The session's user id, if the session exists and has not expired. */
   userIdForSession(tokenHash: string): Promise<string | undefined>;
@@ -147,6 +149,21 @@ export class MemoryRepo implements Repo {
       streakDays: 0,
       isGuest: false,
       ...input,
+    };
+    this.users.set(u.id, u);
+    return this.publicUser(u);
+  }
+  async createGuest() {
+    const u: UserWithSecret = {
+      id: randomUUID(),
+      email: null,
+      passwordHash: null,
+      displayName: 'Guest',
+      plan: 'free',
+      songCredits: 3,
+      creditsDay: this.now().toISOString().slice(0, 10),
+      streakDays: 0,
+      isGuest: true,
     };
     this.users.set(u.id, u);
     return this.publicUser(u);

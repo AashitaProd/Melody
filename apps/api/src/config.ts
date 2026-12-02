@@ -11,7 +11,7 @@ export type StorageConfig =
   | { kind: 's3'; endpoint?: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
 
 /** apps/api/data/uploads (gitignored). */
-export const DEFAULT_STORAGE_DIR = join(import.meta.dirname, '..', 'data', 'uploads');
+export const DEFAULT_STORAGE_DIR = join(import.meta.dirname ?? '.', '..', 'data', 'uploads');
 
 export interface Config {
   port: number;
@@ -39,6 +39,8 @@ export interface Config {
   maxAudioBytes: number;
   /** Enforce song credits (BILLING_ENABLED=1). Off by default: everything is free. */
   billingEnabled: boolean;
+  /** Catalog songs from YouTube (CATALOG_ENABLED=0 turns them off). Keep off on public servers. */
+  catalogEnabled: boolean;
 }
 
 /** True when the Anthropic SDK has something to authenticate with. */
@@ -111,6 +113,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     seedDemoData: env.SEED_DEMO_DATA !== '0',
     storage: loadStorage(env),
     maxAudioBytes: Math.round((Number(env.MAX_AUDIO_MB) > 0 ? Number(env.MAX_AUDIO_MB) : 20) * 1024 * 1024),
+    catalogEnabled: env.CATALOG_ENABLED !== '0',
     billingEnabled: env.BILLING_ENABLED === '1' || env.BILLING_ENABLED === 'true',
   };
 }
@@ -137,7 +140,7 @@ export interface CatalogConfig {
 }
 
 export function loadCatalogConfig(env: NodeJS.ProcessEnv = process.env): CatalogConfig {
-  const alignDir = join(import.meta.dirname, '..', '..', 'lyrics-align');
+  const alignDir = join(import.meta.dirname ?? '.', '..', '..', 'lyrics-align');
   const venvPython = join(alignDir, '.venv', 'bin', 'python');
   return {
     ytDlpPath: env.YTDLP_PATH || 'yt-dlp',

@@ -82,7 +82,7 @@ const jobs = new JobRunner(repo, provider);
 // Catalog songs (PRIVATE TESTING ONLY: YouTube downloads break its terms and copyright). Needs the
 // stem splitter for stems + vocal pitch, and yt-dlp + ffmpeg on this machine.
 function makeCatalog() {
-  if (!stemSplit) return undefined;
+  if (!stemSplit || !config.catalogEnabled) return undefined;
   const cc = loadCatalogConfig();
   const ytdlp = new YtDlp({ bin: cc.ytDlpPath });
   const importer = new CatalogImporter({

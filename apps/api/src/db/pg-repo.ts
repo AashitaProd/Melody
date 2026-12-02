@@ -157,6 +157,12 @@ export class PgRepo implements Repo {
     }
   }
 
+  async createGuest() {
+    const { rows } = await this.pool.query("insert into users (display_name, is_guest) values ('Guest', true) returning *");
+    const { passwordHash: _, ...user } = toUser(rows[0]);
+    return user;
+  }
+
   async createSession(tokenHash: string, userId: string, expiresAt: Date) {
     await this.pool.query('insert into sessions (token_hash, user_id, expires_at) values ($1, $2, $3)', [tokenHash, userId, expiresAt]);
   }

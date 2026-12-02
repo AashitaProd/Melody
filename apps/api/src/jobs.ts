@@ -49,6 +49,8 @@ export class JobRunner {
   constructor(
     private repo: Repo,
     private provider: MusicProvider,
+    /** Told about work that outlives its request, so serverless hosts don't stop it. */
+    private background: (work: Promise<unknown>) => void = () => {},
   ) {}
 
   /**
@@ -70,7 +72,7 @@ export class JobRunner {
       updatedAt: now,
     };
     await this.repo.saveJob(job);
-    void this.runImport(job, task);
+    this.background(this.runImport(job, task));
     return job;
   }
 
@@ -126,7 +128,7 @@ export class JobRunner {
     };
     await this.repo.saveJob(job);
     await this.repo.saveSong(userId, { ...song, status: 'generating' });
-    void this.run(job, song);
+    this.background(this.run(job, song));
     return { job, existing: false };
   }
 

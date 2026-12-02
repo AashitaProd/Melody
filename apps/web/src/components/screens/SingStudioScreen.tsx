@@ -256,7 +256,7 @@ function Studio({
       return;
     }
     try {
-      const rec = new MediaRecorder(stream);
+      const rec = new MediaRecorder(stream, { audioBitsPerSecond: 64_000 });
       chunksRef.current = [];
       rec.ondataavailable = (e) => e.data.size && chunksRef.current.push(e.data);
       rec.start(1000);
