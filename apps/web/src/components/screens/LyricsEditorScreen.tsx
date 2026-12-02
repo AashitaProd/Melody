@@ -3,16 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, ArrowLeftRight, Check, CloudUpload, KeyRound, Loader2, Music4, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, Check, ChevronLeft, CloudUpload, Loader2, Plus, RefreshCw, X } from "lucide-react";
 import { midiToName, type Part, type SectionKind, type SingChoice, type Song } from "@songmate/shared";
 import { api, errorMessage, isApiError } from "@/lib/api";
 import { cacheSong, keys, useVoiceProfile } from "@/lib/data";
 import { invalidate } from "@/lib/query";
-import { cap, formatShift, groupSections, keyAfter, melodyRange, nextPart, SECTION_LABEL, styleLabel, suggestedTranspose, voiceTypeLabel } from "@/lib/songs";
+import { cap, formatShift, groupSections, isCatalog, keyAfter, melodyRange, nextPart, SECTION_LABEL, songHref, styleLabel, suggestedTranspose, voiceTypeLabel } from "@/lib/songs";
 import { WithSong } from "@/components/WithSong";
-import { SongCover } from "@/components/brand";
-import { Button, Card, Notice, PartTag, cx } from "@/components/ui";
-import { partColor } from "@/lib/theme";
+import { Button, Card, LinkButton, Notice, PageHeader, PartDot, PartTag, cx } from "@/components/ui";
 
 const ADDABLE: SectionKind[] = ["verse", "prechorus", "chorus", "bridge", "outro"];
 const MAX_LINES = 80;
@@ -33,7 +31,16 @@ const fromSong = (s: Song): Draft => ({ title: s.title, lines: s.lines.map(({ se
 const isValid = (d: Draft) => d.title.trim().length > 0 && d.lines.length > 0 && d.lines.every((l) => l.text.trim().length > 0);
 
 export function LyricsEditorScreen({ id }: { id: string }) {
-  return <WithSong id={id}>{(song) => <Editor key={song.id} song={song} />}</WithSong>;
+  return <WithSong id={id}>{(song) => (isCatalog(song) ? <NotEditable song={song} /> : <Editor key={song.id} song={song} />)}</WithSong>;
+}
+
+/** An existing song keeps its own words and timing. */
+function NotEditable({ song }: { song: Song }) {
+  return (
+    <div className="mx-auto max-w-3xl animate-fade-up">
+      <PageHeader title={song.title} sub="The lyrics and timing of an existing song can't be edited." action={<LinkButton href={songHref(song)}>Open song</LinkButton>} />
+    </div>
+  );
 }
 
 /**
@@ -106,11 +113,11 @@ function Editor({ song }: { song: Song }) {
   // Best-effort save when leaving the page, and a browser warning for unsaved edits.
   useEffect(() => () => void flush(), [flush]);
   useEffect(() => {
-    if (status === "saved") return;
+    if (status === "saved" || isApiError(saveError, "catalog_song")) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [status]);
+  }, [status, saveError]);
 
   const lines = draft.lines;
   const setLine = (i: number, patch: Partial<EditLine>) => update((d) => ({ ...d, lines: d.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) }));
@@ -172,44 +179,37 @@ function Editor({ song }: { song: Song }) {
   const choices: SingChoice[] = song.isDuet ? ["male", "female"] : ["solo"];
   const emptyLines = lines.filter((l) => !l.text.trim()).length;
   const generating = isApiError(saveError, "song_generating") || isApiError(actionError, "song_generating");
-  const locked = regen != null || starting;
+  // The cached song was out of date: it's an existing song, so nothing here can be saved.
+  const notEditable = isApiError(saveError, "catalog_song") || isApiError(actionError, "catalog_song");
+  const locked = regen != null || starting || notEditable;
 
   return (
     <div className="animate-fade-up">
-      <Link href={song.status === "ready" ? `/app/songs/${song.id}` : "/app/library"} className="mb-6 inline-flex items-center gap-1.5 text-sm text-muted hover:text-fg">
-        <ArrowLeft className="size-4" /> {song.status === "ready" ? "Back to song" : "Library"}
+      <Link
+        href={song.status === "ready" ? `/app/songs/${song.id}` : "/app/library"}
+        className="mb-1 -ml-2 inline-flex h-11 items-center gap-0.5 rounded-xl pr-3 pl-1 text-[15px] font-medium text-accent hover:bg-fg/[0.04]"
+      >
+        <ChevronLeft className="size-5" /> {song.status === "ready" ? "Back to song" : "Library"}
       </Link>
 
-      <div className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-center">
-        <SongCover song={song} size="md" className="!size-20" />
-        <div className="min-w-0 flex-1">
-          <p className="text-xs text-muted">Lyrics editor</p>
-          <input
-            value={draft.title}
-            maxLength={120}
-            onChange={(e) => update((d) => ({ ...d, title: e.target.value }))}
-            aria-label="Song title"
-            className="mt-1 w-full rounded-md bg-transparent font-display text-3xl font-bold tracking-tight transition-colors focus:bg-fg/5 focus:outline-none sm:text-4xl"
-          />
-          <p className="mt-1 text-sm text-muted">
-            {cap(song.mood)} · {styleLabel(song)} · {cap(song.language)} · <span className="font-mono tabular-nums">{song.bpm}</span> bpm ·{" "}
-            {song.isDuet ? "Duet" : "Solo"}
-          </p>
-          <SaveIndicator status={status} valid={isValid(draft)} onRetry={() => void flush()} />
-        </div>
-      </div>
+      <header className="mb-6">
+        <input
+          value={draft.title}
+          maxLength={120}
+          disabled={locked}
+          onChange={(e) => update((d) => ({ ...d, title: e.target.value }))}
+          aria-label="Song title"
+          placeholder="Song title"
+          className="-mx-2 w-[calc(100%+1rem)] rounded-xl bg-transparent px-2 text-[2.125rem] leading-[1.25] font-bold tracking-[-0.03em] transition-colors placeholder:text-faint hover:bg-fg/[0.03] focus-visible:bg-fg/[0.04] focus-visible:outline-offset-0"
+        />
+        <p className="mt-1 text-muted">
+          {styleLabel(song)} · {song.isDuet ? "Duet" : "Solo"} · {cap(song.language)} · {song.bpm} bpm
+        </p>
+        {!notEditable && <SaveIndicator status={status} valid={isValid(draft)} onRetry={() => void flush()} />}
+      </header>
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
-        <div className="space-y-5">
-          {song.isDuet && (
-            <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
-              <span className="w-full sm:w-auto">Tap a tag to change who sings the line:</span>
-              <PartTag part="male" />
-              <PartTag part="female" />
-              <PartTag part="both" />
-            </div>
-          )}
-
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="space-y-4">
           {generating && (
             <Notice tone="warn">
               Music is being generated for this song, so the lyrics are locked for now.{" "}
@@ -218,7 +218,15 @@ function Editor({ song }: { song: Song }) {
               </Link>
             </Notice>
           )}
-          {status === "error" && !generating && saveError != null && (
+          {notEditable && (
+            <Notice tone="warn">
+              The lyrics and timing of an existing song can&apos;t be edited.{" "}
+              <Link href={songHref(song)} className="font-semibold text-accent hover:underline">
+                Open song
+              </Link>
+            </Notice>
+          )}
+          {status === "error" && !generating && !notEditable && saveError != null && (
             <Notice tone="error">
               Couldn&apos;t save: {errorMessage(saveError)}{" "}
               <button type="button" onClick={() => void flush()} className="font-semibold text-accent hover:underline">
@@ -226,123 +234,122 @@ function Editor({ song }: { song: Song }) {
               </button>
             </Notice>
           )}
+          {song.isDuet && !notEditable && <p className="text-[15px] text-muted">Tap Male / Female / Both to choose who sings a line.</p>}
 
           {groups.map((g, gi) => {
             const busy = regen === g.section && firstOfKind.has(gi);
             return (
-              <Card key={`${g.section}-${g.items[0].index}`} className="p-4 sm:p-5">
-                <div className="mb-3 flex items-center justify-between gap-3">
-                  <h3 className="font-display text-sm font-semibold text-muted">{SECTION_LABEL[g.section]}</h3>
+              <Card key={`${g.section}-${g.items[0].index}`} className="px-4 pt-1 pb-1">
+                <div className="flex min-h-12 items-center justify-between gap-3">
+                  <h2 className="text-[15px] font-semibold">{SECTION_LABEL[g.section]}</h2>
                   {firstOfKind.has(gi) && (
                     // The API rewrites the first block of a section kind, so later repeats get no button.
-                    <Button variant="ghost" size="sm" disabled={locked} onClick={() => void regenerate(g.section)}>
+                    <Button variant="ghost" className="-mr-3 px-3! text-sm" disabled={locked} aria-label={`Rewrite ${SECTION_LABEL[g.section]}`} onClick={() => void regenerate(g.section)}>
                       {busy ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-                      {busy ? "Rewriting…" : "Regenerate section"}
+                      {busy ? "Rewriting…" : "Rewrite"}
                     </Button>
                   )}
                 </div>
-                <ul className={cx("divide-y divide-line border-y border-line transition-opacity", busy && "opacity-40")}>
+                <ul className={cx("divide-y divide-line transition-opacity", busy && "opacity-40")}>
                   {g.items.map(({ line, index }) => (
-                    <li key={index} className="group flex items-start gap-2 py-1.5">
-                      {song.isDuet ? (
-                        <PartTag part={line.part} onClick={() => !locked && setLine(index, { part: nextPart(line.part) })} className="mt-1.5 shrink-0" />
-                      ) : (
-                        <span className="w-0" />
-                      )}
+                    <li key={index} className="flex flex-wrap items-center gap-x-2 py-1.5 sm:flex-nowrap sm:items-start">
                       <textarea
                         rows={1}
                         value={line.text}
                         placeholder="Write a line…"
                         maxLength={200}
                         disabled={locked}
-                        onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
+                        onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && e.preventDefault()}
                         onChange={(e) => setLine(index, { text: e.target.value.replace(/\s*\n\s*/g, " ") })}
                         aria-label={`Line ${index + 1}`}
-                        className="field-sizing-content min-w-0 flex-1 resize-none rounded-md bg-transparent px-2 py-2 text-[15px] transition-colors placeholder:text-faint focus:bg-fg/5 focus:outline-none sm:text-base"
+                        className={cx(
+                          "field-sizing-content min-h-11 min-w-0 resize-none rounded-lg bg-transparent py-2.5 text-base leading-6 placeholder:text-faint focus-visible:bg-fg/[0.04] focus-visible:outline-offset-0 sm:-ml-2 sm:flex-1 sm:px-2",
+                          song.isDuet ? "w-full" : "flex-1",
+                        )}
                       />
+                      {song.isDuet && <PartTag part={line.part} onClick={() => !locked && setLine(index, { part: nextPart(line.part) })} className="min-h-11 shrink-0" />}
                       <button
                         type="button"
                         onClick={() => removeLine(index)}
                         disabled={locked || lines.length <= 1}
-                        aria-label="Delete line"
-                        className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-md text-faint opacity-100 transition hover:bg-danger/10 hover:text-danger sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
+                        aria-label={`Remove line ${index + 1}`}
+                        className="-mr-3 ml-auto grid size-11 shrink-0 place-items-center rounded-xl text-faint transition-colors duration-150 hover:bg-danger/[0.08] hover:text-danger disabled:pointer-events-none disabled:opacity-30"
                       >
-                        <Trash2 className="size-4" />
+                        <X className="size-[18px]" />
                       </button>
                     </li>
                   ))}
                 </ul>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  className="-ml-3 px-3! text-sm"
                   onClick={() => addLine(g.items.at(-1)!.index, g.section)}
                   disabled={locked || lines.length >= MAX_LINES}
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-muted transition-colors hover:bg-fg/5 hover:text-fg"
                 >
-                  <Plus className="size-4" /> Add line
-                </button>
+                  <Plus className="size-4" /> Add a line
+                </Button>
               </Card>
             );
           })}
 
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-line p-4">
-            <span className="text-sm text-muted">Add a section:</span>
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={addKind}
               onChange={(e) => setAddKind(e.target.value as SectionKind)}
-              className="h-9 rounded-md border border-line bg-elevated px-3 text-sm focus:border-line-strong focus:outline-none"
+              disabled={locked}
+              className="h-11 rounded-[14px] bg-card px-4 text-[15px]"
               aria-label="Section type"
             >
               {ADDABLE.map((k) => (
-                <option key={k} value={k}>
+                <option key={k} value={k} className="bg-bg text-fg">
                   {SECTION_LABEL[k]}
                 </option>
               ))}
             </select>
-            <Button variant="secondary" size="sm" onClick={addSection} disabled={locked || lines.length >= MAX_LINES}>
-              <Plus className="size-4" /> Add
+            <Button variant="secondary" onClick={addSection} disabled={locked || lines.length >= MAX_LINES}>
+              <Plus className="size-4" /> Add section
             </Button>
+            {song.isDuet && (
+              <Button variant="secondary" onClick={swapParts} disabled={locked}>
+                <ArrowLeftRight className="size-4" /> Swap male and female
+              </Button>
+            )}
           </div>
         </div>
 
         <aside className="space-y-4 lg:sticky lg:top-10 lg:self-start">
-          <Card className="p-5">
-            <div className="mb-3 flex items-center gap-2">
-              <KeyRound className="size-4 text-muted" />
-              <h3 className="text-sm font-semibold">Key for your voice</h3>
-            </div>
+          <Card className="p-4">
+            <h2 className="text-[15px] font-semibold">Key for your voice</h2>
             {profile ? (
               <>
-                <p className="text-sm text-muted">
-                  {voiceTypeLabel(profile)}, comfortable{" "}
-                  <span className="font-mono tabular-nums">
-                    {midiToName(profile.comfortLowMidi)}–{midiToName(profile.comfortHighMidi)}
-                  </span>
+                <p className="mt-0.5 text-[13px] text-muted">
+                  {voiceTypeLabel(profile)}, comfortable {midiToName(profile.comfortLowMidi)} to {midiToName(profile.comfortHighMidi)}
                 </p>
-                <ul className="mt-3 divide-y divide-line border-y border-line">
+                <ul className="mt-2 divide-y divide-line">
                   {choices.map((c) => {
                     const r = melodyRange(song, c);
                     const shift = suggestedTranspose(song, c, profile);
                     return (
-                      <li key={c} className="py-3">
-                        <div className="flex items-center justify-between">
-                          <span className="flex items-center gap-2 text-sm font-semibold">
-                            {c !== "solo" && <span className="size-2 rounded-full" style={{ background: partColor[c as Part] }} />}
+                      <li key={c} className="py-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="flex items-center gap-2 text-[15px]">
+                            {c !== "solo" && <PartDot part={c as Part} className="size-2!" />}
                             {c === "solo" ? "Full song" : `${cap(c)} part`}
                           </span>
-                          <span className="font-mono font-semibold tabular-nums">{keyAfter(song, shift)}</span>
+                          <span className="font-semibold">{keyAfter(song, shift)}</span>
                         </div>
-                        <p className="mt-1 font-mono text-xs text-muted tabular-nums">
-                          {r ? `Melody ${midiToName(r.low)}–${midiToName(r.high)} · ` : ""}
+                        <p className="mt-0.5 text-[13px] text-muted">
+                          {r ? `Melody ${midiToName(r.low)} to ${midiToName(r.high)} · ` : ""}
                           {formatShift(shift)}
                         </p>
                       </li>
                     );
                   })}
                 </ul>
-                <p className="mt-3 text-xs text-faint">Original key <span className="font-mono tabular-nums">{song.key}</span>. The studio starts at the suggested key; you can change it there.</p>
+                <p className="mt-1 text-[13px] text-muted">Original key {song.key}. You can change it in the studio.</p>
               </>
             ) : (
-              <p className="text-sm text-muted">
+              <p className="mt-0.5 text-[13px] text-muted">
                 <Link href="/app/voice-test" className="font-semibold text-accent hover:underline">
                   Take the voice test
                 </Link>{" "}
@@ -351,23 +358,20 @@ function Editor({ song }: { song: Song }) {
             )}
           </Card>
 
-          <Card className="space-y-3 p-5">
-            {song.isDuet && (
-              <Button variant="secondary" className="w-full" onClick={swapParts} disabled={locked}>
-                <ArrowLeftRight className="size-4" /> Swap Male ↔ Female
-              </Button>
-            )}
-            {emptyLines > 0 && <Notice tone="warn">{emptyLines} empty line{emptyLines > 1 ? "s" : ""}: fill or delete before creating music.</Notice>}
-            {!draft.title.trim() && <Notice tone="warn">Give the song a title before creating music.</Notice>}
-            {actionError != null && !generating && <Notice tone="error">{errorMessage(actionError)}</Notice>}
-            <Button size="lg" className="w-full" disabled={!isValid(draft) || locked || generating} onClick={() => void createMusic()}>
-              {starting ? <Loader2 className="size-5 animate-spin" /> : <Music4 className="size-5" />} {song.status === "ready" ? "Re-create music" : "Create music"}
-            </Button>
-            {song.status === "ready" && status !== "saved" && <p className="text-center text-xs text-faint">Changing the lyrics means the music needs to be created again.</p>}
-            <p className="text-center text-xs text-faint">
-              <span className="font-mono tabular-nums">{lines.length}</span> lines · <span className="font-mono tabular-nums">~{Math.round(song.durationMs / 1000)}s</span>
-            </p>
-          </Card>
+          {emptyLines > 0 && (
+            <Notice tone="warn">
+              {emptyLines} empty line{emptyLines > 1 ? "s" : ""}: fill or remove before creating music.
+            </Notice>
+          )}
+          {!draft.title.trim() && <Notice tone="warn">Give your song a title</Notice>}
+          {actionError != null && !generating && !notEditable && <Notice tone="error">{errorMessage(actionError)}</Notice>}
+          <Button size="lg" className="w-full" disabled={!isValid(draft) || locked || generating} onClick={() => void createMusic()}>
+            {starting && <Loader2 className="size-5 animate-spin" />} {song.status === "ready" ? "Create music again" : "Create music"}
+          </Button>
+          {song.status === "ready" && status !== "saved" && !notEditable && <p className="text-center text-[13px] text-muted">Changing the lyrics means the music needs to be created again.</p>}
+          <p className="text-center text-[13px] text-muted">
+            {lines.length} {lines.length === 1 ? "line" : "lines"} · about {Math.round(song.durationMs / 1000)} s
+          </p>
         </aside>
       </div>
     </div>
@@ -377,18 +381,18 @@ function Editor({ song }: { song: Song }) {
 function SaveIndicator({ status, valid, onRetry }: { status: SaveStatus; valid: boolean; onRetry: () => void }) {
   if (status === "saved")
     return (
-      <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-faint">
+      <p className="mt-1 flex min-h-6 items-center gap-1.5 text-[13px] text-muted">
         <Check className="size-3.5" /> Saved
       </p>
     );
   if (status === "error")
     return (
-      <button type="button" onClick={onRetry} className="mt-1 inline-flex items-center gap-1.5 text-xs text-danger hover:underline">
+      <button type="button" onClick={onRetry} className="mt-1 flex min-h-11 items-center gap-1.5 text-[13px] text-danger hover:underline">
         <AlertTriangle className="size-3.5" /> Not saved · Retry
       </button>
     );
   return (
-    <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-faint">
+    <p className="mt-1 flex min-h-6 items-center gap-1.5 text-[13px] text-muted">
       {status === "saving" ? <Loader2 className="size-3.5 animate-spin" /> : <CloudUpload className="size-3.5" />}
       {status === "saving" ? "Saving…" : valid ? "Unsaved changes" : "Fill the empty lines to save"}
     </p>
