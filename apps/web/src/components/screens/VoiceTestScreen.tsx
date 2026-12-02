@@ -317,7 +317,7 @@ export function VoiceTestScreen() {
           )}
           {me?.user.isGuest && (
             <Notice tone="warn" className="mt-4">
-              You&apos;re a guest, so your recording stays with this browser and is lost if you clear it.{" "}
+              You&apos;re a guest, so your recording stays with this browser and is lost if you clear it or stay away for 30 days.{" "}
               <Link href="/signin?mode=signup&next=/app/voice-test" className="font-semibold text-accent hover:underline">
                 Create an account
               </Link>{" "}

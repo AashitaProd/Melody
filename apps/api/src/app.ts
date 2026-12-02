@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
@@ -7,9 +7,9 @@ import { z } from 'zod';
 import { bestTranspose, buildLines, draftSong, relayoutSong, scoreTake, transposeKey } from './shared.ts';
 import type { CreateSongInput, Exercise, ProgressPoint, Song, VoiceProfile } from './shared.ts';
 import type { Config } from './config.ts';
-import { EmailTakenError, GUEST_USER_ID } from './repo.ts';
+import { EmailTakenError, GUEST_USER_ID, sessionExpiry } from './repo.ts';
 import type { Repo, StoredTake, User } from './repo.ts';
-import { hashPassword, hashToken, newSessionToken, NO_PASSWORD_HASH, SESSION_DAYS, verifyPassword } from './auth.ts';
+import { hashPassword, hashToken, newSessionToken, NO_PASSWORD_HASH, verifyPassword } from './auth.ts';
 import type { JobRunner } from './jobs.ts';
 import type { AiService, LyricsDraft } from './ai/service.ts';
 import { firstBlock } from './ai/service.ts';
@@ -64,6 +64,10 @@ export interface AppDeps {
    * demo songs, and requests without a token are refused. Unset: no token means the one shared guest.
    */
   privateGuests?: { demoSongs: Song[]; audioFor: (song: Song) => Song['audio'] };
+  /** The visitor's address, as the host reports it: limits sign-ins and new guests per address. Unset: no such limits. */
+  clientIp?: (headers: Headers) => string | undefined;
+  /** The most songs and takes one user can keep. Unset: no limit. */
+  maxPerUser?: { songs: number; takes: number };
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -141,7 +145,7 @@ function bearer(c: Context): string | undefined {
 
 export function createApp(deps: AppDeps) {
   const { repo, ai, jobs } = deps;
-  const storage = deps.storage ?? new MemoryStorage(`http://localhost${MEDIA_ROUTE_PREFIX.replace(/\/$/, '')}`);
+  const storage: AudioStorage = deps.storage ?? new MemoryStorage(`http://localhost${MEDIA_ROUTE_PREFIX.replace(/\/$/, '')}`);
   const maxAudioBytes = deps.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES;
   const audioMb = Math.round((maxAudioBytes / 1024 / 1024) * 10) / 10;
   const now = deps.now ?? (() => new Date());
@@ -191,6 +195,10 @@ export function createApp(deps: AppDeps) {
     if (err instanceof HttpError) {
       for (const [k, v] of Object.entries(err.headers ?? {})) c.header(k, v);
       return c.json({ error: { code: err.code, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) } }, err.status);
+    }
+    // Characters Postgres can't store (NUL).
+    if (['22021', '22P05'].includes((err as { code?: string }).code ?? '')) {
+      return c.json({ error: { code: 'validation_error', message: 'Some of that text contains characters we can’t store.' } }, 400);
     }
     console.error('[api] unhandled error', err);
     return c.json({ error: { code: 'internal', message: 'Something went wrong.' } }, 500);
@@ -291,6 +299,7 @@ export function createApp(deps: AppDeps) {
     } catch (err) {
       if (err instanceof StorageFullError) {
         if (err.scope === 'user') throw new HttpError(413, 'storage_full', `Your recordings have used all ${Math.round(err.limitBytes / 1024 / 1024)} MB of your space. Delete a song you no longer need to make room.`);
+        if (err.scope === 'day') throw new HttpError(429, 'upload_limit', 'You’ve saved a lot of recordings today. Your score is saved; new recordings can be kept again tomorrow.');
         console.error('[storage] full:', err.message);
         throw new HttpError(507, 'storage_full', 'SongMate has no room for new recordings right now. Your score is saved.');
       }
@@ -309,8 +318,17 @@ export function createApp(deps: AppDeps) {
 
   const startSession = async (user: User) => {
     const { token, tokenHash } = newSessionToken();
-    await repo.createSession(tokenHash, user.id, new Date(Date.now() + SESSION_DAYS * 86_400_000));
+    await repo.createSession(tokenHash, user.id, sessionExpiry());
     return { token, user: publicUser(user) };
+  };
+
+  /** At most `max` of `what` per hour from one address (IPv6: one network). */
+  const limitPerAddress = async (c: Context<Env>, what: string, max: number) => {
+    const ip = deps.clientIp?.(c.req.raw.headers);
+    if (!ip) return;
+    const net = ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+    const used = await repo.countUse(`${what}:${createHash('sha256').update(net).digest('hex')}`, 3_600_000);
+    if (used > max) throw new HttpError(429, 'too_many_requests', 'Too many tries from your network. Please try again in an hour.');
   };
 
   const currentUser = async (c: Context<Env>) => {
@@ -325,6 +343,7 @@ export function createApp(deps: AppDeps) {
 
   app.post('/api/auth/signup', async (c) => {
     const b = await body(c, SignupBodySchema);
+    await limitPerAddress(c, 'signup', 30);
     const account = { email: b.email, passwordHash: await hashPassword(b.password), displayName: b.displayName ?? b.email.split('@')[0] };
     try {
       // A visitor on their own guest account keeps it, with its songs and takes.
@@ -338,6 +357,7 @@ export function createApp(deps: AppDeps) {
 
   app.post('/api/auth/login', async (c) => {
     const b = await body(c, LoginBodySchema);
+    await limitPerAddress(c, 'login', 60);
     const found = await repo.getUserByEmail(b.email);
     // Same message for unknown email and wrong password, so accounts can't be probed.
     const matches = await verifyPassword(b.password, found?.passwordHash ?? NO_PASSWORD_HASH);
@@ -352,6 +372,7 @@ export function createApp(deps: AppDeps) {
   app.post('/api/auth/guest', async (c) => {
     const guests = deps.privateGuests;
     if (!guests) throw new HttpError(404, 'not_found', 'Guest accounts are not available on this server.');
+    await limitPerAddress(c, 'guest', 60);
     await repo.deleteExpiredGuests().catch((err) => console.warn('[guests] cleanup failed:', err instanceof Error ? err.message : err));
     const user = await repo.createGuest();
     for (const demo of guests.demoSongs) {
@@ -463,6 +484,9 @@ export function createApp(deps: AppDeps) {
     if (key) {
       const prev = await repo.songForIdempotencyKey(uid(c), key);
       if (prev) return replay(prev.songId);
+    }
+    if (deps.maxPerUser && (await repo.countSongs(uid(c))) >= deps.maxPerUser.songs) {
+      throw new HttpError(409, 'too_many_songs', `You have ${deps.maxPerUser.songs} songs, the most we can keep. Delete one you no longer need to make a new one.`);
     }
     // Check before paying for the AI call; the atomic spend below is what actually enforces it.
     const before = billingInfo(await currentUser(c), now());
@@ -613,12 +637,13 @@ export function createApp(deps: AppDeps) {
       throw notFound('File', c.req.path);
     }
     if (!isValidKey(key)) throw notFound('File', key);
-    const obj = await storage.get(key);
-    if (!obj) throw notFound('File', key);
-    const bytes = obj.bytes as Uint8Array<ArrayBuffer>;
-    const size = bytes.byteLength;
+    const head = c.req.header('Range') && storage.getPart ? await storage.head?.(key) : undefined;
+    const obj = head ? undefined : await storage.get(key);
+    const info = head ?? (obj && { size: obj.bytes.byteLength, contentType: obj.contentType });
+    if (!info) throw notFound('File', key);
+    const size = info.size;
     const headers: Record<string, string> = {
-      'Content-Type': obj.contentType,
+      'Content-Type': info.contentType,
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=31536000, immutable',
       'X-Content-Type-Options': 'nosniff',
@@ -626,10 +651,13 @@ export function createApp(deps: AppDeps) {
     const range = parseRange(c.req.header('Range'), size);
     if (range === 'invalid') return c.body(null, 416, { ...headers, 'Content-Range': `bytes */${size}` });
     if (range) {
-      const part = bytes.subarray(range.start, range.end + 1);
+      const part = (obj ? obj.bytes.subarray(range.start, range.end + 1) : await storage.getPart?.(key, range.start, range.end)) as Uint8Array<ArrayBuffer> | undefined;
+      if (!part) throw notFound('File', key); // deleted meanwhile
       return c.body(part, 206, { ...headers, 'Content-Range': `bytes ${range.start}-${range.end}/${size}`, 'Content-Length': String(part.byteLength) });
     }
-    return c.body(bytes, 200, { ...headers, 'Content-Length': String(size) });
+    const all = (obj ?? (await storage.get(key)))?.bytes as Uint8Array<ArrayBuffer> | undefined;
+    if (!all) throw notFound('File', key);
+    return c.body(all, 200, { ...headers, 'Content-Length': String(all.byteLength) });
   });
 
   // ---------- voice ----------
@@ -657,6 +685,9 @@ export function createApp(deps: AppDeps) {
   app.post('/api/takes', async (c) => {
     const b = await body(c, CreateTakeBodySchema);
     const song = await getSongOr404(c, b.songId);
+    if (deps.maxPerUser && (await repo.countTakes(uid(c))) >= deps.maxPerUser.takes) {
+      throw new HttpError(409, 'too_many_takes', `You have ${deps.maxPerUser.takes} takes, the most we can keep. Delete a song you no longer need to make room.`);
+    }
     const voiceProfile = b.voiceProfile ?? (await repo.getVoiceProfile(uid(c)));
     const score = scoreTake(song.lines, b.samples, b.choice, b.transpose);
     try {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { SESSION_DAYS } from './auth.ts';
 import type { Exercise, Song, Take, VoiceProfile } from './shared.ts';
 import type { Job } from './jobs.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from './billing.ts';
@@ -52,6 +53,9 @@ export class JobFinishedError extends Error {
   }
 }
 
+/** Sessions end this long after they were last used. */
+export const sessionExpiry = () => new Date(Date.now() + SESSION_DAYS * 86_400_000);
+
 /**
  * Storage boundary. Every user-owned read and write is scoped by userId; the only unscoped
  * reads are `getSongById` (mock audio, job runner) and jobs, which carry their own userId.
@@ -71,8 +75,12 @@ export interface Repo {
   upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }): Promise<User | undefined>;
   /** Deletes expired sessions, and some private guests nobody can sign in as any more. Returns how many guests. */
   deleteExpiredGuests(): Promise<number>;
+  /** Adds one to a counter that starts over `windowMs` after its first use. Returns the new count. */
+  countUse(key: string, windowMs: number): Promise<number>;
+  countSongs(userId: string): Promise<number>;
+  countTakes(userId: string): Promise<number>;
   createSession(tokenHash: string, userId: string, expiresAt: Date): Promise<void>;
-  /** The session's user id, if the session exists and has not expired. */
+  /** The session's user id, if the session exists and has not expired. Using a session keeps it going. */
   userIdForSession(tokenHash: string): Promise<string | undefined>;
   deleteSession(tokenHash: string): Promise<void>;
   /** Changes the plan. No endpoint calls this yet: it is the hook for the payment webhook (PLAN.md week 4). */
@@ -114,7 +122,7 @@ export interface Repo {
   /** Throws ActiveJobError for a new job when the song already has one, JobFinishedError when the job is done or failed. */
   saveJob(job: Job): Promise<Job>;
   /**
-   * Fails the song's job if nothing has been written to it for `idleMs`, and gives a song left `generating`
+   * Ends the song's job if nothing has been written to it for `idleMs` (done if its song is ready, else failed), and gives a song left `generating`
    * with no running job its status back (`ready` if it has audio, else `draft`).
    */
   recoverStuckSong(songId: string, idleMs: number, error: string): Promise<void>;
@@ -215,12 +223,26 @@ export class MemoryRepo implements Repo {
     }
     return gone.length;
   }
+  private uses = new Map<string, { used: number; expiresAt: number }>();
+  async countUse(key: string, windowMs: number) {
+    let u = this.uses.get(key);
+    if (!u || u.expiresAt <= Date.now()) this.uses.set(key, (u = { used: 0, expiresAt: Date.now() + windowMs }));
+    return ++u.used;
+  }
+  async countSongs(userId: string) {
+    return [...this.songs.values()].filter((r) => r.userId === userId).length;
+  }
+  async countTakes(userId: string) {
+    return [...this.takes.values()].filter((r) => r.userId === userId).length;
+  }
   async createSession(tokenHash: string, userId: string, expiresAt: Date) {
     this.sessions.set(tokenHash, { userId, expiresAt });
   }
   async userIdForSession(tokenHash: string) {
     const s = this.sessions.get(tokenHash);
-    return s && s.expiresAt > new Date() ? s.userId : undefined;
+    if (!s || s.expiresAt <= new Date()) return undefined;
+    s.expiresAt = sessionExpiry();
+    return s.userId;
   }
   async deleteSession(tokenHash: string) {
     this.sessions.delete(tokenHash);
@@ -345,8 +367,8 @@ export class MemoryRepo implements Repo {
   async recoverStuckSong(songId: string, idleMs: number, error: string) {
     const running = [...this.jobs.values()].filter((j) => j.songId === songId && (j.status === 'queued' || j.status === 'running'));
     const stuck = running.filter((j) => Date.parse(j.updatedAt) < Date.now() - idleMs);
-    for (const j of stuck) Object.assign(j, { status: 'failed', error });
     const song = this.songs.get(songId)?.song;
+    for (const j of stuck) Object.assign(j, song?.status === 'ready' ? { status: 'done', step: 'done', progress: 100 } : { status: 'failed', error });
     if (stuck.length === running.length && song?.status === 'generating') song.status = song.audio?.full || song.audio?.instrumental ? 'ready' : 'draft';
   }
   async activeJobForSong(songId: string) {

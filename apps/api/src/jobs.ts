@@ -116,7 +116,11 @@ export class JobRunner {
 
   /** Starts generation for a song (or returns the job already running for it). */
   async startGeneration(userId: string, song: Song): Promise<{ job: Job; existing: boolean }> {
-    song = await this.refresh(userId, song);
+    if (this.staleAfterMs !== undefined) {
+      // Whatever the song's status: a job can also die after its song was saved as ready.
+      await this.repo.recoverStuckSong(song.id, this.staleAfterMs, STUCK_MESSAGE);
+      song = (await this.repo.getSong(userId, song.id)) ?? song;
+    }
     const running = await this.repo.activeJobForSong(song.id);
     if (running) return { job: running, existing: true };
 
@@ -158,6 +162,7 @@ export class JobRunner {
   }
 
   private async run(job: Job, song: Song) {
+    let saved = false;
     try {
       await this.update(job, { status: 'running' });
       const voiceReferenceUrl = song.ownVoice ? (await this.repo.getVoiceProfile(job.userId))?.consentAudioUrl : undefined;
@@ -171,15 +176,23 @@ export class JobRunner {
       const latest = await this.repo.getSong(job.userId, song.id);
       if (!latest) return; // deleted while generating (its job row went with it)
       await this.repo.saveSong(job.userId, { ...latest, status: 'ready', audio });
+      saved = true;
       await this.update(job, { status: 'done', step: 'done', progress: 100 });
     } catch (err) {
       if (err instanceof JobFinishedError) return; // given up as stuck: the song may have a newer job by now
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[jobs] ${job.id} failed:`, message);
-      const latest = await this.repo.getSong(job.userId, song.id);
-      if (!latest) return;
-      await this.repo.saveSong(job.userId, { ...latest, status: song.audio ? 'ready' : 'draft' });
-      await this.update(job, { status: 'failed', error: message });
+      try {
+        // The song is there: only this last write is missing.
+        if (saved) return await this.update(job, { status: 'done', step: 'done', progress: 100 });
+        const latest = await this.repo.getSong(job.userId, song.id);
+        if (!latest) return;
+        // The job first: if it was given up meanwhile, the song may have a newer one and is left alone.
+        await this.update(job, { status: 'failed', error: message });
+        await this.repo.saveSong(job.userId, { ...latest, status: song.audio ? 'ready' : 'draft' });
+      } catch (err) {
+        if (!(err instanceof JobFinishedError)) console.error(`[jobs] ${job.id} could not be ended:`, err instanceof Error ? err.message : err);
+      }
     }
   }
 

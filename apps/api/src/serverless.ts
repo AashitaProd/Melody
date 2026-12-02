@@ -42,5 +42,8 @@ export function createServerlessApp(opts: {
     storage: new PgStorage(pool, `${opts.publicBaseUrl}${MEDIA_ROUTE_PREFIX.replace(/\/$/, '')}`),
     maxAudioBytes: MAX_AUDIO_BYTES,
     privateGuests: { demoSongs: mockSongs, audioFor: (song) => mockAudioUrls(opts.publicBaseUrl, song) },
+    // Set by Vercel itself: visitors can't choose it.
+    clientIp: (headers) => headers.get('x-real-ip') ?? undefined,
+    maxPerUser: { songs: 50, takes: 500 },
   });
 }

@@ -116,7 +116,8 @@ export function subscribeToken(listener: () => void) {
   tokenListeners.add(listener);
   const onStorage = (e: StorageEvent) => {
     if (e.key !== TOKEN_KEY) return;
-    tokenCache = e.newValue;
+    // Not e.newValue: this tab may have signed in since that change.
+    tokenCache = undefined;
     listener();
   };
   window.addEventListener("storage", onStorage);
