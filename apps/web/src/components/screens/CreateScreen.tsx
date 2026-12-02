@@ -1,326 +1,388 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Check, Feather, Loader2, User, Users } from "lucide-react";
-import { GENRES, LANGUAGES, MOODS, RHYTHMS, type CreateSongInput, type Genre, type Language, type Mood, type Rhythm } from "@songmate/shared";
-import { isOutOfCredits, newIdempotencyKey } from "@/lib/api";
-import { createDraft, creditsResetLabel, useAccount } from "@/lib/data";
-import { InlineError } from "@/components/ApiState";
-import { cap, GENRE_LABEL, RHYTHM_LABEL } from "@/lib/songs";
-import { Button, Card, Chip, Notice, PageHeader, cx } from "@/components/ui";
-import { c, partColor } from "@/lib/theme";
+import { Loader2, Music } from "lucide-react";
+import { api, errorMessage, isApiError, isOutOfCredits } from "@/lib/api";
+import { createDraft, creditsResetLabel, keys, useAccount, useHasVoiceRecording } from "@/lib/data";
+import { lyricsProblem } from "@/lib/lyrics";
+import { invalidate } from "@/lib/query";
+import { ErrorState, InlineError } from "@/components/ApiState";
+import { IdeaStep } from "@/components/create/IdeaStep";
+import { LyricLinesEditor } from "@/components/create/LyricLinesEditor";
+import { ActionBar, StepHeader } from "@/components/create/parts";
+import { StyleStep } from "@/components/create/StyleStep";
+import { SuggestionPicker } from "@/components/create/SuggestionPicker";
+import {
+  canSuggest,
+  EMPTY_FORM,
+  forgetForm,
+  keyFor,
+  lyricsOf,
+  settled,
+  suggestInput,
+  suggestKey,
+  toInput,
+  useCreateForm,
+  withLyrics,
+  type CreateForm,
+  type LyricsSource,
+  type Suggestion,
+} from "@/components/create/useCreateForm";
+import { EqBars } from "@/components/brand";
+import { Button, EmptyState, Notice } from "@/components/ui";
 
-const PROMPTS = [
-  "The first chai of the morning with my best friend before college",
-  "Missing home on a rainy night in a new city",
-  "Two strangers who keep meeting at the same metro station",
-  "Finally believing in myself after a hard year",
-];
+const SUGGESTIONS = 4;
 
-const STEPS = ["Reading your thoughts…", "Writing lyrics…", "Assigning Male / Female parts…", "Fitting it to your voice…"];
-const TEMPOS: { id: CreateSongInput["tempo"]; label: string; bpm: string }[] = [
-  { id: "slow", label: "Slow", bpm: "~76 bpm" },
-  { id: "medium", label: "Medium", bpm: "~96 bpm" },
-  { id: "fast", label: "Fast", bpm: "~118 bpm" },
-];
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <div className="mb-3 flex items-baseline justify-between">
-        <h3 className="text-sm font-semibold">{label}</h3>
-        {hint && <span className="text-xs text-faint">{hint}</span>}
-      </div>
-      {children}
-    </div>
-  );
-}
-
+/** Idea, pick, edit, style (port of apps/mobile/lib/screens/create_screen.dart). */
 export function CreateScreen() {
   const router = useRouter();
   const account = useAccount();
   const { billing, billingEnabled } = account;
   const profile = account.data?.voiceProfile ?? null;
-  const [thoughts, setThoughts] = useState("");
-  const [mood, setMood] = useState<Mood>("romantic");
-  const [genre, setGenre] = useState<Genre>("pop");
-  const [language, setLanguage] = useState<Language>("english");
-  const [tempo, setTempo] = useState<CreateSongInput["tempo"]>("medium");
-  const [isDuet, setDuet] = useState(true);
-  const [rhythm, setRhythm] = useState<Rhythm>("auto");
-  const [light, setLight] = useState(false);
-  const [busyStep, setBusyStep] = useState<number | null>(null);
+  const hasRecording = useHasVoiceRecording();
+  const accountLoading = !account.data && !account.error;
+
+  const [form, setForm] = useCreateForm();
+  const patch = (p: Partial<CreateForm>) => setForm((f) => ({ ...f, ...p }));
+
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const run = useRef(0);
-  // Idempotency-Key for POST /api/songs/draft: one per submitted input, so "Retry" (or pressing
-  // Generate again) after a failure can't create or pay for a second song. Editing the inputs makes a new one.
-  const draftKey = useRef<{ input: string; key: string } | null>(null);
+  const ask = useRef<AbortController | null>(null);
+  const done = useRef(false);
+  const here = useRef(false);
+  const title = useRef<HTMLHeadingElement>(null);
 
   // Credits come from GET /api/me and only matter while billing is on (otherwise SongMate is free).
   // If /api/me fails we still let people try; the server decides.
   const outOfError = isOutOfCredits(error);
   // A 402 refreshes /api/me (createDraft). If the fresh account says songs can be created again
-  // (billing switched off, a top-up, Pro), drop the 402 so Generate isn't stuck until a reload.
+  // (billing switched off, a top-up, Pro), drop the 402 so Create isn't stuck until a reload.
   const [seenMe, setSeenMe] = useState(account.data);
   if (account.data !== seenMe) {
     setSeenMe(account.data);
     if (outOfError && account.canCreateSong === true) setError(null);
   }
   const outOfCredits = account.outOfCredits || outOfError;
-  const canGenerate = thoughts.trim().length >= 3 && !outOfCredits && busyStep == null;
-  const resetAt = creditsResetLabel(billing?.creditsResetAt);
 
-  // The step list is just a progress animation: it advances on a timer and holds on the
-  // last step until POST /api/songs/draft answers.
+  // Leaving (Next keeps the page alive but hidden): stop asking for lyrics, and start over if the song was made.
+  useLayoutEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+      ask.current?.abort();
+      ask.current = null;
+      setAsking(false);
+      if (done.current) {
+        done.current = false;
+        setBusy(false);
+        setForm(EMPTY_FORM);
+      } else setForm(settled);
+    };
+  }, [setForm]);
+
+  // Each step starts at the top, with its title focused for keyboards and screen readers.
+  const lastStep = useRef(form.step);
   useEffect(() => {
-    if (busyStep == null || busyStep >= STEPS.length - 1) return;
-    const t = setTimeout(() => setBusyStep(busyStep + 1), 900);
-    return () => clearTimeout(t);
-  }, [busyStep]);
+    if (lastStep.current === form.step) return;
+    lastStep.current = form.step;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    title.current?.focus({ preventScroll: true });
+  }, [form.step]);
 
-  useEffect(() => () => void (run.current += 1), []);
+  function stopAsking() {
+    ask.current?.abort();
+    ask.current = null;
+    setAsking(false);
+  }
 
-  async function generate() {
-    const id = ++run.current;
-    setError(null);
-    setBusyStep(0);
-    const input = { thoughts: thoughts.trim(), mood, genre, language, tempo, isDuet, rhythm, light, ...(profile ? { voiceProfile: profile } : {}) };
-    const sig = JSON.stringify(input);
-    if (draftKey.current?.input !== sig) draftKey.current = { input: sig, key: newIdempotencyKey() };
+  async function suggest() {
+    stopAsking();
+    const ctrl = new AbortController();
+    ask.current = ctrl;
+    const askedFor = suggestKey(form);
+    setAsking(true);
+    setAskError(null);
+    patch({ step: "pick" });
     try {
-      const song = await createDraft(input, { idempotencyKey: draftKey.current.key });
-      if (id !== run.current) return;
-      draftKey.current = null;
-      router.push(`/app/songs/${song.id}/edit`);
+      const list = await api.suggestLyrics({ ...suggestInput(form), count: SUGGESTIONS }, ctrl.signal);
+      if (ask.current !== ctrl) return;
+      const fresh: Suggestion[] = list.map((lyrics) => ({ id: crypto.randomUUID(), lyrics, edited: false }));
+      setForm((f) => {
+        const suggestions = [...fresh, ...(f.suggestions?.filter((s) => s.edited) ?? [])];
+        const gone = f.picked !== null && f.picked !== "own" && !suggestions.some((s) => s.id === f.picked);
+        return { ...f, suggestions, askedFor, shown: suggestions[0]?.id ?? null, picked: gone ? null : f.picked };
+      });
     } catch (err) {
-      if (id !== run.current) return;
-      setError(err);
-      setBusyStep(null);
+      if (ask.current === ctrl) setAskError(err);
+    } finally {
+      if (ask.current === ctrl) {
+        ask.current = null;
+        setAsking(false);
+      }
     }
   }
 
-  if (busyStep != null) {
+  /** From the idea: the same question goes back to its answers, a new one asks again. */
+  function writeForMe() {
+    if (form.suggestions?.length && form.askedFor === suggestKey(form)) patch({ step: "pick" });
+    else void suggest();
+  }
+
+  function edit(source: LyricsSource) {
+    stopAsking();
+    patch({ step: "edit", editing: source });
+  }
+
+  function back() {
+    stopAsking();
+    setAskError(null);
+    setForm((f) => {
+      if (f.step === "style" && f.picked === "own") return { ...f, step: "edit", editing: "own" };
+      if (f.step === "style") return { ...f, step: "pick" };
+      if (f.step === "edit" && f.suggestions?.length) return { ...f, step: "pick" };
+      return { ...f, step: "idea" };
+    });
+  }
+
+  const lyrics = lyricsOf(form, form.picked);
+
+  async function create() {
+    if (!lyrics || busy) return;
+    setBusy(true);
+    setError(null);
+    const input = { ...toInput(form, lyrics, hasRecording), ...(profile ? { voiceProfile: profile } : {}) };
+    try {
+      const song = await createDraft(input, { idempotencyKey: keyFor(JSON.stringify(input)) });
+      forgetForm();
+      done.current = true;
+      // The lyrics are already agreed on, so start the music. If that fails, the next page has a button for it.
+      const jobId = await api.generate(song.id).then(
+        (r) => r.jobId,
+        () => null,
+      );
+      invalidate(keys.songs);
+      if (here.current) router.push(`/app/songs/${song.id}/generating${jobId ? `?job=${jobId}` : ""}`);
+      else {
+        done.current = false;
+        setBusy(false);
+        setForm(EMPTY_FORM);
+      }
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+      if (isApiError(err, "no_voice_recording")) {
+        patch({ ownVoice: false });
+        invalidate(keys.me);
+      }
+    }
+  }
+
+  const resetAt = creditsResetLabel(billing?.creditsResetAt);
+  const creditsNotice = outOfCredits && (
+    <Notice tone="warn">
+      You&apos;ve used today&apos;s free songs. {resetAt ? <>New ones arrive {resetAt}.</> : <>New ones arrive tomorrow.</>}{" "}
+      {billingEnabled && (
+        <Link href="/app/settings" className="inline-block py-1 font-semibold text-accent hover:underline">
+          See your credits
+        </Link>
+      )}
+    </Notice>
+  );
+
+  if (form.step === "pick") {
+    const list = form.suggestions ?? [];
+    const shown = list.find((s) => s.id === form.shown)?.id ?? list[0]?.id ?? null;
+    const writeOwn = (
+      <Button variant="secondary" onClick={() => edit("own")}>
+        {askError ? "Write my own instead" : "Write my own"}
+      </Button>
+    );
+    const refused = isApiError(askError, "ai_refused");
+    const ready = !asking && shown !== null;
     return (
-      <div className="flex min-h-[60vh] items-center">
-        <div className="w-full max-w-md">
-          <h2 className="font-display text-2xl font-bold tracking-tight">Writing your song</h2>
-          <p className="mt-1 truncate text-sm text-muted">“{thoughts.trim()}”</p>
-          <ul className="mt-8 divide-y divide-line border-y border-line">
-            {STEPS.map((s, i) => (
-              <li key={s} className="flex items-center gap-3 py-3">
-                {i < busyStep ? (
-                  <Check className="size-5 text-success" />
-                ) : i === busyStep ? (
-                  <Loader2 className="size-5 animate-spin text-accent" />
-                ) : (
-                  <span className="size-5 rounded-full border-2 border-line-strong" />
-                )}
-                <span className={i <= busyStep ? "text-fg" : "text-faint"}>{s}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
+      <Page>
+        <StepHeader
+          titleRef={title}
+          step={2}
+          title="Pick your lyrics"
+          sub={
+            ready && list.length > 1 ? (
+              <>
+                <span className="sm:hidden">Swipe through {list.length} takes on your idea.</span>
+                <span className="max-sm:hidden">{list.length} takes on your idea.</span>
+              </>
+            ) : undefined
+          }
+          onBack={back}
+        />
+        {asking ? (
+          <div role="status" className="flex flex-col items-center gap-5 py-24 text-muted">
+            <EqBars className="h-8" />
+            Writing a few ideas for you…
+          </div>
+        ) : ready ? (
+          <>
+            {askError != null && <InlineError className="mb-4" error={askError} onRetry={refused ? undefined : suggest} />}
+            <SuggestionPicker list={list} value={shown} isDuet={form.isDuet} onChange={(id) => patch({ shown: id })} />
+            <ActionBar>
+              <Button size="lg" className="w-full" onClick={() => patch({ picked: shown, step: "style" })}>
+                Use these lyrics
+              </Button>
+              <div className="flex justify-center gap-1 sm:gap-2">
+                <Button variant="ghost" className="px-3.5!" onClick={() => edit(shown)}>
+                  Edit
+                </Button>
+                <Button variant="ghost" className="px-3.5!" onClick={() => void suggest()}>
+                  New ideas
+                </Button>
+                <Button variant="ghost" className="px-3.5!" onClick={() => edit("own")}>
+                  Write my own
+                </Button>
+              </div>
+            </ActionBar>
+          </>
+        ) : askError != null ? (
+          <ErrorState
+            error={askError}
+            title={refused ? "Let's try a different idea" : "Couldn't write lyrics"}
+            onRetry={refused ? undefined : suggest}
+            action={
+              <>
+                {refused && <Button onClick={back}>Change my idea</Button>}
+                {writeOwn}
+              </>
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={<Music className="size-6" />}
+            title="No lyrics this time"
+            body="Try again, or write your own."
+            action={
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => void suggest()}>Try again</Button>
+                {writeOwn}
+              </div>
+            }
+          />
+        )}
+      </Page>
     );
   }
 
-  return (
-    <div className="animate-fade-up">
-      <PageHeader title="What's on your mind?" sub="A feeling, a memory, a story. Write it the way you'd tell a friend, and we'll turn it into a song." />
-
-      <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
-        <div className="space-y-6">
-          <Card className="p-5 sm:p-6">
-            <label htmlFor="thoughts" className="sr-only">
-              Your thoughts
-            </label>
-            <textarea
-              id="thoughts"
-              value={thoughts}
-              onChange={(e) => setThoughts(e.target.value.slice(0, 400))}
-              rows={6}
-              placeholder="e.g. We met on a rainy evening in Mumbai and I can't stop thinking about it…"
-              className="w-full resize-none bg-transparent font-display text-xl leading-relaxed placeholder:text-faint focus:outline-none sm:text-2xl"
-            />
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-              <div className="scrollbar-none -mx-1 flex gap-2 overflow-x-auto px-1">
-                {PROMPTS.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setThoughts(p)}
-                    className="shrink-0 rounded-md border border-line px-2.5 py-1.5 text-xs text-muted transition-colors duration-150 hover:border-line-strong hover:text-fg"
-                  >
-                    {p.length > 34 ? `${p.slice(0, 34)}…` : p}
-                  </button>
-                ))}
-              </div>
-              <span className="font-mono text-xs text-faint tabular-nums">{thoughts.length}/400</span>
-            </div>
-          </Card>
-
-          <div className="space-y-7 px-1">
-            <Field label="Mood">
-              <div className="flex flex-wrap gap-2">
-                {MOODS.map((m) => (
-                  <Chip key={m} active={mood === m} onClick={() => setMood(m)} color={c.accent}>
-                    {cap(m)}
-                  </Chip>
-                ))}
-              </div>
-            </Field>
-            <Field label="Genre">
-              <div className="flex flex-wrap gap-2">
-                {GENRES.map((g) => (
-                  <Chip key={g} active={genre === g} onClick={() => setGenre(g)} color={c.accent}>
-                    {GENRE_LABEL[g]}
-                  </Chip>
-                ))}
-              </div>
-            </Field>
-            <Field label="Rhythm" hint={rhythm === "auto" ? "Ghazals get a dadra or keherwa taal" : RHYTHM_LABEL[rhythm].beat}>
-              <div className="flex flex-wrap gap-2">
-                {RHYTHMS.map((r) => (
-                  <Chip key={r} active={rhythm === r} onClick={() => setRhythm(r)} color={c.accent} title={RHYTHM_LABEL[r].beat}>
-                    {RHYTHM_LABEL[r].label}
-                    {r !== "auto" && <span className="font-mono text-[10px] text-faint tabular-nums">{RHYTHM_LABEL[r].beat}</span>}
-                  </Chip>
-                ))}
-              </div>
-            </Field>
-            <Field label="Feel">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={light}
-                onClick={() => setLight(!light)}
-                className={cx(
-                  "flex w-full items-center gap-3 rounded-lg border p-3.5 text-left transition-colors duration-150 sm:max-w-md",
-                  light ? "border-accent bg-card" : "border-line bg-elevated hover:border-line-strong",
-                )}
-              >
-                <Feather className={cx("size-4 shrink-0", light ? "text-accent" : "text-faint")} />
-                <span className="flex-1">
-                  <span className="block text-sm font-semibold">Light &amp; soft</span>
-                  <span className="block text-xs text-muted">Gentle vocals, a few instruments, little percussion. Works with any genre.</span>
-                </span>
-                <span className={cx("relative h-5 w-9 shrink-0 rounded-full transition-colors duration-150", light ? "bg-accent" : "bg-line-strong")}>
-                  <span className={cx("absolute top-0.5 size-4 rounded-full bg-white shadow transition-transform duration-150", light ? "translate-x-4" : "translate-x-0.5")} />
-                </span>
-              </button>
-            </Field>
-            <div className="grid gap-7 sm:grid-cols-2">
-              <Field label="Language">
-                <div className="flex flex-wrap gap-2">
-                  {LANGUAGES.map((l) => (
-                    <Chip key={l} active={language === l} onClick={() => setLanguage(l)} color={c.accent}>
-                      {cap(l)}
-                    </Chip>
-                  ))}
-                </div>
-              </Field>
-              <Field label="Tempo">
-                <div className="grid grid-cols-3 gap-1 rounded-lg border border-line bg-elevated p-1">
-                  {TEMPOS.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setTempo(t.id)}
-                      aria-pressed={tempo === t.id}
-                      className={cx("rounded-md py-2 text-sm transition-colors duration-150", tempo === t.id ? "bg-card font-semibold text-fg shadow-card" : "text-muted hover:text-fg")}
-                    >
-                      {t.label}
-                      <span className="block font-mono text-[10px] text-faint tabular-nums">{t.bpm}</span>
-                    </button>
-                  ))}
-                </div>
-              </Field>
-            </div>
-          </div>
-        </div>
-
-        <div className="space-y-4 lg:sticky lg:top-10 lg:self-start">
-          <Card className="divide-y divide-line">
-            <div className="p-5">
-            <h3 className="mb-3 text-sm font-semibold">Song type</h3>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { v: true, label: "Duet", sub: "Male + Female parts", icon: Users },
-                { v: false, label: "Solo", sub: "One voice", icon: User },
-              ].map(({ v, label, sub, icon: Icon }) => (
-                <button
-                  key={label}
-                  type="button"
-                  aria-pressed={isDuet === v}
-                  onClick={() => setDuet(v)}
-                  className={cx(
-                    "rounded-lg border p-3.5 text-left transition-colors duration-150",
-                    isDuet === v ? "border-accent bg-card" : "border-line bg-elevated hover:border-line-strong",
-                  )}
-                >
-                  <p className="flex items-center gap-2 font-semibold">
-                    <Icon className={cx("size-4", isDuet === v ? "text-accent" : "text-faint")} /> {label}
-                  </p>
-                  <p className="text-xs text-muted">{sub}</p>
-                </button>
-              ))}
-            </div>
-            {isDuet && (
-              <div className="mt-4 flex items-center gap-3 text-xs text-muted">
-                <span className="flex items-center gap-1.5">
-                  <span className="size-2 rounded-full" style={{ background: partColor.male }} /> Male
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="size-2 rounded-full" style={{ background: partColor.female }} /> Female
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="size-2 rounded-full" style={{ background: partColor.both }} /> Both
-                </span>
-              </div>
-            )}
-            </div>
-
-            <div className="p-5">
-            <p className="text-sm text-muted">
-              {profile ? (
-                <>Your key will be fitted to your voice profile, so the melody sits in your comfortable range.</>
-              ) : (
-                <>
-                  <Link href="/app/voice-test" className="font-semibold text-accent hover:underline">
-                    Take the voice test
-                  </Link>{" "}
-                  so songs are written in your key.
-                </>
-              )}
+  const editing = lyricsOf(form, form.editing);
+  if (form.step === "edit" && form.editing !== null && editing) {
+    const source = form.editing;
+    const problem = lyricsProblem(editing);
+    return (
+      <Page>
+        <StepHeader
+          titleRef={title}
+          step={2}
+          title="Your lyrics"
+          sub={form.isDuet ? "Change any line. Tap Male / Female / Both to choose who sings it." : "Change any line, add more, or start from scratch."}
+          onBack={back}
+        />
+        <LyricLinesEditor value={editing} isDuet={form.isDuet} onChange={(l) => setForm((f) => withLyrics(f, source, l))} />
+        <ActionBar>
+          {problem && (
+            <p id="lyrics-problem" className="text-center text-[13px] text-muted">
+              {problem}
             </p>
-            <Button size="lg" className="mt-4 w-full" disabled={!canGenerate} onClick={() => void generate()}>
-              Generate lyrics
-            </Button>
-            {billingEnabled && billing && !outOfCredits && (
-              <p className="mt-3 text-center text-xs text-faint">
-                {billing.unlimited
-                  ? "Unlimited songs on Pro"
-                  : `Uses ${billing.songCost} of your ${billing.songCredits} free song credit${billing.songCredits === 1 ? "" : "s"}`}
-              </p>
-            )}
-            </div>
-          </Card>
-          {error != null && !outOfError && <InlineError error={error} onRetry={canGenerate ? generate : undefined} />}
-          {outOfCredits && (
-            <Notice tone="warn">
-              You&apos;ve used today&apos;s free songs. {resetAt ? <>New ones arrive {resetAt}.</> : <>New ones arrive tomorrow.</>}{" "}
-              {billingEnabled && (
-                <Link href="/app/settings" className="font-semibold text-accent hover:underline">
-                  See your credits
-                </Link>
-              )}
-            </Notice>
           )}
-          {thoughts.trim().length > 0 && thoughts.trim().length < 3 && <p className="text-center text-xs text-faint">Tell us a little more (3+ characters).</p>}
-        </div>
-      </div>
-    </div>
+          <Button size="lg" className="w-full" disabled={problem !== null} aria-describedby={problem ? "lyrics-problem" : undefined} onClick={() => patch({ picked: source, step: "style" })}>
+            Next
+          </Button>
+        </ActionBar>
+      </Page>
+    );
+  }
+
+  if (form.step === "style" && lyrics) {
+    return (
+      <Page>
+        <StepHeader titleRef={title} step={3} title="How should it sound?" onBack={busy ? undefined : back} />
+        <fieldset disabled={busy} className="min-w-0">
+          <StyleStep
+            form={form}
+            lyrics={lyrics}
+            onChange={patch}
+            onEditLyrics={() => form.picked && edit(form.picked)}
+            ownVoice={{ available: hasRecording, loading: accountLoading }}
+          />
+        </fieldset>
+        <ActionBar>
+          {creditsNotice || (error != null && <CreateError error={error} onRetry={create} />)}
+          <Button size="lg" className="w-full" disabled={busy || outOfCredits || (form.ownVoice && accountLoading)} onClick={() => void create()}>
+            {busy && <Loader2 className="size-5 animate-spin" />} {busy ? "Creating your song…" : "Create song"}
+          </Button>
+          {billingEnabled && billing && !outOfCredits && (
+            <p className="text-center text-[13px] text-muted">
+              {billing.unlimited ? "Unlimited songs on Pro" : `Uses ${billing.songCost} of your ${billing.songCredits} free song credit${billing.songCredits === 1 ? "" : "s"}`}
+            </p>
+          )}
+        </ActionBar>
+      </Page>
+    );
+  }
+
+  const thin = form.thoughts.trim().length > 0 && !canSuggest(form);
+  return (
+    <Page>
+      <StepHeader
+        titleRef={title}
+        step={1}
+        title="What's on your mind?"
+        sub="A feeling, a memory, a story. Tell it like you'd tell a friend."
+        badge={
+          billingEnabled && billing && !outOfCredits ? (
+            <p className="text-[13px] text-muted">
+              {billing.unlimited ? "Pro · unlimited" : `${billing.songCredits} free song${billing.songCredits === 1 ? "" : "s"} left`}
+            </p>
+          ) : undefined
+        }
+      />
+      {creditsNotice && <div className="mb-6">{creditsNotice}</div>}
+      <IdeaStep form={form} onChange={patch} />
+      <ActionBar>
+        {thin && <p className="text-center text-[13px] text-muted">Tell us a little more (3+ characters).</p>}
+        <Button size="lg" className="w-full" disabled={!canSuggest(form)} onClick={writeForMe}>
+          Write lyrics for me
+        </Button>
+        <Button variant="ghost" className="w-full" onClick={() => edit("own")}>
+          I&apos;ll write my own lyrics
+        </Button>
+      </ActionBar>
+    </Page>
   );
+}
+
+function Page({ children }: { children: ReactNode }) {
+  return <div className="mx-auto max-w-3xl animate-fade-up">{children}</div>;
+}
+
+/** Why the song wasn't created. */
+function CreateError({ error, onRetry }: { error: unknown; onRetry: () => unknown }) {
+  if (isApiError(error, "no_voice_recording"))
+    return (
+      <Notice tone="warn">
+        <p className="font-semibold">Your voice is needed first</p>
+        <p className="text-muted">Take the voice test so the song can be sung in your voice. Or create it without.</p>
+        <Link href="/app/voice-test" className="inline-flex min-h-11 items-center font-semibold text-accent hover:underline">
+          Take the voice test
+        </Link>
+      </Notice>
+    );
+  if (isApiError(error, "ai_refused"))
+    return (
+      <Notice tone="error">
+        <p className="font-semibold">Let&apos;s try a different idea</p>
+        <p className="text-muted">{errorMessage(error)}</p>
+      </Notice>
+    );
+  return <InlineError error={error} onRetry={isApiError(error, "validation_error") ? undefined : onRetry} />;
 }
