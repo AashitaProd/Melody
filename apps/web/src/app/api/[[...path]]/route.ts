@@ -16,7 +16,9 @@ async function handle(request: Request): Promise<Response> {
     publicBaseUrl: host ? `https://${host}` : new URL(request.url).origin,
     background: (work) => after(() => work),
   });
-  return app.fetch(request);
+  // A plain Request: Next hands over a wrapped one that Hono can't copy (it does when a body has no Content-Length, as on Vercel).
+  const init: RequestInit & { duplex: "half" } = { method: request.method, headers: request.headers, body: request.body, signal: request.signal, duplex: "half" };
+  return app.fetch(new Request(request.url, init));
 }
 
 export { handle as GET, handle as POST, handle as PUT, handle as PATCH, handle as DELETE, handle as OPTIONS };
