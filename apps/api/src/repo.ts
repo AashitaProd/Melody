@@ -38,6 +38,20 @@ export class EmailTakenError extends Error {
   }
 }
 
+/** The song already has a job that is queued or running. */
+export class ActiveJobError extends Error {
+  constructor(songId: string) {
+    super(`Song ${songId} already has a running job.`);
+  }
+}
+
+/** The job was already done or failed (e.g. given up as stuck), so it can't be changed any more. */
+export class JobFinishedError extends Error {
+  constructor(id: string) {
+    super(`Job ${id} has already finished.`);
+  }
+}
+
 /**
  * Storage boundary. Every user-owned read and write is scoped by userId; the only unscoped
  * reads are `getSongById` (mock audio, job runner) and jobs, which carry their own userId.
@@ -50,6 +64,13 @@ export interface Repo {
   createUser(input: { email: string; passwordHash: string; displayName: string }): Promise<User>;
   /** A private guest account (no email or password). */
   createGuest(): Promise<User>;
+  /**
+   * Turns a private guest into a full account, keeping its id and everything it owns, and ends its guest
+   * sessions. Undefined when `userId` is not a private guest. Throws EmailTakenError like createUser.
+   */
+  upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }): Promise<User | undefined>;
+  /** Deletes expired sessions, and some private guests nobody can sign in as any more. Returns how many guests. */
+  deleteExpiredGuests(): Promise<number>;
   createSession(tokenHash: string, userId: string, expiresAt: Date): Promise<void>;
   /** The session's user id, if the session exists and has not expired. */
   userIdForSession(tokenHash: string): Promise<string | undefined>;
@@ -90,7 +111,13 @@ export interface Repo {
   setExerciseDone(userId: string, id: string, done: boolean): Promise<Exercise | undefined>;
 
   getJob(id: string): Promise<Job | undefined>;
+  /** Throws ActiveJobError for a new job when the song already has one, JobFinishedError when the job is done or failed. */
   saveJob(job: Job): Promise<Job>;
+  /**
+   * Fails the song's job if nothing has been written to it for `idleMs`, and gives a song left `generating`
+   * with no running job its status back (`ready` if it has audio, else `draft`).
+   */
+  recoverStuckSong(songId: string, idleMs: number, error: string): Promise<void>;
   /** The running/queued job for a song, if any. */
   activeJobForSong(songId: string): Promise<Job | undefined>;
 }
@@ -167,6 +194,26 @@ export class MemoryRepo implements Repo {
     };
     this.users.set(u.id, u);
     return this.publicUser(u);
+  }
+  async upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }) {
+    const u = this.users.get(userId);
+    if (!u?.isGuest || userId === GUEST_USER_ID) return undefined;
+    if (await this.getUserByEmail(input.email)) throw new EmailTakenError();
+    Object.assign(u, input, { isGuest: false });
+    for (const [k, s] of this.sessions) if (s.userId === userId) this.sessions.delete(k);
+    return this.publicUser(u);
+  }
+  async deleteExpiredGuests() {
+    const now = new Date();
+    for (const [k, s] of this.sessions) if (s.expiresAt <= now) this.sessions.delete(k);
+    const signedIn = new Set([...this.sessions.values()].map((s) => s.userId));
+    const gone = [...this.users.values()].filter((u) => u.isGuest && u.id !== GUEST_USER_ID && !signedIn.has(u.id)).map((u) => u.id);
+    for (const id of gone) {
+      for (const [k, r] of this.songs) if (r.userId === id) await this.deleteSong(id, k);
+      this.voice.delete(id);
+      this.users.delete(id);
+    }
+    return gone.length;
   }
   async createSession(tokenHash: string, userId: string, expiresAt: Date) {
     this.sessions.set(tokenHash, { userId, expiresAt });
@@ -288,8 +335,19 @@ export class MemoryRepo implements Repo {
     return j && clone(j);
   }
   async saveJob(job: Job) {
+    const active = (j: Job) => j.status === 'queued' || j.status === 'running';
+    const old = this.jobs.get(job.id);
+    if (old && !active(old)) throw new JobFinishedError(job.id);
+    if (!old && active(job) && (await this.activeJobForSong(job.songId))) throw new ActiveJobError(job.songId);
     this.jobs.set(job.id, clone(job));
     return clone(job);
+  }
+  async recoverStuckSong(songId: string, idleMs: number, error: string) {
+    const running = [...this.jobs.values()].filter((j) => j.songId === songId && (j.status === 'queued' || j.status === 'running'));
+    const stuck = running.filter((j) => Date.parse(j.updatedAt) < Date.now() - idleMs);
+    for (const j of stuck) Object.assign(j, { status: 'failed', error });
+    const song = this.songs.get(songId)?.song;
+    if (stuck.length === running.length && song?.status === 'generating') song.status = song.audio?.full || song.audio?.instrumental ? 'ready' : 'draft';
   }
   async activeJobForSong(songId: string) {
     const j = [...this.jobs.values()].find((j) => j.songId === songId && (j.status === 'queued' || j.status === 'running'));

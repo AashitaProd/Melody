@@ -1,7 +1,7 @@
 import pg from 'pg';
 import type { Exercise, LyricLine, Song, TakeScore, VoiceProfile } from '../shared.ts';
 import type { Job } from '../jobs.ts';
-import { EmailTakenError } from '../repo.ts';
+import { ActiveJobError, EmailTakenError, GUEST_USER_ID, JobFinishedError } from '../repo.ts';
 import type { DraftSongResult, Repo, StoredTake, User, UserWithSecret } from '../repo.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from '../billing.ts';
 
@@ -161,6 +161,38 @@ export class PgRepo implements Repo {
     const { rows } = await this.pool.query("insert into users (display_name, is_guest) values ('Guest', true) returning *");
     const { passwordHash: _, ...user } = toUser(rows[0]);
     return user;
+  }
+
+  async upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }) {
+    try {
+      return await this.tx(async (c) => {
+        const { rows } = await c.query(
+          'update users set email = $3, password_hash = $4, display_name = $5, is_guest = false where id = $1 and is_guest and id <> $2 returning *',
+          [userId, GUEST_USER_ID, input.email, input.passwordHash, input.displayName],
+        );
+        if (!rows[0]) return undefined;
+        await c.query('delete from sessions where user_id = $1', [userId]);
+        const { passwordHash: _, ...user } = toUser(rows[0]);
+        return user;
+      });
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') throw new EmailTakenError();
+      throw err;
+    }
+  }
+
+  async deleteExpiredGuests() {
+    await this.pool.query('delete from sessions where expires_at <= now()');
+    // Songs, takes, recordings, … go with the user. A few at a time; a day old, so never one just being created.
+    const { rowCount } = await this.pool.query(
+      `delete from users where is_guest and id in (
+         select u.id from users u
+          where u.is_guest and u.id <> $1 and u.created_at < now() - interval '1 day'
+            and not exists (select 1 from sessions s where s.user_id = u.id)
+          limit 50)`,
+      [GUEST_USER_ID],
+    );
+    return rowCount ?? 0;
   }
 
   async createSession(tokenHash: string, userId: string, expiresAt: Date) {
@@ -437,14 +469,37 @@ export class PgRepo implements Repo {
   }
 
   async saveJob(j: Job) {
-    const { rows } = await this.pool.query(
-      `insert into jobs (id, user_id, kind, song_id, status, progress, step, error, created_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       on conflict (id) do update set status = excluded.status, progress = excluded.progress, step = excluded.step, error = excluded.error
-       returning *`,
-      [j.id, j.userId, j.kind, j.songId, j.status, clamp(j.progress, 0, 100), j.step, j.error ?? null, j.createdAt],
-    );
-    return toJob(rows[0]);
+    try {
+      const { rows } = await this.pool.query(
+        `insert into jobs (id, user_id, kind, song_id, status, progress, step, error, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         on conflict (id) do update set status = excluded.status, progress = excluded.progress, step = excluded.step, error = excluded.error
+         where jobs.status in ('queued', 'running')
+         returning *`,
+        [j.id, j.userId, j.kind, j.songId, j.status, clamp(j.progress, 0, 100), j.step, j.error ?? null, j.createdAt],
+      );
+      if (!rows[0]) throw new JobFinishedError(j.id);
+      return toJob(rows[0]);
+    } catch (err) {
+      if ((err as { constraint?: string }).constraint === 'jobs_one_active_per_song') throw new ActiveJobError(j.songId);
+      throw err;
+    }
+  }
+
+  async recoverStuckSong(songId: string, idleMs: number, error: string) {
+    await this.tx(async (c) => {
+      await c.query(
+        `update jobs set status = 'failed', error = $3
+          where song_id = $1 and status in ('queued', 'running') and updated_at < now() - $2 * interval '1 millisecond'`,
+        [songId, idleMs, error],
+      );
+      await c.query(
+        `update songs set status = case when audio_full is not null or audio_instrumental is not null then 'ready' else 'draft' end
+          where id = $1 and status = 'generating'
+            and not exists (select 1 from jobs where song_id = $1 and status in ('queued', 'running'))`,
+        [songId],
+      );
+    });
   }
 
   async activeJobForSong(songId: string) {

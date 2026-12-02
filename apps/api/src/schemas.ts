@@ -55,7 +55,7 @@ export const CatalogImportBodySchema = z.object({ videoId: z.string().regex(/^[A
 
 export const VoiceProfileSchema = z
   .object({
-    userId: z.string(),
+    userId: z.string().max(200),
     lowestMidi: midi,
     highestMidi: midi,
     comfortLowMidi: midi,
@@ -66,7 +66,7 @@ export const VoiceProfileSchema = z
     consentVerified: z.boolean(),
     // Clients may echo a stored profile back; null (e.g. from a JSON encoder) means "none".
     consentAudioUrl: consentAudioUrl.transform((v) => v ?? undefined),
-    updatedAt: z.string(),
+    updatedAt: z.string().max(64),
   })
   .refine((p) => p.lowestMidi <= p.highestMidi && p.comfortLowMidi <= p.comfortHighMidi, {
     message: 'low notes must not be above high notes',
@@ -98,7 +98,7 @@ export const UpdateSongBodySchema = z.object({
   light: z.boolean().optional(),
   instruments: z.array(z.enum(INSTRUMENTS)).max(8).optional(),
   ownVoice: z.boolean().optional(),
-  coverGradient: z.tuple([z.string(), z.string()]).optional(),
+  coverGradient: z.tuple([z.string().max(100), z.string().max(100)]).optional(),
   lines: z
     .array(z.object({ section: SectionKindSchema, text: z.string().trim().min(1).max(200), part: PartSchema }))
     .min(1)
@@ -114,22 +114,24 @@ export const PitchSampleSchema = z.object({
 /** ~15 minutes at 100 samples/s. */
 const MAX_SAMPLES = 90_000;
 
+const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+
 export const VoiceAnalyzeBodySchema = z.object({
   samples: z.array(PitchSampleSchema).min(1).max(MAX_SAMPLES),
 });
 
 export const CreateTakeBodySchema = z.object({
-  songId: z.string().min(1),
+  songId: z.string().min(1).max(200),
   choice: SingChoiceSchema,
   transpose: z.number().int().min(-12).max(12).default(0),
   samples: z.array(PitchSampleSchema).max(MAX_SAMPLES),
-  durationMs: z.number().int().min(0).optional(),
+  durationMs: z.number().int().min(0).max(MAX_DURATION_MS).optional(),
   voiceProfile: VoiceProfileSchema.optional(),
-  audioUrl: z.string().url().optional(),
+  audioUrl: z.string().url().max(2048).optional(),
 });
 
 const LineScoreSchema = z.object({
-  lineId: z.string(),
+  lineId: z.string().max(200),
   accuracy: z.number(),
   timing: z.number(),
   avgCentsOff: z.number(),
@@ -137,21 +139,21 @@ const LineScoreSchema = z.object({
 });
 
 export const TakeSchema = z.object({
-  id: z.string(),
-  songId: z.string(),
+  id: z.string().max(200),
+  songId: z.string().max(200),
   choice: SingChoiceSchema,
-  createdAt: z.string(),
+  createdAt: z.string().max(64),
   durationMs: z.number(),
-  audioUrl: z.string().optional(),
+  audioUrl: z.string().max(2048).optional(),
   score: z
     .object({
       overall: z.number(),
       pitch: z.number(),
       timing: z.number(),
       stability: z.number(),
-      lines: z.array(LineScoreSchema),
-      trickySpots: z.array(z.string()),
-      tips: z.array(z.string()),
+      lines: z.array(LineScoreSchema).max(1000),
+      trickySpots: z.array(z.string().max(200)).max(1000),
+      tips: z.array(z.string().max(1000)).max(100),
     })
     .optional(),
 });

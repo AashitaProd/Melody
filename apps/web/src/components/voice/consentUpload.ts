@@ -32,8 +32,8 @@ function set(next: ConsentUploadStatus) {
   for (const l of listeners) l();
 }
 
-/** Errors the same audio would get again. */
-const willFailAgain = (err: unknown) => err instanceof ApiError && [400, 413, 415].includes(err.status);
+/** Errors the same audio would get again. (Full storage is not one: a new recording wouldn't fit either.) */
+const willFailAgain = (err: unknown) => err instanceof ApiError && err.code !== "storage_full" && [400, 413, 415].includes(err.status);
 
 async function send(): Promise<void> {
   const p = pending;

@@ -5,7 +5,8 @@ import { computePartGates, gateGainAt } from '../duet.ts';
 export type MockTrack = 'instrumental' | 'full' | 'male' | 'female';
 
 const SAMPLE_RATE = 8000;
-const MAX_MS = 10 * 60 * 1000;
+/** Under 4 MB of WAV: Vercel refuses responses over 4.5 MB. */
+const MAX_MS = 8 * 60 * 1000;
 
 function wav(samples: Float32Array): Uint8Array<ArrayBuffer> {
   // 8-bit unsigned mono PCM keeps placeholder files small.

@@ -17,6 +17,8 @@ import { mockSongs } from './shared.ts';
 
 /** Vercel refuses request bodies over 4.5 MB. */
 const MAX_AUDIO_BYTES = 4 * 1024 * 1024;
+/** Sample music takes seconds: a job this quiet was stopped with its function. */
+const STALE_JOB_MS = 2 * 60 * 1000;
 
 export function createServerlessApp(opts: {
   databaseUrl: string;
@@ -25,7 +27,7 @@ export function createServerlessApp(opts: {
   /** Keeps the function alive until work started by a request finishes. */
   background: (work: Promise<unknown>) => void;
 }) {
-  const pool = new pg.Pool({ connectionString: opts.databaseUrl, max: 3, idleTimeoutMillis: 5_000 });
+  const pool = new pg.Pool({ connectionString: opts.databaseUrl, max: 3, idleTimeoutMillis: 5_000, connectionTimeoutMillis: 10_000 });
   // A database that closes an idle connection must not crash the function.
   pool.on('error', (err) => console.warn('[db] idle connection lost:', err.message));
   const repo = new PgRepo(pool);
@@ -34,7 +36,7 @@ export function createServerlessApp(opts: {
   return createApp({
     repo,
     ai,
-    jobs: new JobRunner(repo, provider, opts.background),
+    jobs: new JobRunner(repo, provider, opts.background, STALE_JOB_MS),
     config: { aiMode: ai.mode, musicProvider: 'mock' },
     musicProviderName: provider.name,
     storage: new PgStorage(pool, `${opts.publicBaseUrl}${MEDIA_ROUTE_PREFIX.replace(/\/$/, '')}`),

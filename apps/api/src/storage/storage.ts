@@ -9,10 +9,27 @@ export interface StoredObject {
   contentType: string;
 }
 
+export interface PutOptions {
+  /** Whose file it is: storages with limits count it towards this user's space. */
+  userId?: string;
+  /** Key of the file this one takes the place of (the caller deletes it afterwards). */
+  replaces?: string;
+}
+
+/** There is no room for the file: in this user's space, or in all of the storage. */
+export class StorageFullError extends Error {
+  constructor(
+    readonly scope: 'user' | 'total',
+    readonly limitBytes: number,
+  ) {
+    super(scope === 'user' ? 'This user has no recording space left.' : 'The recording storage is full.');
+  }
+}
+
 export interface AudioStorage {
   readonly name: 'local' | 's3' | 'postgres' | 'memory';
   /** Stores the bytes under `key` (overwriting) and returns the URL players should load. */
-  put(key: string, bytes: Uint8Array, contentType: string): Promise<string>;
+  put(key: string, bytes: Uint8Array, contentType: string, opts?: PutOptions): Promise<string>;
   /** The object, or undefined when there is none. */
   get(key: string): Promise<StoredObject | undefined>;
   /** Removes the object; missing objects are not an error. */

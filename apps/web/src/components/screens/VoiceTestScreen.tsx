@@ -317,11 +317,11 @@ export function VoiceTestScreen() {
           )}
           {me?.user.isGuest && (
             <Notice tone="warn" className="mt-4">
-              The guest account is shared, so other guests could use your recording.{" "}
+              You&apos;re a guest, so your recording stays with this browser and is lost if you clear it.{" "}
               <Link href="/signin?mode=signup&next=/app/voice-test" className="font-semibold text-accent hover:underline">
                 Create an account
               </Link>{" "}
-              first to keep it on yours.
+              to keep it for good.
             </Notice>
           )}
 

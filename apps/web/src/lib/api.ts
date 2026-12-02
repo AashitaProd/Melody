@@ -2,8 +2,9 @@
  * Typed client for the SongMate API (apps/api). One place for the base URL, the bearer
  * token, JSON handling and the `{ error: { code, message, details? } }` error shape.
  *
- * Every call runs in the browser: the token lives in localStorage, and with no token the
- * server falls back to its shared guest user, so the app works without signing in.
+ * Every call runs in the browser: the token lives in localStorage. With no token, public servers
+ * give the visitor a guest account of their own and local ones use one shared guest user, so the
+ * app works without signing in.
  */
 import type {
   CatalogHit,
@@ -335,7 +336,8 @@ const enc = encodeURIComponent;
 
 export const api = {
   // auth
-  signup: (input: { email: string; password: string; displayName?: string }) => request<AuthResponse>("POST", "/api/auth/signup", input, { auth: false }),
+  /** Sent as the visitor's guest account (made first if needed), which becomes the new account with its songs and takes. */
+  signup: (input: { email: string; password: string; displayName?: string }) => request<AuthResponse>("POST", "/api/auth/signup", input),
   login: (input: { email: string; password: string }) => request<AuthResponse>("POST", "/api/auth/login", input, { auth: false }),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<MeResponse>("GET", "/api/me"),
