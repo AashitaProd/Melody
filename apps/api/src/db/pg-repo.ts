@@ -1,7 +1,7 @@
 import pg from 'pg';
 import type { Exercise, LyricLine, Song, TakeScore, VoiceProfile } from '../shared.ts';
 import type { Job } from '../jobs.ts';
-import { ActiveJobError, EmailTakenError, GUEST_USER_ID, JobFinishedError, sessionExpiry } from '../repo.ts';
+import { ActiveJobError, EmailTakenError, GUEST_USER_ID, JobFinishedError, practiceDay, sessionExpiry, streakOf } from '../repo.ts';
 import { countUse } from './usage.ts';
 import type { DraftSongResult, Repo, StoredTake, User, UserWithSecret } from '../repo.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from '../billing.ts';
@@ -23,10 +23,16 @@ function toUser(r: Row): UserWithSecret {
     plan: r.plan,
     songCredits: r.song_credits,
     creditsDay: r.credits_day,
-    streakDays: r.streak_days,
+    streakDays: streakOf([...(r.sung_at ?? []).map(practiceDay), ...(r.exercise_days ?? [])], practiceDay(new Date())),
     isGuest: r.is_guest,
   };
 }
+
+/** A user with when they sang and the days they finished an exercise, for the streak. */
+const SELECT_USER = `select u.*,
+    array(select created_at from takes where user_id = u.id) as sung_at,
+    array(select distinct plan_date::text from exercises where user_id = u.id and done) as exercise_days
+  from users u`;
 
 function toVoice(r: Row): VoiceProfile {
   return {
@@ -132,14 +138,14 @@ export class PgRepo implements Repo {
   // ---------- users & sessions ----------
 
   async getUser(id: string): Promise<User | undefined> {
-    const { rows } = await this.pool.query('select * from users where id = $1', [id]);
+    const { rows } = await this.pool.query(`${SELECT_USER} where u.id = $1`, [id]);
     if (!rows[0]) return undefined;
     const { passwordHash: _, ...user } = toUser(rows[0]);
     return user;
   }
 
   async getUserByEmail(email: string) {
-    const { rows } = await this.pool.query('select * from users where email = $1', [email]);
+    const { rows } = await this.pool.query(`${SELECT_USER} where u.email = $1`, [email]);
     return rows[0] ? toUser(rows[0]) : undefined;
   }
 
@@ -166,16 +172,16 @@ export class PgRepo implements Repo {
 
   async upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }) {
     try {
-      return await this.tx(async (c) => {
-        const { rows } = await c.query(
-          'update users set email = $3, password_hash = $4, display_name = $5, is_guest = false where id = $1 and is_guest and id <> $2 returning *',
+      const upgraded = await this.tx(async (c) => {
+        const { rowCount } = await c.query(
+          'update users set email = $3, password_hash = $4, display_name = $5, is_guest = false where id = $1 and is_guest and id <> $2',
           [userId, GUEST_USER_ID, input.email, input.passwordHash, input.displayName],
         );
-        if (!rows[0]) return undefined;
+        if (!rowCount) return false;
         await c.query('delete from sessions where user_id = $1', [userId]);
-        const { passwordHash: _, ...user } = toUser(rows[0]);
-        return user;
+        return true;
       });
+      return upgraded ? await this.getUser(userId) : undefined;
     } catch (err) {
       if ((err as { code?: string }).code === '23505') throw new EmailTakenError();
       throw err;
@@ -229,10 +235,8 @@ export class PgRepo implements Repo {
   }
 
   async setPlan(userId: string, plan: User['plan']) {
-    const { rows } = await this.pool.query('update users set plan = $2 where id = $1 returning *', [userId, plan]);
-    if (!rows[0]) return undefined;
-    const { passwordHash: _, ...user } = toUser(rows[0]);
-    return user;
+    await this.pool.query('update users set plan = $2 where id = $1', [userId, plan]);
+    return this.getUser(userId);
   }
 
   // ---------- voice ----------

@@ -153,6 +153,30 @@ test('MockAi suggestions use the thought and differ in title, hook and verses', 
   }
 });
 
+test('MockAi suggestions keep the whole idea, or shorten it where it reads well', async () => {
+  for (const [thoughts, want] of [
+    ['A rainy evening walk by the sea with my sister', 'a rainy evening walk by the sea with my sister'],
+    ['Monsoon evening, chai, and the first time we met. It was late.', 'monsoon evening, chai, and the first time we met'],
+    ['Thinking about the old house by the river and walking there with my sister', 'thinking about the old house by the river and walking there'],
+    ['Two people who met on a rainy evening in Mumbai and keep thinking about it', 'two people who met on a rainy evening in mumbai'],
+    ['Driving home from the hospital at four in the morning when my daughter was born', 'driving home from the hospital at four in the morning'],
+    ['Late night drives with you, city lights and the songs we shared all summer', 'late night drives with you'],
+    ['…so much love!', 'so much love'],
+    ['!!!', 'this feeling'],
+  ]) {
+    const takes = await new MockAi().suggestLyrics({ ...suggestBody, thoughts, count: 5 });
+    assert.equal(takes[0].lines[0].text, `I keep on thinking of ${want}`);
+    assert.ok(takes.every((t) => t.lines[0].text.endsWith(want)));
+  }
+  // Wherever a long idea is cut, it ends on a whole word that can end a line.
+  const words = 'we sat with my sister by the sea in our old town and she sang to me about the stars for hours on end'.split(' ');
+  for (let i = 0; i < words.length; i++) {
+    const thoughts = [...words.slice(i), ...words].join(' ');
+    const end = (await new MockAi().suggestLyrics({ ...suggestBody, thoughts, count: 4 }))[0].lines[0].text.split(' ').at(-1)!;
+    assert.ok(words.includes(end) && !['we', 'with', 'my', 'by', 'the', 'in', 'our', 'and', 'she', 'to', 'about', 'for', 'on'].includes(end), end);
+  }
+});
+
 // ---------- POST /api/songs/draft with the user's lyrics, instruments, own voice ----------
 
 const myLyrics: SongLyrics = {

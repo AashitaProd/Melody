@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { draftSong } from '../shared.ts';
+import { draftSong, topicFrom } from '../shared.ts';
 import type { CreateSongInput, Exercise, LyricLine, Part, SectionKind, Song, SongLyrics, SuggestLyricsInput, Take, TakeScore, VoiceProfile } from '../shared.ts';
 import { HttpError } from '../errors.ts';
 import { PartSchema, SectionKindSchema } from '../schemas.ts';
@@ -51,7 +51,7 @@ export class MockAi implements AiService {
   }
 
   async suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]> {
-    const topic = (input.thoughts.trim().split(/[.,!?\n]/)[0].slice(0, 40) || 'this feeling').toLowerCase();
+    const topic = topicFrom(input.thoughts).toLowerCase();
     const base = draftSong({ ...input, tempo: 'medium' }).title;
     const [m, f]: [Part, Part] = input.isDuet ? ['male', 'female'] : ['both', 'both'];
     // One template per angle: own title, own hook, own verses, so the takes read as different songs.

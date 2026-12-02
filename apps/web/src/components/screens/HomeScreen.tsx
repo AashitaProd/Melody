@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useMemo, useSyncExternalStore } from "react";
-import { ChevronRight, Dumbbell, Flame, Play, Plus, Search } from "lucide-react";
+import { ChevronRight, Dumbbell, Flame, Mic, Play, Plus, Search } from "lucide-react";
 import { isApiError } from "@/lib/api";
 import { useAccount, usePlan, useSongs, useTakes } from "@/lib/data";
 import { useHydrated } from "@/lib/store";
 import { CHOICE_LABEL, defaultChoice, songHref, songSubtitle, singHref } from "@/lib/songs";
 import { ErrorState, InlineError } from "@/components/ApiState";
+import { useSearchOff } from "@/components/catalog/session";
 import { SongArt } from "@/components/songs/SongArt";
 import { OwnVoiceBadge, StatusBadge } from "@/components/songs/SongRows";
 import { relativeDate, songTarget, statusLabel } from "@/components/songs/songTarget";
@@ -21,13 +22,14 @@ function greeting() {
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
-const ACTIONS = [
-  { href: "/app/search", icon: Search, title: "Sing a song", body: "Find one you love" },
-  { href: "/app/create", icon: Plus, title: "Create a song", body: "Start with a thought" },
-];
+const FIND = { href: "/app/search", icon: Search, title: "Sing a song", body: "Find one you love" };
+/** The same page, where song search is off: it lists the songs that are ready. */
+const PICK = { href: "/app/search", icon: Mic, title: "Sing a song", body: "Pick one and sing along" };
+const CREATE = { href: "/app/create", icon: Plus, title: "Create a song", body: "Start with a thought" };
 
 export function HomeScreen() {
   const account = useAccount();
+  const searchOff = useSearchOff();
   const songsQ = useSongs();
   const takesQ = useTakes();
   const hydrated = useHydrated();
@@ -79,7 +81,7 @@ export function HomeScreen() {
       </header>
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
-        {ACTIONS.map(({ href, icon: Icon, title, body }) => (
+        {[searchOff ? PICK : FIND, CREATE].map(({ href, icon: Icon, title, body }) => (
           <Link key={href} href={href} className={`flex flex-col gap-6 rounded-[18px] bg-card p-5 transition-colors duration-150 hover:bg-card-hover sm:p-6 ${focusRing}`}>
             <span className="grid size-11 place-items-center rounded-full bg-accent text-accent-ink">
               <Icon className="size-5" strokeWidth={2.25} aria-hidden />
@@ -142,7 +144,7 @@ export function HomeScreen() {
               ))}
             </div>
           ) : recent.length === 0 ? (
-            <p className="text-muted">Songs you make or find will show up here.</p>
+            <p className="text-muted">{searchOff ? "Songs you make will show up here." : "Songs you make or find will show up here."}</p>
           ) : (
             <ul className="scrollbar-none -mx-4 flex snap-x scroll-px-4 gap-4 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:px-0 md:grid-cols-6">
               {recent.map((s) => (

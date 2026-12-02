@@ -7,11 +7,11 @@ const body = Inter({ variable: "--font-body", subsets: ["latin"] });
 
 export const metadata: Metadata = {
   title: {
-    default: "SongMate · Sing any song, or make your own",
+    default: "SongMate · Sing a song, or make your own",
     template: "%s · SongMate",
   },
   description:
-    "Search any song and sing along while your pitch is tracked, or turn a thought into a song sung in your own voice.",
+    "Sing along while your pitch is tracked, or turn a thought into a song of your own.",
   applicationName: "SongMate",
   keywords: ["AI song", "duet", "karaoke", "vocal coach", "pitch", "singing"],
 };

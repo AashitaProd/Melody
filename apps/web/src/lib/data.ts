@@ -7,6 +7,7 @@ import {
   api,
   getToken,
   isOutOfCredits,
+  onAccountChangedElsewhere,
   setToken,
   setUnauthorizedHandler,
   subscribeToken,
@@ -15,6 +16,7 @@ import {
   type BillingInfo,
   type MeResponse,
 } from "./api";
+import { dropKeptForm } from "./keptForm";
 import { clearQueries, invalidate, removeQuery, setQueryData, useQuery } from "./query";
 import { localPrefs } from "./store";
 
@@ -29,11 +31,20 @@ export const keys = {
   progress: "progress",
 };
 
+/** Someone else may be using the app now: nothing of the last account may stay on screen. */
+function accountChanged() {
+  dropKeptForm();
+  clearQueries();
+}
+
 // An expired or revoked token: drop it and carry on as the guest user.
 setUnauthorizedHandler(() => {
   setToken(null);
-  clearQueries();
+  accountChanged();
 });
+
+// Signed in or out in another tab: show that account here too.
+onAccountChangedElsewhere(accountChanged);
 
 // ---------- queries ----------
 
@@ -151,10 +162,12 @@ export function useToken(): string | null {
   return useSyncExternalStore(subscribeToken, getToken, () => null);
 }
 
-export function signIn(auth: AuthResponse) {
+/** `sameVisitor`: a guest made an account, so their unfinished song stays. */
+export function signIn(auth: AuthResponse, sameVisitor: boolean) {
   setToken(auth.token);
   localPrefs.reset();
-  clearQueries();
+  if (sameVisitor) clearQueries();
+  else accountChanged();
 }
 
 export async function signOut() {
@@ -165,5 +178,5 @@ export async function signOut() {
   }
   setToken(null);
   localPrefs.reset();
-  clearQueries();
+  accountChanged();
 }

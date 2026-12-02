@@ -5,6 +5,7 @@ import { Mic, Music } from "lucide-react";
 import type { Song } from "@songmate/shared";
 import { useSongs, useTakes } from "@/lib/data";
 import { ErrorState } from "@/components/ApiState";
+import { useSearchOff } from "@/components/catalog/session";
 import { ListGroup, ListSkeleton, SongRow, TakeRow } from "@/components/songs/SongRows";
 import { Chip, EmptyState, LinkButton, PageHeader, Segmented } from "@/components/ui";
 
@@ -21,7 +22,16 @@ const EMPTY: Record<Filter, { title: string; body: string }> = {
   drafts: { title: "No drafts", body: "Songs you haven't finished show up here." },
 };
 
+/** Where song search is off, songs can be made but not found. */
+const EMPTY_WITHOUT_SEARCH: typeof EMPTY = {
+  ...EMPTY,
+  all: { title: "No songs yet", body: "Songs you make will show up here." },
+  duets: { title: "No duets yet", body: "Make one to sing with someone." },
+};
+
 export function LibraryScreen() {
+  const searchOff = useSearchOff();
+  const empty = searchOff ? EMPTY_WITHOUT_SEARCH : EMPTY;
   const songsQ = useSongs();
   const takesQ = useTakes();
   const songs = songsQ.data ?? [];
@@ -64,12 +74,12 @@ export function LibraryScreen() {
               {shown.length === 0 ? (
                 <EmptyState
                   icon={<Music className="size-6" />}
-                  title={EMPTY[filter].title}
-                  body={EMPTY[filter].body}
+                  title={empty[filter].title}
+                  body={empty[filter].body}
                   action={
                     <div className="flex flex-wrap gap-2.5">
-                      <LinkButton href="/app/search">Find a song</LinkButton>
-                      <LinkButton href="/app/create" variant="secondary">
+                      {!searchOff && <LinkButton href="/app/search">Find a song</LinkButton>}
+                      <LinkButton href="/app/create" variant={searchOff ? "primary" : "secondary"}>
                         Create a song
                       </LinkButton>
                     </div>

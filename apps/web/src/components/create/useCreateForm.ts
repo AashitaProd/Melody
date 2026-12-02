@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { GHAZAL_GENRES, INSTRUMENTS, type CreateSongInput, type Genre, type Instrument, type Language, type Mood, type Rhythm, type SongLyrics } from "@songmate/shared";
 import { newIdempotencyKey } from "@/lib/api";
 import { cleanLyrics, LIMITS, thoughtsFor } from "@/lib/lyrics";
+import { keptFormDrops, onKeptFormDropped, readKeptForm, writeKeptForm } from "@/lib/keptForm";
+import { useHydrated } from "@/lib/store";
 
 export type CreateStep = "idea" | "pick" | "edit" | "style";
 
@@ -112,21 +114,41 @@ export function toInput(f: CreateForm, lyrics: SongLyrics, ownVoiceAllowed: bool
 /** Nothing is being asked for when a form is picked up again, so it can't wait on the pick step. */
 export const settled = (f: CreateForm): CreateForm => (f.step === "pick" && !f.suggestions ? { ...f, step: "idea" } : f);
 
-/** The unfinished song, kept in memory so it survives visiting other pages. */
+/** The unfinished song, kept in memory so it survives visiting other pages, and in this tab so it survives a reload. */
 let kept: CreateForm | null = null;
 
 /** Idempotency-Key for POST /api/songs/draft: one per submitted body, so pressing Create again can't make or pay for a second song. */
 let draftKey: { body: string; key: string } | null = null;
 
 export function keyFor(body: string): string {
-  if (draftKey?.body !== body) draftKey = { body, key: newIdempotencyKey() };
+  if (draftKey?.body !== body) {
+    draftKey = { body, key: newIdempotencyKey() };
+    save();
+  }
   return draftKey.key;
+}
+
+const save = () => writeKeptForm(kept && { form: kept, draftKey });
+
+// The account changed: the form was someone else's.
+onKeptFormDropped(() => {
+  kept = null;
+  draftKey = null;
+});
+
+/** After a reload: the form (and key) this tab kept. */
+function load(): CreateForm | null {
+  const saved = readKeptForm() as { form?: Partial<CreateForm>; draftKey?: typeof draftKey } | null;
+  if (typeof saved?.form?.thoughts !== "string") return null;
+  draftKey = saved.draftKey ?? null;
+  return settled({ ...EMPTY_FORM, ...saved.form });
 }
 
 /** The song was created: nothing left to keep. */
 export function forgetForm() {
   kept = null;
   draftKey = null;
+  save();
 }
 
 /** Closing the tab loses the form, also while another page is open. */
@@ -136,9 +158,26 @@ function warnBeforeUnload(e: BeforeUnloadEvent) {
 
 export function useCreateForm() {
   const [form, setForm] = useState<CreateForm>(() => (kept ? settled(kept) : EMPTY_FORM));
+  // The first render has to match the server's, so a reloaded form comes back just after it.
+  const hydrated = useHydrated();
+  const [loaded, setLoaded] = useState(false);
+  if (hydrated && !loaded) {
+    setLoaded(true);
+    const reloaded = kept ? null : load();
+    if (reloaded) setForm(reloaded);
+  }
+  // Dropped while this page was open (or hidden by Next): start over.
+  const drops = useSyncExternalStore(onKeptFormDropped, keptFormDrops, () => 0);
+  const [seenDrops, setSeenDrops] = useState(drops);
+  if (drops !== seenDrops) {
+    setSeenDrops(drops);
+    setForm(EMPTY_FORM);
+  }
   useEffect(() => {
+    if (!hydrated) return;
     kept = form;
+    save();
     window.addEventListener("beforeunload", warnBeforeUnload); // the same function is only added once
-  }, [form]);
+  }, [form, hydrated]);
   return [form, setForm] as const;
 }

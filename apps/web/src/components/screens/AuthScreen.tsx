@@ -48,7 +48,7 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
         mode === "signup"
           ? await api.signup({ email: em, password, ...(displayName.trim() ? { displayName: displayName.trim() } : {}) })
           : await api.login({ email: em, password });
-      signIn(auth);
+      signIn(auth, mode === "signup");
       router.push(dest);
     } catch (err) {
       setError(err);

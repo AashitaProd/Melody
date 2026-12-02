@@ -17,12 +17,13 @@ import { collectTrickySpots } from './coach.ts';
 import { HttpError, notFound } from './errors.ts';
 import { analyzeVoice, NotEnoughVoiceError } from './voice.ts';
 import { billingDay, billingInfo, effectiveCredits, IDEMPOTENCY_KEY, OutOfCreditsError, outOfCreditsError } from './billing.ts';
+import { mockVariantUrls } from './music/mock.ts';
 import { renderMockTrack } from './music/synth.ts';
 import type { MockTrack } from './music/synth.ts';
 import { AUDIO_TYPES, baseContentType, isValidKey, MEDIA_ROUTE_PREFIX, MemoryStorage, StorageFullError } from './storage/storage.ts';
 import type { AudioStorage, PutOptions } from './storage/storage.ts';
 import { songAudioPrefix } from './music/acestep.ts';
-import { NoStoredAudioError, roundTempo } from './music/variants.ts';
+import { NoStoredAudioError, roundTempo, TEMPO_MAX, TEMPO_MIN, TRANSPOSE_RANGE } from './music/variants.ts';
 import type { StemVariants } from './music/variants.ts';
 import type { CatalogService } from './catalog/service.ts';
 import {
@@ -535,6 +536,8 @@ export function createApp(deps: AppDeps) {
     const song = await getSongOr404(c, c.req.param('id'));
     const { transpose, tempo } = await body(c, AudioVariantBodySchema);
     if (song.status !== 'ready' || !song.audio?.instrumental) throw new HttpError(409, 'no_audio', 'This song has no generated music yet.');
+    const mock = mockVariantUrls(song, transpose, roundTempo(tempo));
+    if (mock) return c.json({ transpose, tempo: roundTempo(tempo), audio: mock });
     const variants = deps.stemVariants;
     if (!variants) throw new HttpError(503, 'variants_unavailable', 'Changing the key of the generated music is not available on this server.');
     try {
@@ -622,8 +625,26 @@ export function createApp(deps: AppDeps) {
     // Unscoped on purpose: audio players fetch these URLs without the bearer token.
     const song = await repo.getSongById(c.req.param('songId'));
     if (!song) throw notFound('Song', c.req.param('songId'));
-    const wav = renderMockTrack(song, m[1] as MockTrack);
-    return c.body(wav, 200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-cache', 'Content-Length': String(wav.byteLength) });
+    const num = (name: string, fallback: number, min: number, max: number) => {
+      const raw = c.req.query(name);
+      if (raw === undefined) return fallback;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < min || n > max) throw new HttpError(400, 'validation_error', `"${name}" must be a whole number from ${min} to ${max}.`);
+      return n;
+    };
+    const transpose = num('k', 0, -TRANSPOSE_RANGE, TRANSPOSE_RANGE);
+    const tempo = num('t', 100, TEMPO_MIN * 100, TEMPO_MAX * 100) / 100;
+    const wav = renderMockTrack(song, m[1] as MockTrack, transpose, tempo);
+    // iPhone Safari only plays audio from servers that answer byte ranges.
+    const size = wav.byteLength;
+    const headers = { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-cache', 'Accept-Ranges': 'bytes' };
+    const range = parseRange(c.req.header('Range'), size);
+    if (range === 'invalid') return c.body(null, 416, { ...headers, 'Content-Range': `bytes */${size}` });
+    if (range) {
+      const part = wav.subarray(range.start, range.end + 1);
+      return c.body(part, 206, { ...headers, 'Content-Range': `bytes ${range.start}-${range.end}/${size}`, 'Content-Length': String(part.byteLength) });
+    }
+    return c.body(wav, 200, { ...headers, 'Content-Length': String(size) });
   });
 
   // Stored uploads (take audio under takes/, voice-test consent recordings under consent/). Unscoped like the

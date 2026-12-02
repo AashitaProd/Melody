@@ -3,9 +3,9 @@
 import { useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Loader2, Mic } from "lucide-react";
+import { ArrowLeft, Loader2, Mic, Music } from "lucide-react";
 import type { Song } from "@songmate/shared";
-import { api, ApiError, errorMessage, isApiError, type JobView } from "@/lib/api";
+import { api, ApiError, errorMessage, type JobView } from "@/lib/api";
 import { cacheSong, catalogSongFor, keys, useSongs, useVoiceProfile } from "@/lib/data";
 import { invalidate } from "@/lib/query";
 import { singHref } from "@/lib/songs";
@@ -14,8 +14,8 @@ import { ErrorState } from "@/components/ApiState";
 import { CatalogThumb } from "@/components/catalog/CatalogThumb";
 import { ImportProgress } from "@/components/catalog/ImportProgress";
 import { VersionPicker } from "@/components/catalog/VersionPicker";
-import { forgetJob, hitFor, importOnce, jobFor, searchHref } from "@/components/catalog/session";
-import { LinkButton, Notice, Skeleton } from "@/components/ui";
+import { forgetJob, hitFor, importOnce, isSearchOff, jobFor, searchHref, useSearchOff } from "@/components/catalog/session";
+import { EmptyState, LinkButton, Notice, Skeleton } from "@/components/ui";
 
 const JOB_POLL_MS = 1000;
 const SONG_POLL_MS = 2000;
@@ -38,6 +38,7 @@ const passing = (err: unknown) => !(err instanceof ApiError) || err.unreachable 
 
 function CatalogSong({ videoId }: { videoId: string }) {
   const songs = useSongs();
+  const searchOff = useSearchOff();
   const song = catalogSongFor(songs.data, videoId);
   const status = song?.status;
   const [failure, setFailure] = useState<unknown>(null);
@@ -71,10 +72,25 @@ function CatalogSong({ videoId }: { videoId: string }) {
     if (songs.error) return <ErrorState error={songs.error} onRetry={songs.reload} title="Couldn't load your songs" />;
     if (failure || (!wanted && status === "draft") || (seen && !song && !wanted && libraryKnown)) {
       const err = failure ?? new Error(song ? IMPORT_FAILED : GONE);
-      const off = isApiError(err, "catalog_unavailable") && err.status === 503;
+      if (isSearchOff(err))
+        return (
+          <EmptyState
+            icon={<Music className="size-6" />}
+            title="This song isn't available here"
+            body="Pick another one to sing, or make your own."
+            action={
+              <div className="flex flex-wrap gap-2.5">
+                <LinkButton href="/app/search">Pick a song</LinkButton>
+                <LinkButton href="/app/create" variant="secondary">
+                  Create a song
+                </LinkButton>
+              </div>
+            }
+          />
+        );
       return (
         <ErrorState
-          error={off ? new Error("Song search is not available on this server right now.") : err}
+          error={err}
           onRetry={permanent(err) ? undefined : retry}
           title="Couldn't get this song ready"
           action={
@@ -109,7 +125,7 @@ function CatalogSong({ videoId }: { videoId: string }) {
   return (
     <div className="animate-fade-up">
       <Link href={searchHref()} className="-ml-2 inline-flex h-11 items-center gap-1.5 rounded-xl px-2 text-sm text-muted transition-colors duration-150 hover:text-fg">
-        <ArrowLeft className="size-4" /> Search
+        <ArrowLeft className="size-4" /> {searchOff ? "Songs" : "Search"}
       </Link>
       <div className="mt-2 grid gap-7 lg:grid-cols-2 lg:gap-12">
         <header>

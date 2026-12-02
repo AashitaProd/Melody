@@ -1,16 +1,18 @@
 "use client";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Home, Library, LogIn, PlusCircle, Search, Settings, User } from "lucide-react";
+import { Home, Library, LogIn, Mic, PlusCircle, Search, Settings, User } from "lucide-react";
 import { useAccount } from "@/lib/data";
+import { SITE_WITHOUT_SEARCH } from "./catalog/available";
 import { Logo } from "./brand";
 import { ThemeToggle } from "./ThemeToggle";
 import { cx } from "./ui";
 
 const NAV = [
   { href: "/app", label: "Home", icon: Home },
-  { href: "/app/search", label: "Search", icon: Search },
+  SITE_WITHOUT_SEARCH ? { href: "/app/search", label: "Sing", icon: Mic } : { href: "/app/search", label: "Search", icon: Search },
   { href: "/app/create", label: "Create", icon: PlusCircle },
   { href: "/app/library", label: "Library", icon: Library },
   { href: "/app/profile", label: "Profile", icon: User },
@@ -116,20 +118,33 @@ export function BottomNav() {
 export function BottomNavFallback() {
   return <BottomInner path={null} />;
 }
-export function MobileTopBar() {
+function TopBarInner({ path }: { path: string | null }) {
+  // On short phones the sing studio needs the whole screen; its back button leads out.
+  const singing = path?.endsWith("/sing");
   return (
-    <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-bg px-4 lg:hidden">
+    <header className={cx("sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-bg px-4 lg:hidden [&>a]:min-h-11", singing && "max-lg:[@media(max-height:719px)]:hidden")}>
       <Logo href="/app" />
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-2">
         <ThemeToggle />
         <Link
           href="/app/settings"
           aria-label="Settings"
-          className="grid size-9 place-items-center rounded-md text-muted transition-colors duration-150 hover:bg-fg/[0.05] hover:text-fg"
+          className="-m-1 grid size-11 place-items-center rounded-md text-muted transition-colors duration-150 hover:bg-fg/[0.05] hover:text-fg"
         >
           <Settings className="size-[18px]" strokeWidth={1.75} />
         </Link>
       </div>
     </header>
+  );
+}
+function TopBarWithPath() {
+  return <TopBarInner path={usePathname()} />;
+}
+/** The path is only known at request time on song pages, so it has its own Suspense boundary. */
+export function MobileTopBar() {
+  return (
+    <Suspense fallback={<TopBarInner path={null} />}>
+      <TopBarWithPath />
+    </Suspense>
   );
 }

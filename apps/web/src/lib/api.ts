@@ -87,44 +87,80 @@ export function newIdempotencyKey(): string {
 
 const TOKEN_KEY = "songmate:token";
 const tokenListeners = new Set<() => void>();
-let tokenCache: string | null | undefined;
+const otherTabListeners = new Set<() => void>();
+/** Used instead of localStorage when it's blocked (private mode): the token then lives in this tab only. */
+let memoryToken: string | null = null;
+let storageBlocked = false;
+/** The token this tab last acted on, to notice a sign-in or sign-out in another tab. */
+let seenToken: string | null | undefined;
+let watching = false;
 
+/** Read from localStorage every time, so all open tabs always use the same account. */
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  if (tokenCache === undefined) {
+  let token = memoryToken;
+  if (!storageBlocked) {
     try {
-      tokenCache = window.localStorage.getItem(TOKEN_KEY);
+      token = window.localStorage.getItem(TOKEN_KEY);
     } catch {
-      tokenCache = null;
+      storageBlocked = true;
     }
   }
-  return tokenCache;
+  if (seenToken === undefined) seenToken = token;
+  return token;
 }
 
 export function setToken(token: string | null) {
-  tokenCache = token;
-  try {
-    if (token) window.localStorage.setItem(TOKEN_KEY, token);
-    else window.localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // Private mode / blocked storage: keep the token in memory for this tab.
+  memoryToken = token;
+  seenToken = token;
+  if (!storageBlocked) {
+    try {
+      if (token) window.localStorage.setItem(TOKEN_KEY, token);
+      else window.localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      storageBlocked = true;
+    }
   }
   for (const l of tokenListeners) l();
 }
 
+/** Another tab changed the account: tell everyone here. Safe to call at any time. */
+function checkOtherTabs() {
+  const before = seenToken;
+  const token = getToken();
+  if (before === undefined || token === before) return;
+  seenToken = token;
+  for (const l of otherTabListeners) l();
+  for (const l of tokenListeners) l();
+}
+
+function watchOtherTabs() {
+  if (watching || typeof window === "undefined") return;
+  watching = true;
+  getToken(); // remember the account this tab starts with
+  // A null key means storage was cleared.
+  window.addEventListener("storage", (e) => {
+    if (e.key === TOKEN_KEY || e.key === null) checkOtherTabs();
+  });
+  // Phones pause background tabs and can drop storage events: check again on return.
+  window.addEventListener("pageshow", checkOtherTabs);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkOtherTabs();
+  });
+}
+
 export function subscribeToken(listener: () => void) {
+  watchOtherTabs();
   tokenListeners.add(listener);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== TOKEN_KEY) return;
-    // Not e.newValue: this tab may have signed in since that change.
-    tokenCache = undefined;
-    listener();
-  };
-  window.addEventListener("storage", onStorage);
   return () => {
     tokenListeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
   };
+}
+
+/** Called when another tab signs in or out (not for changes made in this tab). */
+export function onAccountChangedElsewhere(listener: () => void) {
+  watchOtherTabs();
+  otherTabListeners.add(listener);
 }
 
 /** Called when a request with a token gets 401 (expired / revoked session). Set by the session module. */

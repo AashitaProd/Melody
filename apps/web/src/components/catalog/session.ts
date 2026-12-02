@@ -1,18 +1,53 @@
 /** Catalog state kept for this tab: found songs, the last search, and imports in progress. */
+import { useSyncExternalStore } from "react";
 import type { CatalogHit, CatalogImportResult } from "@songmate/shared";
-import { api, getToken } from "@/lib/api";
+import { api, getToken, isApiError } from "@/lib/api";
 import { importCatalogSong } from "@/lib/data";
+import { SITE_WITHOUT_SEARCH } from "./available";
 
 const MAX_SEARCHES = 20;
 const searches = new Map<string, CatalogHit[]>();
 const hits = new Map<string, CatalogHit>();
 let lastQuery = "";
 
+/** 503: the server has song search turned off. Any other failure may pass. */
+export const isSearchOff = (err: unknown) => isApiError(err, "catalog_unavailable") && err.status === 503;
+
+let searchOff = SITE_WITHOUT_SEARCH;
+const searchOffListeners = new Set<() => void>();
+
+function setSearchOff(off: boolean) {
+  if (off === searchOff) return;
+  searchOff = off;
+  for (const l of searchOffListeners) l();
+}
+
+/** Remembers a "search is off" answer until the page reloads or a search works, then passes the error on. */
+function noteSearchOff(err: unknown): never {
+  if (isSearchOff(err)) setSearchOff(true);
+  throw err;
+}
+
+/** Whether song search is known to be off. */
+export function useSearchOff(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      searchOffListeners.add(l);
+      return () => {
+        searchOffListeners.delete(l);
+      };
+    },
+    () => searchOff,
+    () => SITE_WITHOUT_SEARCH,
+  );
+}
+
 /** GET /api/catalog/search. Answers are kept for the session, so Back shows results at once. */
 export async function searchCatalog(q: string, signal: AbortSignal): Promise<CatalogHit[]> {
   const known = searches.get(q);
   if (known) return known;
-  const found = await api.searchCatalog(q, signal);
+  const found = await api.searchCatalog(q, signal).catch(noteSearchOff);
+  setSearchOff(false);
   searches.set(q, found);
   if (searches.size > MAX_SEARCHES) searches.delete(searches.keys().next().value!);
   for (const h of found) hits.set(h.videoId, h);
@@ -45,6 +80,7 @@ export function importOnce(videoId: string): Promise<CatalogImportResult> {
       jobs.set(r.song.id, r.jobId);
       return r;
     })
+    .catch(noteSearchOff)
     .finally(() => importing.delete(key));
   importing.set(key, started);
   return started;

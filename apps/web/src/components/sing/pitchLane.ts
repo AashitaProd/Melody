@@ -42,6 +42,8 @@ const MIN_SPAN = 14;
 /** Room above the notes for the live pitch and status pills. */
 const PAD_TOP = 48;
 const PAD_BOTTOM = 18;
+/** On short phones the lane is squeezed (below this height) and keeps less room under the notes. */
+const SQUEEZED_H = 150;
 const WORD_PX = 15;
 const WORD_H = 20;
 
@@ -132,8 +134,9 @@ export function drawLane(canvas: HTMLCanvasElement, s: LaneState) {
   const { t, transpose } = s;
   const lo = s.span.lo + transpose;
   const hi = s.span.hi + transpose;
-  const rowH = (h - PAD_TOP - PAD_BOTTOM) / Math.max(1, hi - lo);
-  const y = (m: number) => h - PAD_BOTTOM - (m - lo) * rowH;
+  const padBottom = h < SQUEEZED_H ? 8 : PAD_BOTTOM;
+  const rowH = (h - PAD_TOP - padBottom) / Math.max(1, hi - lo);
+  const y = (m: number) => h - padBottom - (m - lo) * rowH;
   const playX = Math.min(w * 0.3, 260);
   const pxPerMs = Math.max(MIN_PX_PER_MS, Math.min(MAX_PX_PER_MS, w / VIEW_MS));
   const pastMs = playX / pxPerMs;

@@ -2,14 +2,16 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { CircleX, CloudOff, Music, Search, SearchX } from "lucide-react";
+import { CircleX, Music, Search, SearchX } from "lucide-react";
 import type { CatalogHit } from "@songmate/shared";
 import { isApiError } from "@/lib/api";
 import { catalogSongFor, useSongs } from "@/lib/data";
 import { ErrorState } from "@/components/ApiState";
 import { CatalogList, CatalogListSkeleton } from "@/components/catalog/CatalogList";
-import { rememberQuery, searchCatalog } from "@/components/catalog/session";
-import { EmptyState, PageHeader, cx } from "@/components/ui";
+import { SongsToSing } from "@/components/catalog/SongsToSing";
+import { SITE_WITHOUT_SEARCH } from "@/components/catalog/available";
+import { isSearchOff, rememberQuery, searchCatalog, useSearchOff } from "@/components/catalog/session";
+import { EmptyState, Notice, PageHeader, cx } from "@/components/ui";
 
 const PATH = "/app/search";
 const DEBOUNCE_MS = 400;
@@ -23,6 +25,13 @@ function toQuery(text: string) {
 }
 
 export function SearchScreen() {
+  if (SITE_WITHOUT_SEARCH)
+    return (
+      <div className="mx-auto max-w-2xl">
+        <PageHeader title="Sing a song" sub="Pick a song and sing along." />
+        <SongsToSing />
+      </div>
+    );
   return (
     <div className="mx-auto max-w-2xl">
       <PageHeader title="Search" sub="Find a song you love and sing it." />
@@ -38,6 +47,7 @@ function SearchBody() {
   const urlQ = useSearchParams().get("q") ?? "";
   const pathname = usePathname();
   const songs = useSongs();
+  const searchOff = useSearchOff();
   const [text, setText] = useState(urlQ);
   const [query, setQuery] = useState(() => toQuery(urlQ));
   /** The `q` this screen last read from or wrote to the URL. */
@@ -119,9 +129,11 @@ function SearchBody() {
       </p>
 
       {error ? (
-        // 503: the server has no song search. Any other failure may pass.
-        isApiError(error, "catalog_unavailable") && error.status === 503 ? (
-          <EmptyState icon={<CloudOff className="size-6" />} title="Song search isn't available" body="This server doesn't have song search turned on yet." />
+        isSearchOff(error) ? (
+          <>
+            <Notice className="mb-5">Song search is off here. Sing one of your songs or make a new one.</Notice>
+            <SongsToSing />
+          </>
         ) : (
           <ErrorState error={error} onRetry={retry} title={isApiError(error, "catalog_unavailable") ? "Search isn't working right now" : undefined} />
         )
@@ -133,11 +145,13 @@ function SearchBody() {
         )
       ) : loading || songs.loading ? (
         <CatalogListSkeleton label={loading ? "Searching…" : "Loading"} />
+      ) : searchOff ? (
+        <SongsToSing />
       ) : (
         <Idle found={(songs.data ?? []).filter((s) => s.catalog).slice(0, 10)} />
       )}
 
-      <p className="mt-8 text-center text-[13px] text-faint">Private test: songs come from YouTube.</p>
+      {!searchOff && <p className="mt-8 text-center text-[13px] text-faint">Private test: songs come from YouTube.</p>}
     </>
   );
 }

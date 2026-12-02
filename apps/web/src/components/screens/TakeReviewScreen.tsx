@@ -218,12 +218,50 @@ function Recording({ take }: { take: Take }) {
   // Next keeps the page alive (hidden) after leaving it: stop the sound.
   const audioRef = useRef<HTMLAudioElement | null>(null);
   useLayoutEffect(() => () => audioRef.current?.pause(), []);
+  // Browser recordings often don't say how long they are, so the player shows no length until it has reached the end.
+  const [known, setKnown] = useState<{ url: string; ms: number } | null>(null);
+  const measuring = useRef(false);
+  const onLoaded = (el: HTMLAudioElement) => {
+    // Jumping past the end makes the browser work it out. Only for a recording in this tab: any other would have to be downloaded whole.
+    if (el.duration !== Infinity || !audioUrl?.startsWith("blob:") || !el.paused) return;
+    measuring.current = true;
+    el.currentTime = 1e7;
+  };
+  const onDuration = (el: HTMLAudioElement) => {
+    if (!audioUrl || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    setKnown({ url: audioUrl, ms: el.duration * 1000 });
+    if (!measuring.current) return;
+    measuring.current = false;
+    el.currentTime = 0;
+  };
+  const length = known && known.url === audioUrl ? known.ms : take.durationMs;
+  const playable = audioUrl && broken !== audioUrl;
   return (
     <Card className="p-4">
-      <h2 className="text-[15px] font-semibold">Play my take</h2>
-      {audioUrl && broken !== audioUrl ? (
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="text-[15px] font-semibold">Play my take</h2>
+        {playable && length > 0 && (
+          <span className="text-sm text-muted tabular-nums">
+            <span className="sr-only">Length </span>
+            {formatMs(length)}
+          </span>
+        )}
+      </div>
+      {playable ? (
         <>
-          <audio ref={audioRef} controls src={audioUrl} onError={() => setBroken(audioUrl)} className="mt-3 w-full" />
+          <audio
+            ref={audioRef}
+            controls
+            preload="metadata"
+            src={audioUrl}
+            onLoadedMetadata={(e) => {
+              onDuration(e.currentTarget);
+              onLoaded(e.currentTarget);
+            }}
+            onDurationChange={(e) => onDuration(e.currentTarget)}
+            onError={() => setBroken(audioUrl)}
+            className="mt-3 w-full"
+          />
           {uploadFailed && <p className="mt-2 text-sm text-muted">We couldn&apos;t save this recording, so it only plays in this tab.</p>}
         </>
       ) : (

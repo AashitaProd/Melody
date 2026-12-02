@@ -16,6 +16,7 @@ export interface User {
   songCredits: number;
   /** UTC day (YYYY-MM-DD) the stored balance belongs to; older balances get the daily top-up. Internal: not sent to clients. */
   creditsDay: string;
+  /** Days in a row with a take or a finished exercise, worked out when the user is read. */
   streakDays: number;
   isGuest: boolean;
 }
@@ -51,6 +52,19 @@ export class JobFinishedError extends Error {
   constructor(id: string) {
     super(`Job ${id} has already finished.`);
   }
+}
+
+/** The server's day (YYYY-MM-DD) for a moment, like the ones in /api/progress and the coach plan. */
+export const practiceDay = (d: Date) => d.toLocaleDateString('en-CA');
+
+/** Days practised in a row up to `today`. Not having practised yet today doesn't end the streak. */
+export function streakOf(days: Iterable<string>, today: string): number {
+  const practised = new Set(days);
+  const before = (day: string) => new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10);
+  let day = practised.has(today) ? today : before(today);
+  let n = 0;
+  for (; practised.has(day); day = before(day)) n++;
+  return n;
 }
 
 /** Sessions end this long after they were last used. */
@@ -160,9 +174,14 @@ export class MemoryRepo implements Repo {
     for (const t of seed.takes ?? []) this.takes.set(t.id, { userId: GUEST_USER_ID, take: clone(t) });
   }
 
+  private withStreak(u: UserWithSecret): UserWithSecret {
+    const days = [...this.takes.values()].filter((r) => r.userId === u.id).map((r) => practiceDay(new Date(r.take.createdAt)));
+    for (const r of [...this.exercises.values()].flat()) if (r.userId === u.id && r.ex.done) days.push(r.date);
+    return clone({ ...u, streakDays: streakOf(days, practiceDay(this.now())) });
+  }
   private publicUser(u: UserWithSecret): User {
-    const { passwordHash: _, ...rest } = u;
-    return clone(rest);
+    const { passwordHash: _, ...rest } = this.withStreak(u);
+    return rest;
   }
 
   async getUser(id: string) {
@@ -172,7 +191,7 @@ export class MemoryRepo implements Repo {
   async getUserByEmail(email: string) {
     const e = email.toLowerCase();
     const u = [...this.users.values()].find((u) => u.email?.toLowerCase() === e);
-    return u && clone(u);
+    return u && this.withStreak(u);
   }
   async createUser(input: { email: string; passwordHash: string; displayName: string }) {
     if (await this.getUserByEmail(input.email)) throw new EmailTakenError();

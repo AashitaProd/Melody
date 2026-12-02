@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { migrate } from '../src/db/migrate.ts';
 import { PgRepo } from '../src/db/pg-repo.ts';
-import { EmailTakenError, GUEST_USER_ID } from '../src/repo.ts';
+import { EmailTakenError, GUEST_USER_ID, practiceDay } from '../src/repo.ts';
 import { OutOfCreditsError, setBillingEnabled } from '../src/billing.ts';
 
 setBillingEnabled(true);
@@ -93,6 +93,36 @@ test('voice profile upsert and exercises', opts, async () => {
   assert.equal((await repo.setExerciseDone(u.id, 'ex-b', true))?.done, true);
   assert.equal(await repo.setExerciseDone(GUEST_USER_ID, 'ex-b', true), undefined);
   assert.equal((await repo.listExercises(u.id, '2026-11-30')).length, 0);
+});
+
+test('day streak counts the days in a row with a take or a finished exercise', opts, async () => {
+  const guest = await repo.createGuest();
+  const song = { ...structuredClone(mockSongs[1]), id: 'song-streak', lines: [] };
+  await repo.saveSong(guest.id, song);
+  const at = (daysAgo: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    return d;
+  };
+  const sing = (id: string, daysAgo: number) => repo.saveTake(guest.id, { id, songId: song.id, choice: 'solo', createdAt: at(daysAgo).toISOString(), durationMs: 1000 });
+  const streak = async () => (await repo.getUser(guest.id))!.streakDays;
+  assert.equal(await streak(), 0);
+  await sing('take-s1', 0);
+  await sing('take-s2', 0);
+  assert.equal(await streak(), 1);
+  await sing('take-s3', 1);
+  await sing('take-s4', 4);
+  assert.equal(await streak(), 2);
+  // Day 2: only an exercise, and only once it is done. Day 3 is missing.
+  const day = practiceDay(at(2));
+  await repo.replaceExercises(guest.id, day, [{ id: 'ex-streak', kind: 'warmup', title: 'T', description: 'D', minutes: 2 }]);
+  assert.equal(await streak(), 2);
+  await repo.setExerciseDone(guest.id, 'ex-streak', true);
+  assert.equal(await streak(), 3);
+  // The same in every place a user comes from.
+  assert.equal((await repo.upgradeGuest(guest.id, { email: 'streak@example.test', passwordHash: 'h', displayName: 'S' }))?.streakDays, 3);
+  assert.equal((await repo.getUserByEmail('streak@example.test'))?.streakDays, 3);
+  assert.equal((await repo.setPlan(guest.id, 'pro'))?.streakDays, 3);
 });
 
 test('one active job per song', opts, async () => {

@@ -277,13 +277,52 @@ function draftLines(language: CreateSongInput['language'], topic: string): strin
   }
 }
 
+/** Longest idea that fits in a lyric line. */
+const TOPIC_MAX = 60;
+/** Words that start a new thought: a good place to stop before. */
+const JOINERS = new Set('when while because where who which if but until'.split(' '));
+/** Words an idea can't end on. */
+const DANGLING = new Set(
+  (
+    'a an the my your our their his her its this that these those i we they he she and or but so as if than when while because where who which until since ' +
+    'with without of to in on at by for from into onto over under about after before between through across near around like ' +
+    "is are was were am be been being has have had do does did will would can could should not very really just so i'm i've i'll we're we've it's that's"
+  ).split(' '),
+);
+
+/** The user's first sentence, shortened to whole words at a place that reads well if it is too long for a lyric line. */
+export function topicFrom(thoughts: string): string {
+  const idea = thoughts.split(/[.…!?\n]+/).map((s) => s.trim()).find(Boolean)?.replace(/\s+/g, ' ').replace(/[,;:]+$/, '');
+  if (!idea) return 'this feeling';
+  if (idea.length <= TOPIC_MAX) return idea;
+  const plain = (w: string) => w.toLowerCase().replace(/’/g, "'").replace(/[^\p{L}\p{M}\p{N}']/gu, '');
+  const all = idea.split(' ');
+  let n = 0;
+  for (let len = -1; n < all.length && (len += all[n].length + 1) <= TOPIC_MAX; ) n++;
+  // One very long word: there is no better place to cut.
+  if (n === 0) return [...idea].slice(0, TOPIC_MAX).join('');
+  // Stop at the last comma or new thought, if that leaves at least three words.
+  for (let i = n; i >= 3; i--) {
+    if (/[,;:–—-]$/.test(all[i - 1]) || JOINERS.has(plain(all[i]))) {
+      n = i;
+      break;
+    }
+  }
+  const dangling = (i: number) => !plain(all[i]) || DANGLING.has(plain(all[i]));
+  let end = n;
+  // "… and keep" is only half a thought, too.
+  if (end > 3 && /^(and|or)$/.test(plain(all[end - 2]))) end -= 2;
+  while (end > 0 && dangling(end - 1)) end--;
+  return all.slice(0, end || n).join(' ').replace(/[,;:–—-]+$/, '');
+}
+
 /**
  * Creates a local draft song from the user's thoughts.
  * TODO(api): replace with POST /api/songs/draft (LLM lyrics + part assignment).
  */
 export function draftSong(input: CreateSongInput): Song {
   const id = `song-${Date.now()}`;
-  const topic = input.thoughts.trim().split(/[.,!?\n]/)[0].slice(0, 48) || 'this feeling';
+  const topic = topicFrom(input.thoughts);
   const duet = input.isDuet;
   const p = (a: Part, b: Part): [Part, Part] => (duet ? [a, b] : ['both', 'both']);
   const [m, f] = p('male', 'female');

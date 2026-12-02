@@ -29,6 +29,8 @@ const SLOW_TEMPO = 0.75;
 /** Mic readings arrive about this long after the sound (window + smoothing), as on mobile. */
 const MIC_LATENCY_MS = 70;
 const STATUS_TEXT = { ok: tc.success, near: tc.warning, off: tc.danger } as const;
+/** The message over the stage. On short phones it is tighter, and a very long one scrolls inside itself. */
+const MESSAGE = "mb-3 shrink-0 max-lg:[@media(max-height:719px)]:mb-2 max-lg:[@media(max-height:719px)]:max-h-32 max-lg:[@media(max-height:719px)]:overflow-y-auto max-lg:[@media(max-height:719px)]:py-2";
 const CHOICE_SHORT: Record<SingChoice, string> = { male: "Male", female: "Female", both: "Both", solo: "Solo" };
 
 export function SingStudioScreen({ id, part, line, tempo, transpose }: { id: string; part?: string; line?: string; tempo?: string; transpose?: string }) {
@@ -171,12 +173,26 @@ function Studio({
   const mic = useMicPitch(onFrame);
 
   const [stemsStatus, setStemsStatus] = useState<StemsStatus>("none");
+  /** The band failed to load and has not come back yet (a new try may be under way). */
+  const [bandTrouble, setBandTrouble] = useState(false);
+  const [bandNoteClosed, setBandNoteClosed] = useState(false);
+  const syncBand = (p: SongPlayer) => {
+    if (playerRef.current !== p) return;
+    // Once the original recording fails, the player gives up on the band and reports "none".
+    const status = hasAudio && !p.hasStems ? "failed" : p.stemsStatus;
+    setStemsStatus(status);
+    if (status === "failed") setBandTrouble(true);
+    else if (status === "ready") {
+      setBandTrouble(false);
+      setBandNoteClosed(false);
+    }
+  };
   const newPlayer = (preferStems: boolean) => {
     const p: SongPlayer = new SongPlayer(
       song,
       { choice, transpose, tempo, guideOwn, click, preferStems },
       async (tr, te) => (await api.audioVariant(song.id, tr, te)).audio,
-      () => setStemsStatus(p.stemsStatus),
+      () => syncBand(p),
     );
     return p;
   };
@@ -338,7 +354,37 @@ function Studio({
     const p = playerRef.current;
     if (!p) return;
     void p.update(patch);
-    setStemsStatus(p.stemsStatus);
+    syncBand(p);
+  };
+  /** Loads the band again with a fresh player, since one that failed won't always ask the server twice. */
+  const retryBand = async () => {
+    const old = playerRef.current;
+    const wasPlaying = !!old?.playing;
+    const at = old ? old.positionMs : posRef.current;
+    const end = old ? old.endMs : duration;
+    old?.dispose();
+    const p = newPlayer(true);
+    playerRef.current = p;
+    setStemsStatus("loading");
+    if (!wasPlaying) {
+      void p.seek(at, end);
+      p.preload();
+      return;
+    }
+    setWaiting(true);
+    try {
+      await p.play(at, end);
+    } catch {
+      setPlaying(false);
+    } finally {
+      setWaiting(false);
+    }
+    if (!hereRef.current) p.dispose(); // left while it was loading
+  };
+  const changeRealBand = (v: boolean) => {
+    setUseStems(v);
+    if (v && bandTrouble) void retryBand();
+    else updatePlayer({ preferStems: v });
   };
 
   const toggleLoop = () => {
@@ -485,79 +531,96 @@ function Studio({
   const choices = choicesFor(song);
   const shifted = transpose !== 0 || tempo !== 1;
   const bandStatus = hasAudio && useStems ? stemsStatus : "none";
+  const keyName = transposeKey(song.key, transpose);
+  const synthKey = transpose !== 0 ? ` in ${keyName || "the new key"}` : "";
+  const bandNote =
+    !bandTrouble || bandStatus === "none" || bandStatus === "ready"
+      ? null
+      : bandStatus === "loading"
+        ? `A simple synth plays${synthKey} while we try to load the real band.`
+        : `The real band didn't load${transpose !== 0 && tempo !== 1 ? " in this key and speed" : transpose !== 0 ? " in this key" : tempo !== 1 ? " at this speed" : ""}. A simple synth plays${synthKey} instead.`;
   const version = isCatalog(song) && !song.isDuet ? singVersions(song).find((v) => v.transpose === transpose)?.label : undefined;
   const subtitle = [songSubtitle(song), version, loopLine && "Looping"].filter(Boolean).join(" · ");
 
   return (
     // No entrance animation here: its transform would pin the fixed transport to this box instead of the screen.
-    <div className="-mt-2 pb-28 lg:pb-0">
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
-        <div className="flex min-w-0 flex-1 items-center gap-1">
-          <Link href={songHref(song)} className="-ml-3 grid size-11 shrink-0 place-items-center rounded-full text-muted transition-colors duration-150 hover:bg-fg/[0.06] hover:text-fg" aria-label="Back to song">
-            <ChevronLeft className="size-6" />
-          </Link>
-          <div className="min-w-0">
-            <h1 className="truncate text-xl font-bold tracking-tight sm:text-2xl">{song.title}</h1>
-            <p className="truncate text-sm text-muted">{subtitle}</p>
-          </div>
-        </div>
-        {choices.length > 1 && (
-          <div className="sm:w-72">
-            <Segmented label="I'm singing" options={choices.map((value) => ({ value, label: CHOICE_SHORT[value] }))} value={choice} onChange={changeChoice} />
-          </div>
-        )}
-      </div>
-
-      {showPhones && (
-        <div className="mb-3 flex items-center gap-2.5 text-[13px] text-muted sm:text-sm">
-          <Headphones className="size-4 shrink-0" />
-          <span className="flex-1">
-            <span className="font-semibold text-fg">Wear headphones</span> so the mic only hears you.
-          </span>
-          <button type="button" onClick={() => setShowPhones(false)} aria-label="Dismiss" className="-mr-3 grid size-11 place-items-center rounded-full transition-colors hover:text-fg">
-            <X className="size-4" />
-          </button>
-        </div>
-      )}
-      {mic.error && (
-        <Notice tone="error" className="mb-3">
-          {mic.error} You can sing along, but we can&apos;t score it.
-        </Notice>
-      )}
-      {notice && (
-        <Notice tone="warn" className="mb-3">
-          {notice}
-        </Notice>
-      )}
-
-      {/* The stage is always dark: <canvas> draws with fixed colours */}
-      <Card data-theme="dark" className="relative mb-3 overflow-hidden">
-        <div className="relative border-b border-line">
-          <canvas ref={canvasRef} className="block h-52 w-full sm:h-56" aria-label="Live pitch: target notes and your voice" role="img" />
-          <div className="pointer-events-none absolute top-2.5 right-2.5 flex items-center gap-1.5 rounded-full bg-bg/80 px-3 py-1.5 text-sm font-semibold tabular-nums" style={{ color: liveColor }}>
-            {mic.listening ? <Mic className="size-3.5" /> : <MicOff className="size-3.5 text-faint" />}
-            {liveMidi != null ? midiToName(liveMidi) : "–"}
-            {live && <span className="font-medium">{live === "ok" ? "on pitch" : `${liveCents! > 0 ? "+" : ""}${liveCents}¢`}</span>}
-          </div>
-          {/* In the empty strip above the notes; leaves room for the live pitch on the right. */}
-          <div className="absolute top-0.5 left-1 flex max-w-[calc(100%-9rem)] items-center">
-            <button type="button" aria-pressed={slow} onClick={toggleSlow} disabled={finishing} title={slow ? "Back to your speed" : "Slow the song to 75%"} className="group grid h-12 shrink-0 place-items-center px-1.5 disabled:opacity-40">
-              <span className={cx("flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold transition-colors duration-150", slow ? "bg-accent text-accent-ink" : "bg-bg/80 text-fg group-hover:bg-bg")}>
-                <Turtle className="size-4" /> Slow
-              </span>
-            </button>
-            <div role="status" className="pointer-events-none min-w-0 text-xs font-medium">
-              {bandStatus === "loading" && shifted ? (
-                <span className="flex items-center gap-1.5 rounded-full bg-bg/80 px-2.5 py-1.5">
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" /> <span className="sr-only">Loading the real band</span><span aria-hidden className="truncate">Loading…</span>
-                </span>
-              ) : bandStatus === "failed" ? (
-                <span className="block truncate rounded-full bg-bg/80 px-2.5 py-1.5 text-muted">No real band</span>
-              ) : null}
+    <div className="-mt-2 pb-28 max-lg:[@media(max-height:719px)]:-mt-4 lg:pb-0">
+      {/* On phones the top part ends above the fixed transport: when it runs out of room the pitch lane gives way first, then the coming lines. */}
+      <div className="flex flex-col max-lg:max-h-[max(30rem,calc(100dvh-11.75rem-max(0.5rem,env(safe-area-inset-bottom))))] max-lg:[@media(max-height:719px)]:max-h-[max(30rem,calc(100dvh-7.75rem-max(0.5rem,env(safe-area-inset-bottom))))]">
+        <div className="mb-4 flex shrink-0 flex-col gap-3 max-lg:[@media(max-height:719px)]:mb-2 max-lg:[@media(max-height:719px)]:gap-2 sm:flex-row sm:items-center">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <Link href={songHref(song)} className="-ml-3 grid size-11 shrink-0 place-items-center rounded-full text-muted transition-colors duration-150 hover:bg-fg/[0.06] hover:text-fg" aria-label="Back to song">
+              <ChevronLeft className="size-6" />
+            </Link>
+            <div className="min-w-0">
+              <h1 className="truncate text-xl font-bold tracking-tight sm:text-2xl">{song.title}</h1>
+              <p className="truncate text-sm text-muted">{subtitle}</p>
             </div>
           </div>
+          {choices.length > 1 && (
+            <div className="sm:w-72">
+              <Segmented label="I'm singing" options={choices.map((value) => ({ value, label: CHOICE_SHORT[value] }))} value={choice} onChange={changeChoice} />
+            </div>
+          )}
         </div>
-        <div className="relative">
+
+        {/* One message at a time, the most pressing first, so they can't push the lyrics off a small screen. */}
+        {notice ? (
+          <Notice tone="warn" className={MESSAGE}>
+            {notice}
+          </Notice>
+        ) : mic.error ? (
+          <Notice tone="error" className={MESSAGE}>
+            {mic.error} You can sing along, but we can&apos;t score it.
+          </Notice>
+        ) : bandNote && !bandNoteClosed ? (
+          <Notice tone="warn" className={MESSAGE}>
+            <div className="flex items-start">
+              <span className="flex-1">{bandNote}</span>
+              <button type="button" onClick={() => setBandNoteClosed(true)} aria-label="Dismiss" className="-my-2 -mr-3 grid size-11 shrink-0 place-items-center rounded-full text-muted transition-colors hover:text-fg">
+                <X className="size-4" />
+              </button>
+            </div>
+          </Notice>
+        ) : showPhones ? (
+          <div className="mb-3 flex shrink-0 items-center gap-2.5 text-[13px] text-muted max-lg:[@media(max-height:719px)]:mb-2 sm:text-sm">
+            <Headphones className="size-4 shrink-0" />
+            <span className="flex-1">
+              <span className="font-semibold text-fg">Wear headphones</span> so the mic only hears you.
+            </span>
+            <button type="button" onClick={() => setShowPhones(false)} aria-label="Dismiss" className="-mr-3 grid size-11 place-items-center rounded-full transition-colors hover:text-fg">
+              <X className="size-4" />
+            </button>
+          </div>
+        ) : null}
+
+        {/* The stage is always dark: <canvas> draws with fixed colours */}
+        <Card data-theme="dark" className="relative mb-3 flex min-h-62 flex-col overflow-hidden">
+          <div className="relative h-52 min-h-28 shrink-[100] border-b border-line sm:h-56">
+            <canvas ref={canvasRef} className="absolute inset-0 block size-full" aria-label="Live pitch: target notes and your voice" role="img" />
+            <div className="pointer-events-none absolute top-2.5 right-2.5 flex items-center gap-1.5 rounded-full bg-bg/80 px-3 py-1.5 text-sm font-semibold tabular-nums" style={{ color: liveColor }}>
+              {mic.listening ? <Mic className="size-3.5" /> : <MicOff className="size-3.5 text-faint" />}
+              {liveMidi != null ? midiToName(liveMidi) : "–"}
+              {live && <span className="font-medium">{live === "ok" ? "on pitch" : `${liveCents! > 0 ? "+" : ""}${liveCents}¢`}</span>}
+            </div>
+            {/* In the empty strip above the notes; leaves room for the live pitch on the right. */}
+            <div className="absolute top-0.5 left-1 flex max-w-[calc(100%-8.75rem)] items-center">
+              <button type="button" aria-pressed={slow} onClick={toggleSlow} disabled={finishing} title={slow ? "Back to your speed" : "Slow the song to 75%"} className="group grid h-12 shrink-0 place-items-center px-1.5 disabled:opacity-40">
+                <span className={cx("flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold transition-colors duration-150", slow ? "bg-accent text-accent-ink" : "bg-bg/80 text-fg group-hover:bg-bg")}>
+                  <Turtle className="size-4" /> Slow
+                </span>
+              </button>
+              <div role="status" className="pointer-events-none min-w-0 text-xs font-medium">
+                {bandStatus === "loading" && (shifted || bandTrouble) ? (
+                  <span className="flex items-center gap-1.5 rounded-full bg-bg/80 px-2.5 py-1.5">
+                    <Loader2 className="size-3.5 shrink-0 animate-spin" /> <span className="sr-only">Loading the real band</span><span aria-hidden className="truncate">Loading…</span>
+                  </span>
+                ) : bandStatus === "failed" ? (
+                  <span className="block truncate rounded-full bg-bg/80 px-2 py-1.5 text-muted">Simple synth</span>
+                ) : null}
+              </div>
+            </div>
+          </div>
           <StudioLyrics
             song={song}
             choice={choice}
@@ -566,23 +629,23 @@ function Studio({
             countdown={countdown}
             loopLineId={loopLineId}
             onSeek={(l: LyricLine) => seek(Math.max(0, l.startMs - LEAD_IN_MS))}
-            className="h-[clamp(11.5rem,calc(100dvh-40.5rem),30rem)] lg:h-[clamp(12rem,calc(100dvh-36.5rem),34rem)]"
+            className="h-[clamp(11.5rem,calc(100dvh-40.5rem),30rem)] min-h-33 lg:h-[clamp(12rem,calc(100dvh-36.5rem),34rem)]"
           />
-        </div>
-        {finishing && (
-          <div role="status" className="absolute inset-0 z-30 grid place-items-center bg-bg/85 text-center">
-            <div>
-              <Loader2 className="mx-auto mb-3 size-7 animate-spin text-accent" />
-              <p className="text-lg font-semibold">Scoring your take…</p>
-              <p className="mt-1 text-sm text-muted">Checking pitch, timing and stability</p>
+          {finishing && (
+            <div role="status" className="absolute inset-0 z-30 grid place-items-center bg-bg/85 text-center">
+              <div>
+                <Loader2 className="mx-auto mb-3 size-7 animate-spin text-accent" />
+                <p className="text-lg font-semibold">Scoring your take…</p>
+                <p className="mt-1 text-sm text-muted">Checking pitch, timing and stability</p>
+              </div>
             </div>
-          </div>
-        )}
-      </Card>
+          )}
+        </Card>
+      </div>
 
       <div className="flex flex-col gap-3">
         <StudioControls
-          keyName={transposeKey(song.key, transpose)}
+          keyName={keyName}
           transpose={transpose}
           onTranspose={changeTranspose}
           bpm={Math.round(song.bpm * tempo)}
@@ -600,15 +663,10 @@ function Studio({
             setClick(v);
             updatePlayer({ click: v });
           }}
-          realBand={useStems}
-          onRealBand={
-            hasAudio
-              ? (v) => {
-                  setUseStems(v);
-                  updatePlayer({ preferStems: v });
-                }
-              : undefined
-          }
+          // Off while it can't play, even if the user wants it: turning it on tries again.
+          realBand={useStems && bandStatus !== "failed"}
+          onRealBand={hasAudio ? changeRealBand : undefined}
+          bandNote={bandNote && (bandStatus === "failed" ? `${bandNote} Turn on Real band to try again.` : bandNote)}
         />
         <StudioTransport
           pos={pos}
