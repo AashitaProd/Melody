@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Loader2, LogIn, UserPlus } from "lucide-react";
+import { ArrowLeft, Check, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { signIn, useMe, useToken } from "@/lib/data";
 import { InlineError } from "@/components/ApiState";
@@ -19,14 +19,9 @@ function safeNext(next?: string) {
 }
 
 const inputClass =
-  "mt-2 h-11 w-full rounded-lg border border-line bg-card px-3.5 text-fg transition-colors placeholder:text-faint hover:border-line-strong focus:border-accent focus:outline-none";
+  "mt-2 h-13 w-full rounded-[14px] border-[1.5px] border-transparent bg-card px-4 text-base text-fg transition-colors placeholder:text-faint hover:bg-card-hover focus:border-accent focus:bg-card focus:outline-none";
 
-const KEPT = [
-  { label: "Songs you've written", detail: "lyrics · parts · key" },
-  { label: "Every take", detail: "score · line verdicts" },
-  { label: "Your vocal range", detail: "e.g. A3 – E5" },
-  { label: "Your practice plan", detail: "daily" },
-];
+const KEPT = ["Songs you find and make", "Every take and its score", "Your vocal range", "Your practice plan"];
 
 export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: string }) {
   const router = useRouter();
@@ -73,20 +68,21 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
   return (
     <div className="grid min-h-dvh lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
       {/* Left: what an account keeps (wide screens only) */}
-      <aside className="hidden flex-col justify-between border-r border-line bg-elevated px-10 py-8 lg:flex xl:px-14">
+      <aside className="hidden flex-col justify-between bg-card px-10 py-8 lg:flex xl:px-14">
         <Logo />
         <div className="max-w-sm">
-          <h2 className="font-display text-3xl font-bold tracking-tight text-balance">Your songs, takes and voice profile on any device.</h2>
-          <dl className="mt-8 divide-y divide-line border-y border-line text-sm">
+          <h2 className="text-4xl leading-[1.08] font-bold tracking-[-0.03em] text-balance">Your songs and takes on any device.</h2>
+          <ul className="mt-8 space-y-3.5">
             {KEPT.map((k) => (
-              <div key={k.label} className="flex items-baseline justify-between gap-6 py-3">
-                <dt className="text-muted">{k.label}</dt>
-                <dd className="text-right font-mono text-xs text-faint tabular-nums">{k.detail}</dd>
-              </div>
+              <li key={k} className="flex items-center gap-3">
+                <Check className="size-5 shrink-0 text-accent" aria-hidden /> {k}
+              </li>
             ))}
-          </dl>
+          </ul>
         </div>
-        <p className="text-xs text-faint">Voice data is used only for coaching. Delete it anytime in settings.</p>
+        <p className="max-w-sm text-sm text-muted">
+          Your voice recording is used for coaching, and for songs in your own voice only when you choose that. Delete it anytime from your profile.
+        </p>
       </aside>
 
       {/* Right: the form */}
@@ -96,7 +92,7 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
             <Logo />
           </span>
           <div className="flex items-center gap-2 sm:gap-4">
-            <Link href="/app" className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-fg">
+            <Link href="/app" className="inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm text-muted transition-colors hover:text-fg">
               <ArrowLeft className="size-4" /> Continue as guest
             </Link>
             <ThemeToggle />
@@ -105,13 +101,13 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
 
         <main className="flex flex-1 items-start justify-center px-4 pt-6 pb-16 sm:px-8 lg:items-center lg:pt-0">
           <div className="w-full max-w-sm">
-            <h1 className="font-display text-3xl font-bold tracking-tight">{mode === "signup" ? "Create your account" : "Welcome back"}</h1>
-            <p className="mt-2 text-sm text-muted">
-              {mode === "signup" ? "Keep your songs, takes and voice profile on any device." : "Sign in to pick up your songs and coach plan."}
+            <h1 className="text-[2.125rem] leading-[1.12] font-bold tracking-[-0.03em]">{mode === "signup" ? "Create your account" : "Welcome back"}</h1>
+            <p className="mt-2 text-muted">
+              {mode === "signup" ? "Keep your songs, takes and voice profile on any device." : "Sign in to pick up where you left off."}
             </p>
 
             {signedInUser && (
-              <p className="mt-5 rounded-lg border border-line bg-card px-4 py-3 text-sm text-muted">
+              <p className="mt-5 rounded-[14px] bg-card px-4 py-3 text-sm text-muted">
                 You&apos;re already signed in as <span className="font-semibold text-fg">{signedInUser.email}</span>.{" "}
                 <Link href={dest} className="text-accent hover:underline">
                   Go to the app
@@ -119,7 +115,7 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
               </p>
             )}
 
-            <div className="mt-7 grid grid-cols-2 gap-1 rounded-lg border border-line bg-elevated p-1" role="tablist" aria-label="Sign in or create account">
+            <div className="mt-7 grid grid-cols-2 gap-1 rounded-[14px] bg-card p-1" role="tablist" aria-label="Sign in or create account">
               {(["login", "signup"] as const).map((m) => (
                 <button
                   key={m}
@@ -127,7 +123,7 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
                   role="tab"
                   aria-selected={mode === m}
                   onClick={() => switchMode(m)}
-                  className={`h-9 rounded-md text-sm font-medium transition-colors ${mode === m ? "bg-card text-fg shadow-card" : "text-muted hover:text-fg"}`}
+                  className={`h-11 rounded-[11px] text-sm transition-colors ${mode === m ? "bg-bg font-semibold text-fg shadow-card dark:bg-card-hover" : "text-muted hover:text-fg"}`}
                 >
                   {m === "login" ? "Sign in" : "Create account"}
                 </button>
@@ -138,7 +134,7 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
               {mode === "signup" && (
                 <div>
                   <label htmlFor="displayName" className="text-sm font-medium">
-                    Your name <span className="font-normal text-faint">(optional)</span>
+                    Your name <span className="font-normal text-muted">(optional)</span>
                   </label>
                   <input id="displayName" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={60} autoComplete="name" className={inputClass} />
                 </div>
@@ -163,21 +159,21 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
                   required
                   className={inputClass}
                 />
-                {mode === "signup" && <p className="mt-1.5 text-xs text-faint">At least 8 characters.</p>}
+                {mode === "signup" && <p className="mt-1.5 text-sm text-muted">At least 8 characters.</p>}
               </div>
 
               {localError && <p className="text-sm text-danger" role="alert">{localError}</p>}
               {error != null && <InlineError error={error} />}
 
               <Button type="submit" size="lg" className="w-full" disabled={busy}>
-                {busy ? <Loader2 className="size-5 animate-spin" /> : mode === "signup" ? <UserPlus className="size-5" /> : <LogIn className="size-5" />}
+                {busy && <Loader2 className="size-5 animate-spin" aria-hidden />}
                 {mode === "signup" ? "Create account" : "Sign in"}
               </Button>
             </form>
 
-            <p className="mt-8 border-t border-line pt-5 text-sm text-muted">
+            <p className="mt-5 text-sm text-muted">
               No account needed to try it.{" "}
-              <Link href="/app" className="font-medium text-accent hover:underline">
+              <Link href="/app" className="inline-flex min-h-11 items-center font-medium text-accent hover:underline">
                 Continue as guest
               </Link>
             </p>

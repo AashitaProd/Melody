@@ -2,17 +2,16 @@
 
 import Link from "next/link";
 import { useMemo, useSyncExternalStore } from "react";
-import { ArrowRight, CheckCircle2, Circle, Flame, Mic, Play, Plus, TrendingUp } from "lucide-react";
-import { midiToName } from "@songmate/shared";
+import { ChevronRight, Dumbbell, Flame, Play, Plus, Search } from "lucide-react";
 import { isApiError } from "@/lib/api";
-import { useAccount, usePlan, useProgress, useSongs, useTakes } from "@/lib/data";
-import { CHOICE_LABEL, formatDate, GENRE_LABEL, songDuration, voiceTypeLabel } from "@/lib/songs";
-import { SongCover, EqBars } from "@/components/brand";
-import { LineChart } from "@/components/charts";
-import { PianoRange } from "@/components/PianoRange";
+import { useAccount, usePlan, useSongs, useTakes } from "@/lib/data";
+import { useHydrated } from "@/lib/store";
+import { CHOICE_LABEL, defaultChoice, songHref, songSubtitle, singHref } from "@/lib/songs";
 import { ErrorState, InlineError } from "@/components/ApiState";
-import { Badge, Card, LinkButton, SectionTitle, Skeleton, cx } from "@/components/ui";
-import { c, partColor } from "@/lib/theme";
+import { SongArt } from "@/components/songs/SongArt";
+import { OwnVoiceBadge, StatusBadge } from "@/components/songs/SongRows";
+import { relativeDate, songTarget, statusLabel } from "@/components/songs/songTarget";
+import { Card, SectionTitle, Skeleton } from "@/components/ui";
 
 const noop = () => () => {};
 function greeting() {
@@ -20,284 +19,160 @@ function greeting() {
   return h < 5 ? "Late night session" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 
+const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+const ACTIONS = [
+  { href: "/app/search", icon: Search, title: "Sing a song", body: "Find one you love" },
+  { href: "/app/create", icon: Plus, title: "Create a song", body: "Start with a thought" },
+];
+
 export function HomeScreen() {
   const account = useAccount();
   const songsQ = useSongs();
   const takesQ = useTakes();
+  const hydrated = useHydrated();
   const profile = account.data?.voiceProfile ?? null;
   // The plan needs a voice profile (the API answers 409 no_voice_profile without one).
   const planQ = usePlan(profile != null);
-  const progressQ = useProgress();
   const hello = useSyncExternalStore(noop, greeting, () => "Hello");
 
   const songs = useMemo(() => songsQ.data ?? [], [songsQ.data]);
-  const takes = takesQ.data ?? [];
-  const plan = planQ.data ?? [];
-  const progress = progressQ.data ?? [];
-  const lastTake = takes[0];
-  const lastSong = lastTake ? songs.find((s) => s.id === lastTake.songId) : songs.find((s) => s.status === "ready");
-  const done = plan.filter((e) => e.done).length;
-  const recent = useMemo(() => songs.slice(0, 6), [songs]);
-  const accDelta = (progress.at(-1)?.accuracy ?? 0) - (progress[0]?.accuracy ?? 0);
+  // The newest take whose song can still be sung, else any song that is ready.
+  const ready = songs.filter((s) => s.status === "ready");
+  const lastTake = (takesQ.data ?? []).find((t) => ready.some((s) => s.id === t.songId));
+  const lastSong = lastTake ? ready.find((s) => s.id === lastTake.songId) : ready[0];
+  const recent = songs.slice(0, 6);
+  const streak = account.user?.streakDays ?? 0;
+
+  const plan = planQ.data;
   const noVoice = (account.data != null && !profile) || isApiError(planQ.error, "no_voice_profile");
+  const planLine = plan?.length
+    ? `${plan.filter((e) => e.done).length} of ${plan.length} done · ${plan.reduce((a, e) => a + e.minutes, 0)} min`
+    : noVoice
+      ? "Take the voice test to get a plan"
+      : planQ.loading || account.loading
+        ? "Loading your plan…"
+        : "Warm-ups and exercises for your voice";
 
   if (songsQ.error && account.error) {
     // Nothing loads: most likely the server is down. One clear message beats five.
-    return <ErrorState error={songsQ.error} onRetry={() => Promise.all([songsQ.reload(), account.reload(), takesQ.reload(), planQ.reload(), progressQ.reload()])} />;
+    return <ErrorState error={songsQ.error} onRetry={() => Promise.all([songsQ.reload(), account.reload(), takesQ.reload(), planQ.reload()])} />;
   }
 
   return (
-    <div className="animate-fade-up space-y-8">
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-sm text-muted">{hello},</p>
-          <h1 className="font-display text-3xl font-bold tracking-tight sm:text-4xl">
+    <div className="animate-fade-up mx-auto max-w-4xl space-y-8 sm:space-y-10">
+      <header className="flex items-end justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-muted">{hello},</p>
+          <h1 className="truncate text-[2.125rem] leading-[1.12] font-bold tracking-[-0.03em]">
             {account.loading ? <Skeleton className="inline-block h-9 w-40 align-middle" /> : account.name}
           </h1>
         </div>
-        <div className="flex items-center gap-3">
-          {account.user && (
-            <p className="flex items-center gap-1.5 text-sm text-muted">
-              <Flame className="size-4 text-accent3" />
-              <span>
-                <span className="font-mono font-semibold text-fg tabular-nums">{account.user.streakDays}</span>-day streak
-              </span>
-            </p>
-          )}
-          <LinkButton href="/app/create" className="hidden sm:inline-flex">
-            <Plus className="size-4" /> New song
-          </LinkButton>
-        </div>
+        {streak > 0 && (
+          <p className="flex shrink-0 items-center gap-1.5 pb-1 text-sm text-muted">
+            <Flame className="size-4 text-accent3" aria-hidden />
+            <span>
+              <span className="font-semibold text-fg tabular-nums">{streak}</span>-day streak
+            </span>
+          </p>
+        )}
+      </header>
+
+      <div className="grid grid-cols-2 gap-3 sm:gap-4">
+        {ACTIONS.map(({ href, icon: Icon, title, body }) => (
+          <Link key={href} href={href} className={`flex flex-col gap-6 rounded-[18px] bg-card p-5 transition-colors duration-150 hover:bg-card-hover sm:p-6 ${focusRing}`}>
+            <span className="grid size-11 place-items-center rounded-full bg-accent text-accent-ink">
+              <Icon className="size-5" strokeWidth={2.25} aria-hidden />
+            </span>
+            <span>
+              <span className="block text-lg leading-tight font-bold tracking-[-0.02em] sm:text-2xl">{title}</span>
+              <span className="mt-1 block text-sm text-muted sm:text-base">{body}</span>
+            </span>
+          </Link>
+        ))}
       </div>
 
-      {account.data && !profile && (
-        <Link href="/app/voice-test" className="group flex items-center gap-4 rounded-xl border border-line bg-card px-5 py-4 transition-colors duration-150 hover:border-line-strong hover:bg-card-hover">
-          <Mic className="size-5 shrink-0 text-accent" />
-          <div className="min-w-0 flex-1">
-            <p className="font-semibold">Find your voice in 2 minutes</p>
-            <p className="text-sm text-muted">Take the voice test so songs are written in your key and coaching fits your range.</p>
-          </div>
-          <ArrowRight className="size-5 text-muted transition-colors group-hover:text-fg" />
-        </Link>
+      {songsQ.loading || (takesQ.loading && !takesQ.error) ? (
+        <Skeleton className="h-28 rounded-[18px]" />
+      ) : songsQ.error ? (
+        <InlineError error={songsQ.error} onRetry={songsQ.reload} />
+      ) : (
+        lastSong && (
+          <Card className="flex items-center gap-4 p-4 sm:gap-5 sm:p-5">
+            <Link href={songHref(lastSong)} className={`flex min-w-0 flex-1 items-center gap-4 rounded-[14px] sm:gap-5 ${focusRing}`}>
+              <SongArt song={lastSong} className="!size-[84px] !rounded-[14px]" />
+              <span className="min-w-0">
+                <span className="block text-sm text-muted">{lastTake ? "Continue singing" : "Ready to sing"}</span>
+                <span className="mt-0.5 line-clamp-2 text-lg leading-snug font-bold tracking-[-0.02em] break-words">{lastSong.title}</span>
+                <span className="mt-0.5 line-clamp-2 text-sm text-muted">
+                  {lastTake
+                    ? [lastTake.score && `Score ${lastTake.score.overall}`, CHOICE_LABEL[lastTake.choice], hydrated && relativeDate(lastTake.createdAt)].filter(Boolean).join(" · ")
+                    : songSubtitle(lastSong)}
+                </span>
+              </span>
+            </Link>
+            <Link
+              href={singHref(lastSong, lastTake?.choice ?? defaultChoice(lastSong, profile))}
+              aria-label={`Sing ${lastSong.title}`}
+              className={`grid size-12 shrink-0 place-items-center rounded-full bg-accent text-accent-ink transition-colors duration-150 hover:bg-accent/90 ${focusRing}`}
+            >
+              <Play className="size-5 translate-x-px fill-current" aria-hidden />
+            </Link>
+          </Card>
+        )
       )}
+      {takesQ.error != null && !songsQ.error && <InlineError error={takesQ.error} onRetry={takesQ.reload} />}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
-        {/* Continue singing */}
-        {songsQ.loading || (takesQ.loading && !takesQ.error) ? (
-          <Skeleton className="h-64 lg:col-span-3" />
-        ) : songsQ.error ? (
-          <Card className="p-6 lg:col-span-3">
-            <InlineError error={songsQ.error} onRetry={songsQ.reload} />
-          </Card>
-        ) : lastSong ? (
-          <Card className="p-6 lg:col-span-3">
-            <p className="mb-4 flex items-center gap-2 text-xs text-muted">
-              <EqBars className="text-muted" /> Continue singing
-            </p>
-            <div className="flex items-center gap-5">
-              <SongCover song={lastSong} size="lg" className="!size-28 sm:!size-32" />
-              <div className="min-w-0">
-                <h3 className="font-display line-clamp-2 text-2xl font-bold tracking-tight break-words">{lastSong.title}</h3>
-                <p className="mt-1 text-sm text-muted">
-                  {GENRE_LABEL[lastSong.genre]} · <span className="font-mono tabular-nums">{lastSong.key}</span> ·{" "}
-                  <span className="font-mono tabular-nums">{songDuration(lastSong)}</span>
-                </p>
-                {lastTake?.score && lastTake.songId === lastSong.id && (
-                  <p className="mt-3 text-sm">
-                    Last take: <span className="font-mono font-semibold tabular-nums">{lastTake.score.overall}</span>
-                    <span className="text-muted"> · {CHOICE_LABEL[lastTake.choice]}</span>
-                  </p>
-                )}
-              </div>
-            </div>
-            <div className="mt-6 flex flex-wrap gap-3">
-              {lastSong.status === "ready" ? (
-                <LinkButton href={`/app/songs/${lastSong.id}/sing?part=${lastTake?.songId === lastSong.id ? lastTake.choice : ""}`}>
-                  <Play className="size-4 fill-current" /> {lastTake?.songId === lastSong.id ? "Sing again" : "Start singing"}
-                </LinkButton>
-              ) : (
-                <LinkButton href={lastSong.status === "draft" ? `/app/songs/${lastSong.id}/edit` : `/app/songs/${lastSong.id}/generating`}>
-                  {lastSong.status === "draft" ? "Finish the lyrics" : "View progress"}
-                </LinkButton>
-              )}
-              {lastTake && lastTake.songId === lastSong.id && (
-                <LinkButton href={`/app/takes/${lastTake.id}`} variant="secondary">
-                  Review last take
-                </LinkButton>
-              )}
-            </div>
-          </Card>
-        ) : (
-          <Card className="p-6 lg:col-span-3">
-            <p className="font-semibold">No songs yet</p>
-            <p className="mt-1 text-sm text-muted">Turn a thought into a song in under a minute.</p>
-            <LinkButton href="/app/create" className="mt-4">
-              Create your first song
-            </LinkButton>
-          </Card>
-        )}
-
-        {/* Daily plan */}
-        <Card className="p-6 lg:col-span-2">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs text-muted">Today&apos;s plan</p>
-              <p className="mt-1 font-display text-xl font-semibold tracking-tight">
-                {planQ.data ? (
-                  <>
-                    <span className="font-mono tabular-nums">
-                      {done}/{plan.length}
-                    </span>{" "}
-                    done
-                  </>
-                ) : noVoice ? (
-                  "Not set up yet"
-                ) : (
-                  "…"
-                )}
-              </p>
-            </div>
-            <div className="size-10">
-              <svg viewBox="0 0 36 36" className="size-10 -rotate-90" aria-hidden>
-                <circle cx="18" cy="18" r="15" fill="none" className="stroke-line" strokeWidth="3" />
-                <circle cx="18" cy="18" r="15" fill="none" style={{ stroke: c.success }} strokeWidth="3" strokeLinecap="round" strokeDasharray={94.2} strokeDashoffset={94.2 * (1 - done / Math.max(1, plan.length))} />
-              </svg>
-            </div>
-          </div>
-          {planQ.loading || account.loading ? (
-            <div className="space-y-2.5">
+      {!songsQ.error && (
+        <section>
+          <SectionTitle
+            title="Your songs"
+            action={
+              songs.length > 0 && (
+                <Link href="/app/library" className={`-my-2 inline-flex min-h-11 items-center rounded-lg text-[15px] font-medium text-accent hover:underline ${focusRing}`}>
+                  See all
+                </Link>
+              )
+            }
+          />
+          {songsQ.loading ? (
+            <div className="grid grid-cols-3 gap-4 sm:grid-cols-6">
               {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-5 rounded-lg" />
+                <Skeleton key={i} className="aspect-square" />
               ))}
             </div>
-          ) : noVoice ? (
-            <p className="text-sm text-muted">Your daily plan is built from your voice profile. Take the 2-minute voice test to get one.</p>
-          ) : planQ.error || account.error ? (
-            <InlineError error={planQ.error ?? account.error} onRetry={() => Promise.all([account.reload(), planQ.reload()])} />
+          ) : recent.length === 0 ? (
+            <p className="text-muted">Songs you make or find will show up here.</p>
           ) : (
-            <ul className="space-y-2.5">
-              {plan.slice(0, 4).map((e) => (
-                <li key={e.id} className="flex items-center gap-3 text-sm">
-                  {e.done ? <CheckCircle2 className="size-5 shrink-0 text-success" /> : <Circle className="size-5 shrink-0 text-faint" />}
-                  <span className={cx("flex-1 truncate", e.done && "text-muted line-through")}>{e.title}</span>
-                  <span className="font-mono text-xs text-faint tabular-nums">{e.minutes} min</span>
+            <ul className="scrollbar-none -mx-4 flex snap-x scroll-px-4 gap-4 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:px-0 md:grid-cols-6">
+              {recent.map((s) => (
+                <li key={s.id} className="w-32 shrink-0 snap-start sm:w-auto">
+                  <Link href={songTarget(s)} className={`group block rounded-[14px] ${focusRing}`}>
+                    <SongArt song={s} size="fill" className="!rounded-[14px]" />
+                    <span className="mt-2 block truncate text-[15px] font-semibold group-hover:text-accent">{s.title}</span>
+                    {statusLabel(s) || s.ownVoice ? (
+                      <span className="mt-1 flex flex-wrap gap-1">
+                        {statusLabel(s) ? <StatusBadge song={s} /> : <OwnVoiceBadge />}
+                      </span>
+                    ) : (
+                      <span className="block truncate text-sm text-muted">{songSubtitle(s)}</span>
+                    )}
+                  </Link>
                 </li>
               ))}
             </ul>
           )}
-          <LinkButton href={noVoice ? "/app/voice-test" : "/app/coach"} variant="secondary" size="sm" className="mt-5 w-full">
-            {noVoice ? "Take the voice test" : "Open coach"} <ArrowRight className="size-4" />
-          </LinkButton>
-        </Card>
-      </div>
+        </section>
+      )}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
-        <Card className="p-6 lg:col-span-3">
-          <div className="mb-2 flex items-start justify-between">
-            <div>
-              <p className="text-xs text-muted">Pitch accuracy, last 14 days</p>
-              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums">{progress.length ? `${progress.at(-1)?.accuracy}%` : "–"}</p>
-            </div>
-            {progress.length > 1 && (
-              <Badge color={accDelta >= 0 ? c.success : c.warning}>
-                <TrendingUp className="size-3.5" />
-                <span className="font-mono tabular-nums">
-                  {accDelta >= 0 ? "+" : ""}
-                  {accDelta}
-                </span>{" "}
-                pts
-              </Badge>
-            )}
-          </div>
-          {progressQ.loading ? (
-            <Skeleton className="h-[170px]" />
-          ) : progressQ.error ? (
-            <InlineError error={progressQ.error} onRetry={progressQ.reload} />
-          ) : progress.length > 1 ? (
-            <LineChart data={progress} value={(p) => p.accuracy} unit="%" label="Accuracy" height={170} color={c.accent} />
-          ) : (
-            <p className="py-10 text-center text-sm text-muted">Sing a few takes and your accuracy trend shows up here.</p>
-          )}
-        </Card>
-        <Card className="flex flex-col p-6 lg:col-span-2">
-          <p className="text-xs text-muted">Your voice</p>
-          {account.loading ? (
-            <Skeleton className="mt-3 h-24" />
-          ) : account.error ? (
-            <InlineError error={account.error} onRetry={account.reload} className="mt-3" />
-          ) : profile ? (
-            <>
-              <p className="mt-1 font-display text-2xl font-bold tracking-tight">{voiceTypeLabel(profile)}</p>
-              <p className="text-sm text-muted">
-                Comfortable{" "}
-                <span className="font-mono tabular-nums">
-                  {midiToName(profile.comfortLowMidi)}–{midiToName(profile.comfortHighMidi)}
-                </span>
-              </p>
-              <div className="mt-auto pt-5">
-                <PianoRange low={profile.lowestMidi} high={profile.highestMidi} comfortLow={profile.comfortLowMidi} comfortHigh={profile.comfortHighMidi} height={70} />
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="mt-2 text-sm text-muted">No voice profile yet.</p>
-              <LinkButton href="/app/voice-test" size="sm" className="mt-4 self-start">
-                <Mic className="size-4" /> Take the voice test
-              </LinkButton>
-            </>
-          )}
-        </Card>
-      </div>
-
-      <section>
-        <SectionTitle
-          title="My songs"
-          action={
-            <Link href="/app/library" className="text-sm font-medium text-muted hover:text-fg">
-              See all
-            </Link>
-          }
-        />
-        {songsQ.loading ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {[0, 1, 2].map((i) => (
-              <Skeleton key={i} className="h-[88px]" />
-            ))}
-          </div>
-        ) : songsQ.error ? (
-          <InlineError error={songsQ.error} onRetry={songsQ.reload} />
-        ) : (
-          <div className="scrollbar-none -mx-4 flex snap-x gap-4 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 lg:grid-cols-3">
-            {recent.map((s) => (
-              <Link
-                key={s.id}
-                href={s.status === "draft" ? `/app/songs/${s.id}/edit` : s.status === "generating" ? `/app/songs/${s.id}/generating` : `/app/songs/${s.id}`}
-                className="group w-64 shrink-0 snap-start rounded-xl border border-line bg-card p-3 transition-colors duration-150 hover:border-line-strong hover:bg-card-hover sm:w-auto"
-              >
-                <div className="flex items-center gap-3">
-                  <SongCover song={s} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold">{s.title}</p>
-                    <p className="truncate text-xs text-muted">
-                      {GENRE_LABEL[s.genre]} · {formatDate(s.createdAt)}
-                    </p>
-                    <div className="mt-1.5 flex gap-1.5">
-                      {s.status !== "ready" && <Badge color={c.warning}>{s.status === "draft" ? "Draft" : "Generating"}</Badge>}
-                      {s.isDuet ? <Badge color={partColor.both}>Duet</Badge> : <Badge>Solo</Badge>}
-                    </div>
-                  </div>
-                </div>
-              </Link>
-            ))}
-            <Link
-              href="/app/create"
-              className="flex w-64 shrink-0 snap-start items-center justify-center gap-2 rounded-xl border border-dashed border-line p-3 text-sm font-medium text-muted transition-colors duration-150 hover:border-line-strong hover:text-fg sm:w-auto"
-            >
-              <Plus className="size-4" /> New song
-            </Link>
-          </div>
-        )}
-      </section>
+      <Link href="/app/coach" className={`flex min-h-16 items-center gap-4 rounded-[18px] bg-card px-4 py-3.5 transition-colors duration-150 hover:bg-card-hover ${focusRing}`}>
+        <Dumbbell className="size-5 shrink-0 text-muted" aria-hidden />
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">Daily practice</span>
+          <span className="block truncate text-sm text-muted">{planLine}</span>
+        </span>
+        <ChevronRight className="size-5 shrink-0 text-faint" aria-hidden />
+      </Link>
     </div>
   );
 }

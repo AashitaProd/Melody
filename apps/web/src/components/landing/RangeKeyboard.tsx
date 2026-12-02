@@ -1,4 +1,4 @@
-/** MIDI numbers for the keyboard strip in "Knows your voice": C3 to C6. */
+/** MIDI numbers for the keyboard strip in "Fits your voice": C3 to C6. */
 const KEYS_FROM = 48;
 const KEYS_TO = 84;
 const REACH = { low: 57, high: 76 }; // A3–E5
@@ -44,8 +44,8 @@ export function RangeKeyboard() {
   const names: Record<number, string> = { 48: "C3", 60: "C4", 72: "C5", 84: "C6" };
 
   return (
-    <div className="motion-always" role="img" aria-label="Vocal range on a keyboard: comfortable C4 to C5, reachable A3 to E5">
-      <div className="relative flex h-28 overflow-hidden rounded-lg border border-line-strong sm:h-36">
+    <div className="motion-always" role="img" aria-label="Example vocal range on a keyboard: comfortable C4 to C5, reachable A3 to E5">
+      <div className="relative flex h-28 overflow-hidden rounded-[18px] border border-line-strong sm:h-36">
         {whites.map((m) => (
           <div key={m} className={`relative h-full flex-1 border-r border-line-strong last:border-r-0 ${whiteBg[band(m)]}`}>
             <Lit midi={m} />
@@ -61,7 +61,7 @@ export function RangeKeyboard() {
           </div>
         ))}
       </div>
-      <div className="relative mt-2 h-4 font-mono text-[10px] text-faint tabular-nums sm:text-xs">
+      <div className="relative mt-2 h-4 text-xs text-muted tabular-nums">
         {whites.map((m, i) =>
           names[m] ? (
             <span key={m} className="absolute -translate-x-1/2 first:translate-x-0 last:-translate-x-full" style={{ left: `${(i + 0.5) * keyW}%` }}>
