@@ -7,14 +7,12 @@ import 'types.dart';
 
 /// Lines the user is responsible for, given their part choice.
 List<LyricLine> linesForChoice(List<LyricLine> lines, SingChoice choice) {
-  if (choice == SingChoice.solo) return lines;
-  return lines
-      .where((l) => l.part.name == choice.name || l.part == Part.both)
-      .toList();
+  return lines.where((l) => isUserLine(l.part, choice)).toList();
 }
 
+/// `solo` and `both` ("Both parts") sing every line; `male` / `female` sing their own and the shared ones.
 bool isUserLine(Part part, SingChoice choice) =>
-    choice == SingChoice.solo || part == Part.both || part.name == choice.name;
+    choice == SingChoice.solo || choice == SingChoice.both || part == Part.both || part.name == choice.name;
 
 /// Cents tolerance counted as "on pitch". Octave errors are forgiven (singer in another octave).
 const onPitchCents = 50;

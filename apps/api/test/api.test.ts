@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BASE, draftInput, makeApp, profile, sleep } from './helpers.ts';
-import { linesForChoice, midiToHz } from '../src/shared.ts';
+import { linesForChoice, midiToHz, scoreTake } from '../src/shared.ts';
 import type { PitchSample, Song } from '../src/shared.ts';
 import type { MusicProvider } from '../src/music/provider.ts';
 
@@ -23,6 +23,16 @@ async function draft(call: ReturnType<typeof makeApp>['call'], over: Record<stri
   assert.equal(r.status, 201, JSON.stringify(r.json));
   return r.json as Song;
 }
+
+test('"both" sings every line of a duet, even when no line is marked both', () => {
+  const line = (id: string, part: 'male' | 'female', startMs: number) =>
+    ({ id, section: 'verse' as const, text: id, part, startMs, endMs: startMs + 1000, notes: [{ midi: 60, startMs, durMs: 1000 }] });
+  const lines = [line('a', 'male', 0), line('b', 'female', 1000)];
+  assert.deepEqual(linesForChoice(lines, 'both'), lines);
+  assert.deepEqual(linesForChoice(lines, 'male'), [lines[0]]);
+  const samples = Array.from({ length: 100 }, (_, i) => ({ tMs: i * 20, hz: midiToHz(60) }));
+  assert.equal(scoreTake(lines, samples, 'both').pitch, 100);
+});
 
 test('GET /health reports mock mode', async () => {
   const { call } = makeApp();

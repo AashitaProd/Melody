@@ -25,6 +25,12 @@ void main() {
       expect(v.map((x) => x.transpose), [0, 0, 0]);
     });
 
+    test('"Both parts" means every line, even when no line is marked both', () {
+      final song = catalogSong(isDuet: true, parts: [Part.male, Part.female]);
+      expect(linesForChoice(song.lines, SingChoice.both), hasLength(song.lines.length));
+      expect(linesForChoice(song.lines, SingChoice.male), hasLength(1));
+    });
+
     test('a male solo: the original as is, the female version 5 semitones up', () {
       final v = singVersionsFor(catalogSong(parts: [Part.male, Part.male, Part.female]));
       expect(v, hasLength(2));

@@ -3,12 +3,12 @@ import type { LineScore, LyricLine, PitchSample, Part, SingChoice, TakeScore } f
 
 /** Lines the user is responsible for, given their part choice. */
 export function linesForChoice(lines: LyricLine[], choice: SingChoice): LyricLine[] {
-  if (choice === 'solo') return lines;
-  return lines.filter((l) => l.part === choice || l.part === 'both');
+  return lines.filter((l) => isUserLine(l.part, choice));
 }
 
+/** `solo` and `both` ("Both parts") sing every line; `male` / `female` sing their own and the shared ones. */
 export function isUserLine(part: Part, choice: SingChoice): boolean {
-  return choice === 'solo' || part === 'both' || part === choice;
+  return choice === 'solo' || choice === 'both' || part === 'both' || part === choice;
 }
 
 /** Cents tolerance counted as "on pitch". Octave errors are forgiven (singer in another octave). */
