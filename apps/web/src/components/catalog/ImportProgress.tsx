@@ -1,0 +1,34 @@
+import { AudioLines, CircleCheck, Download, Loader2 } from "lucide-react";
+import type { JobView } from "@/lib/api";
+import { cx } from "@/components/ui";
+
+const STEPS = [
+  { label: "Getting the song", icon: Download },
+  { label: "Separating the voice from the music", icon: AudioLines },
+];
+
+/** The import's steps with a progress bar. Without a job (started elsewhere) the bar only pulses. */
+export function ImportProgress({ job }: { job: JobView | null }) {
+  const current = !job || job.step === "downloading" ? 0 : job.step === "done" ? STEPS.length : 1;
+  const pct = job ? Math.max(3, Math.min(100, Math.round(job.progress))) : undefined;
+  return (
+    <div>
+      <h2 className="text-xl font-semibold tracking-tight">Getting it ready to sing</h2>
+      <p className="mt-1 text-sm text-muted">This takes a minute or two the first time. It keeps going if you leave.</p>
+      <div className="mt-5 h-1.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-label="Import progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+        <div className={cx("h-full rounded-full bg-accent transition-[width] duration-700", pct === undefined && "w-full animate-pulse opacity-60")} style={pct === undefined ? undefined : { width: `${pct}%` }} />
+      </div>
+      <ul className="mt-5 space-y-3.5">
+        {STEPS.map(({ label, icon: Icon }, i) => (
+          <li key={label} className={cx("flex items-center gap-3", i > current && "text-faint")} aria-current={i === current ? "step" : undefined}>
+            {i < current ? <CircleCheck className="size-5 shrink-0 text-success" aria-hidden /> : i === current ? <Loader2 className="size-5 shrink-0 animate-spin text-accent" aria-hidden /> : <Icon className="size-5 shrink-0" strokeWidth={1.75} aria-hidden />}
+            <span>
+              {label}
+              {i < current && <span className="sr-only"> (done)</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
