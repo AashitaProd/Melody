@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { GraduationCap, Home, Library, LogIn, PlusCircle, Settings, User } from "lucide-react";
+import { Home, Library, LogIn, PlusCircle, Search, Settings, User } from "lucide-react";
 import { useAccount } from "@/lib/data";
 import { Logo } from "./brand";
 import { ThemeToggle } from "./ThemeToggle";
@@ -10,22 +10,24 @@ import { cx } from "./ui";
 
 const NAV = [
   { href: "/app", label: "Home", icon: Home },
+  { href: "/app/search", label: "Search", icon: Search },
   { href: "/app/create", label: "Create", icon: PlusCircle },
   { href: "/app/library", label: "Library", icon: Library },
-  { href: "/app/coach", label: "Coach", icon: GraduationCap },
   { href: "/app/profile", label: "Profile", icon: User },
 ] as const;
 
 function isActive(path: string | null, href: string) {
   if (!path) return false;
   if (href === "/app") return path === "/app";
+  if (href === "/app/search" && path.startsWith("/app/catalog")) return true;
+  if (href === "/app/profile" && path.startsWith("/app/coach")) return true;
   if (href === "/app/library" && (path.startsWith("/app/songs") || path.startsWith("/app/takes"))) return true;
   return path === href || path.startsWith(`${href}/`);
 }
 
 const sideLink = (active: boolean) =>
   cx(
-    "group flex h-9 items-center gap-3 rounded-md px-2.5 text-sm font-medium transition-colors duration-150",
+    "group flex h-11 items-center gap-3 rounded-xl px-3 text-[15px] font-medium transition-colors duration-150",
     active ? "bg-fg/[0.06] text-fg" : "text-muted hover:bg-fg/[0.04] hover:text-fg",
   );
 

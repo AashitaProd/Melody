@@ -12,7 +12,7 @@ export default function Page({ params, searchParams }: { params: Promise<{ id: s
   return (
     <Suspense fallback={<PageSkeleton />}>
       {Promise.all([params, searchParams]).then(([{ id }, sp]) => (
-        <SingStudioScreen id={id} part={one(sp.part)} line={one(sp.line)} tempo={one(sp.tempo)} />
+        <SingStudioScreen id={id} part={one(sp.part)} line={one(sp.line)} tempo={one(sp.tempo)} transpose={one(sp.transpose)} />
       ))}
     </Suspense>
   );

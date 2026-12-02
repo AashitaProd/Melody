@@ -45,6 +45,14 @@ export const useTake = (id: string) => useQuery<Take>(keys.take(id), () => api.g
 export const usePlan = (enabled = true) => useQuery<Exercise[]>(enabled ? keys.plan : null, () => api.getPlan());
 export const useProgress = () => useQuery<ProgressPoint[]>(keys.progress, () => api.progress(14));
 
+/** The imported library song of a search hit, if any. */
+export const catalogSongFor = (songs: Song[] | undefined, videoId: string): Song | undefined => songs?.find((s) => s.source === "catalog" && s.catalog?.videoId === videoId);
+
+/** Whether songs can be made in the user's own voice (a voice test recording is stored). */
+export function useHasVoiceRecording(): boolean {
+  return !!useMe().data?.voiceProfile?.consentAudioUrl;
+}
+
 /** The stored voice profile (null while loading, on error, or when the user has none). */
 export function useVoiceProfile(): VoiceProfile | null {
   return useMe().data?.voiceProfile ?? null;
@@ -116,6 +124,13 @@ export async function createDraft(input: CreateSongInput & { voiceProfile?: Voic
     if (isOutOfCredits(err)) invalidate(keys.me);
     throw err;
   }
+}
+
+/** POST /api/catalog/songs, adding the song to the cached library. */
+export async function importCatalogSong(videoId: string) {
+  const r = await api.importCatalogSong(videoId);
+  cacheSong(r.song);
+  return r;
 }
 
 export async function deleteSong(id: string) {

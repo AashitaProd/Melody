@@ -1,0 +1,32 @@
+/** Lyrics the user picks, edits or types in the Create flow (port of apps/mobile/lib/state/create_song_form.dart). */
+import type { LyricDraftLine, SongLyrics } from "@songmate/shared";
+
+/** Limits from the API's SongLyricsSchema / CreateSongInputSchema. */
+export const LIMITS = { titleMax: 120, lineMax: 200, linesMax: 80, thoughtsMin: 3, thoughtsMax: 2000, instrumentsMax: 8 } as const;
+
+/** Ready to send: trimmed, empty lines dropped, within limits. Solo lines are all `both`, as the AI writes them. */
+export function cleanLyrics(lyrics: SongLyrics, isDuet: boolean): SongLyrics {
+  const lines: LyricDraftLine[] = [];
+  for (const l of lyrics.lines) {
+    const text = l.text.trim().replace(/\s+/g, " ").slice(0, LIMITS.lineMax);
+    if (text) lines.push({ section: l.section, text, part: isDuet ? l.part : "both" });
+  }
+  return { title: lyrics.title.trim().slice(0, LIMITS.titleMax), lines: lines.slice(0, LIMITS.linesMax) };
+}
+
+/** `thoughts` is required even with own lyrics: the thought, else the title (plus the first line when it is very short). */
+export function thoughtsFor(thoughts: string, lyrics: SongLyrics): string {
+  const t = thoughts.trim();
+  if (t.length >= LIMITS.thoughtsMin) return t.slice(0, LIMITS.thoughtsMax);
+  const title = lyrics.title.trim();
+  if (title.length >= LIMITS.thoughtsMin) return title;
+  return [title, lyrics.lines[0]?.text.trim() ?? ""].filter(Boolean).join(": ").slice(0, LIMITS.thoughtsMax);
+}
+
+/** Why `lyrics` can't be used yet, or null when they're fine. */
+export function lyricsProblem(lyrics: SongLyrics | null): string | null {
+  if (!lyrics) return "Pick or write your lyrics first";
+  if (!lyrics.title.trim()) return "Give your song a title";
+  if (!lyrics.lines.some((l) => l.text.trim())) return "Write at least one line";
+  return null;
+}

@@ -6,6 +6,8 @@
  * server falls back to its shared guest user, so the app works without signing in.
  */
 import type {
+  CatalogHit,
+  CatalogImportResult,
   CreateSongInput,
   Exercise,
   PitchSample,
@@ -13,6 +15,9 @@ import type {
   SectionKind,
   SingChoice,
   Song,
+  SongLyrics,
+  SuggestLyricsInput,
+  SuggestLyricsResult,
   Take,
   VoiceProfile,
   VoiceType,
@@ -242,7 +247,7 @@ export interface AuthResponse {
 }
 
 export type JobStatus = "queued" | "running" | "done" | "failed";
-export type JobStep = "composing" | "recording_voices" | "splitting_parts" | "done";
+export type JobStep = "downloading" | "composing" | "recording_voices" | "splitting_parts" | "done";
 
 export interface JobView {
   id: string;
@@ -309,7 +314,15 @@ export const api = {
   me: () => request<MeResponse>("GET", "/api/me"),
   billing: () => request<BillingInfo>("GET", "/api/billing"),
 
+  // catalog (existing songs for karaoke; 503 `catalog_unavailable` when the server has it off)
+  searchCatalog: (q: string, signal?: AbortSignal) => request<CatalogHit[]>("GET", `/api/catalog/search?q=${enc(q)}`, undefined, { signal }),
+  /** Starts (or returns) the import. Poll `getJob(jobId)`; the song is `generating` until done. */
+  importCatalogSong: (videoId: string) => request<CatalogImportResult>("POST", "/api/catalog/songs", { videoId }),
+
   // songs
+  /** 4–5 lyric suggestions for a thought (free: only creating the song costs a credit). */
+  suggestLyrics: (input: SuggestLyricsInput, signal?: AbortSignal): Promise<SongLyrics[]> =>
+    request<SuggestLyricsResult>("POST", "/api/songs/suggest", input, { signal }).then((r) => r.suggestions),
   listSongs: () => request<Song[]>("GET", "/api/songs"),
   getSong: (id: string) => request<Song>("GET", `/api/songs/${enc(id)}`),
   /**
@@ -340,6 +353,11 @@ export const api = {
   // voice
   analyzeVoice: (samples: PitchSample[]) => request<VoiceAnalysis>("POST", "/api/voice/analyze", { samples }),
   saveVoiceProfile: (profile: VoiceProfileInput) => request<VoiceProfile>("PUT", "/api/profile/voice", profile),
+  /**
+   * The voice test's recording (raw audio body), used as the reference for "in my voice" songs. Save the
+   * profile first (409 `no_voice_profile`). Returns the profile with its new `consentAudioUrl`.
+   */
+  uploadConsentAudio: (audio: Blob) => request<VoiceProfile>("PUT", "/api/profile/voice/consent-audio", audio),
   deleteVoiceProfile: () => request<void>("DELETE", "/api/profile/voice"),
 
   // takes

@@ -19,7 +19,7 @@ export function readTheme(): Theme {
 /** Applies `theme` to <html> and the browser chrome colour (keep in sync with --sm-bg in globals.css). */
 export function applyTheme(theme: Theme) {
   document.documentElement.setAttribute("data-theme", theme);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#141210" : "#F4F1EA");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#000000" : "#FFFFFF");
 }
 
 /** Applies, saves and broadcasts a theme choice. */

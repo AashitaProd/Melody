@@ -1,0 +1,62 @@
+/** The versions a catalog song can be sung in (port of apps/mobile/lib/ui/widgets/version_picker.dart). */
+import type { Part, SingChoice, Song, VoiceProfile } from "@songmate/shared";
+
+/** Male ↔ female version of a solo song: a male original is sung by a woman 5 semitones up, and the reverse. */
+export const GENDER_SHIFT = 5;
+
+export interface SingVersion {
+  id: "male" | "female" | "both";
+  label: string;
+  caption: string;
+  choice: SingChoice;
+  /** Semitones from the original key. */
+  transpose: number;
+  /** Whose voice it suits. */
+  voice: Part;
+  /** The song as recorded. */
+  original: boolean;
+}
+
+/** Who sings a solo song: most of its male/female lines, else whichever vocal track exists, else male. */
+export function soloSinger(song: Song): "male" | "female" {
+  let male = 0;
+  let female = 0;
+  for (const l of song.lines) {
+    if (l.part === "male") male++;
+    if (l.part === "female") female++;
+  }
+  if (male !== female) return male > female ? "male" : "female";
+  return song.audio?.femaleVocal && !song.audio.maleVocal ? "female" : "male";
+}
+
+/** A duet: male, female or both parts, original key. A solo: the original first, then the other voice, shifted. */
+export function singVersions(song: Song): SingVersion[] {
+  if (song.isDuet)
+    return [
+      { id: "male", label: "Male part", caption: "You sing his lines, the original voice sings hers", choice: "male", transpose: 0, voice: "male", original: true },
+      { id: "female", label: "Female part", caption: "You sing her lines, the original voice sings his", choice: "female", transpose: 0, voice: "female", original: true },
+      { id: "both", label: "Both parts", caption: "You sing every line", choice: "both", transpose: 0, voice: "both", original: true },
+    ];
+  const singer = soloSinger(song);
+  const male = singer === "male";
+  return [
+    { id: singer, label: male ? "Male version" : "Female version", caption: `Original key, as ${male ? "he" : "she"} sings it`, choice: "solo", transpose: 0, voice: singer, original: true },
+    {
+      id: male ? "female" : "male",
+      label: male ? "Female version" : "Male version",
+      caption: `${GENDER_SHIFT} semitones ${male ? "higher, for a female" : "lower, for a male"} voice`,
+      choice: "solo",
+      transpose: male ? GENDER_SHIFT : -GENDER_SHIFT,
+      voice: male ? "female" : "male",
+      original: false,
+    },
+  ];
+}
+
+/** Pre-selected: the one for the user's voice type after the voice test, else the first. */
+export function defaultVersion(song: Song, profile: VoiceProfile | null): SingVersion {
+  const versions = singVersions(song);
+  if (!profile) return versions[0];
+  const mine: Part = ["bass", "baritone", "tenor"].includes(profile.voiceType) ? "male" : "female";
+  return versions.find((v) => v.voice === mine) ?? versions[0];
+}

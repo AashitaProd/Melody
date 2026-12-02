@@ -12,6 +12,7 @@ import {
   type Song,
   type VoiceProfile,
 } from "@songmate/shared";
+import type { Instrument } from "@songmate/shared";
 import { c } from "@/lib/theme";
 
 export const SECTION_LABEL: Record<SectionKind, string> = {
@@ -55,6 +56,48 @@ export const RHYTHM_LABEL: Record<Rhythm, { label: string; beat: string }> = {
   swing: { label: "Swing", beat: "shuffle" },
   waltz: { label: "Waltz", beat: "3/4" },
 };
+
+export const INSTRUMENT_LABEL: Record<Instrument, string> = {
+  drums: "Drums",
+  tabla: "Tabla",
+  dholak: "Dholak",
+  harmonium: "Harmonium",
+  sitar: "Sitar",
+  santoor: "Santoor",
+  sarangi: "Sarangi",
+  shehnai: "Shehnai",
+  flute: "Flute",
+  guitar: "Guitar",
+  piano: "Piano",
+  strings: "Strings",
+  bass: "Bass",
+  synth: "Synth",
+};
+
+export const isCatalog = (song: Pick<Song, "source">) => song.source === "catalog";
+
+/**
+ * Where opening a song goes: a catalog song to its version picker, an AI song to its page. Screens
+ * that follow a draft or a running generation decide that themselves.
+ */
+export function songHref(song: Pick<Song, "id" | "source" | "catalog">): string {
+  return song.source === "catalog" && song.catalog ? `/app/catalog/${encodeURIComponent(song.catalog.videoId)}` : `/app/songs/${song.id}`;
+}
+
+/**
+ * The studio for `song`. `transpose` (semitones from the original key) is an explicit choice, e.g. a
+ * catalog version: the studio uses it instead of the remembered or suggested key.
+ */
+export function singHref(song: Pick<Song, "id">, choice: SingChoice, transpose?: number): string {
+  const q = new URLSearchParams({ part: choice });
+  if (transpose !== undefined) q.set("transpose", String(transpose));
+  return `/app/songs/${song.id}/sing?${q}`;
+}
+
+/** One muted line under a song title: the artist of a catalog song, else its style. */
+export function songSubtitle(song: Song): string {
+  return isCatalog(song) ? song.catalog?.artist || "Song" : styleLabel(song);
+}
 
 /** "Filmi ghazal", plus the rhythm when chosen and "Light" for the soft feel. */
 export function styleLabel(song: Pick<Song, "genre" | "rhythm" | "light">): string {

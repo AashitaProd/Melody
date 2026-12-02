@@ -14,19 +14,19 @@ type Size = "sm" | "md" | "lg";
 
 const variants: Record<Variant, string> = {
   primary: "bg-accent text-accent-ink hover:bg-accent/90",
-  secondary: "bg-card text-fg border border-line hover:bg-card-hover hover:border-line-strong",
+  secondary: "bg-fg/[0.06] text-fg hover:bg-fg/[0.1]",
   ghost: "text-muted hover:text-fg hover:bg-fg/[0.05]",
-  danger: "bg-card text-danger border border-line hover:border-danger/50 hover:bg-danger/[0.06]",
+  danger: "bg-danger/[0.08] text-danger hover:bg-danger/[0.14]",
 };
 const sizes: Record<Size, string> = {
-  sm: "h-9 px-3 text-sm gap-1.5 rounded-md",
-  md: "h-10 px-4 text-sm gap-2 rounded-lg",
-  lg: "h-12 px-6 text-base gap-2.5 rounded-lg",
+  sm: "h-9 px-3.5 text-sm gap-1.5 rounded-[10px]",
+  md: "h-11 px-5 text-[15px] gap-2 rounded-[14px]",
+  lg: "h-13 px-6 text-base gap-2.5 rounded-[14px]",
 };
 
 export function buttonClass(variant: Variant = "primary", size: Size = "md", extra?: string) {
   return cx(
-    "inline-flex select-none items-center justify-center font-medium whitespace-nowrap transition-colors duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+    "inline-flex select-none items-center justify-center font-semibold whitespace-nowrap transition-colors duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
     variants[variant],
     sizes[size],
     extra,
@@ -52,14 +52,14 @@ export function LinkButton({
 }
 
 export function Card({ className, ...props }: ComponentProps<"div">) {
-  return <div className={cx("rounded-xl border border-line bg-card", className)} {...props} />;
+  return <div className={cx("rounded-[18px] bg-card", className)} {...props} />;
 }
 
 export function SectionTitle({ title, action, sub }: { title: string; sub?: string; action?: ReactNode }) {
   return (
     <div className="mb-4 flex items-end justify-between gap-4">
       <div>
-        <h2 className="font-display text-lg font-semibold tracking-tight">{title}</h2>
+        <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
         {sub && <p className="mt-0.5 text-sm text-muted">{sub}</p>}
       </div>
       {action}
@@ -72,7 +72,7 @@ export function PageHeader({ title, sub, action, eyebrow }: { title: string; sub
     <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div>
         {eyebrow && <p className="mb-1.5 text-xs text-muted">{eyebrow}</p>}
-        <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-[2.5rem] sm:leading-[1.1]">{title}</h1>
+        <h1 className="text-[2.125rem] leading-[1.12] font-bold tracking-[-0.03em]">{title}</h1>
         {sub && <p className="mt-2 max-w-xl text-muted">{sub}</p>}
       </div>
       {action}
@@ -93,11 +93,11 @@ export function Chip({
       type="button"
       aria-pressed={active}
       className={cx(
-        "inline-flex h-9 items-center gap-2 rounded-md border px-3.5 text-sm font-medium transition-colors duration-150 active:scale-[0.98]",
-        active ? "text-fg" : "border-line bg-card text-muted hover:border-line-strong hover:text-fg",
+        "inline-flex h-10 items-center gap-2 rounded-full px-4 text-sm font-medium transition-colors duration-150 active:scale-[0.98]",
+        active ? "font-semibold" : "bg-fg/[0.06] text-fg hover:bg-fg/[0.1]",
         className,
       )}
-      style={active ? { borderColor: tone, background: tint(tone, 8) } : undefined}
+      style={active ? { color: tone, background: tint(tone, 12) } : undefined}
       {...props}
     />
   );
@@ -107,7 +107,7 @@ export function Badge({ children, color, className }: { children: ReactNode; col
   const tone = color ?? c.muted;
   return (
     <span
-      className={cx("inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium", className)}
+      className={cx("inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium", className)}
       style={{ color: tone, background: tint(tone, 12) }}
     >
       {children}
@@ -122,7 +122,7 @@ export function PartDot({ part, className }: { part: Part; className?: string })
 /** Quiet outlined tag: a part-coloured dot plus the part name. */
 export function PartTag({ part, onClick, className }: { part: Part; onClick?: () => void; className?: string }) {
   const cls = cx(
-    "inline-flex h-7 min-w-[4.75rem] items-center gap-1.5 rounded-md border border-line bg-card px-2 text-xs font-medium text-fg",
+    "inline-flex h-7 min-w-[4.75rem] items-center gap-1.5 rounded-lg bg-fg/[0.06] px-2 text-xs font-medium text-fg",
     className,
   );
   const body = (
@@ -136,7 +136,7 @@ export function PartTag({ part, onClick, className }: { part: Part; onClick?: ()
     <button
       type="button"
       onClick={onClick}
-      className={cx(cls, "transition-colors duration-150 hover:border-line-strong hover:bg-card-hover active:scale-[0.98]")}
+      className={cx(cls, "transition-colors duration-150 hover:bg-fg/[0.1] active:scale-[0.98]")}
       title="Click to change part"
     >
       {body}
@@ -198,8 +198,8 @@ export function Notice({ tone = "info", children, className }: { tone?: "info" |
   return (
     <div
       role={tone === "error" ? "alert" : "status"}
-      className={cx("flex items-start gap-3 rounded-lg border px-4 py-3 text-sm text-fg", className)}
-      style={{ borderColor: tint(color, 35), background: tint(color, 7) }}
+      className={cx("flex items-start gap-3 rounded-[14px] px-4 py-3 text-sm text-fg", className)}
+      style={{ background: tint(color, 9) }}
     >
       <Icon className="mt-0.5 size-4 shrink-0" style={{ color }} />
       <div className="min-w-0 flex-1">{children}</div>
@@ -250,5 +250,54 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
       </span>
       {label}
     </button>
+  );
+}
+
+/** Two or three choices in one grey track; the chosen one sits on a white thumb. */
+export function Segmented<T extends string | number | boolean>({
+  options,
+  value,
+  onChange,
+  label,
+}: {
+  options: { value: T; label: string; caption?: string; icon?: ReactNode }[];
+  value: T;
+  onChange: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex gap-1 rounded-[14px] bg-card p-1">
+      {options.map((o) => (
+        <button
+          key={String(o.value)}
+          type="button"
+          aria-pressed={o.value === value}
+          onClick={() => onChange(o.value)}
+          className={cx(
+            "flex min-h-11 flex-1 flex-col items-center justify-center rounded-[11px] px-2 py-1.5 text-sm transition-colors duration-150",
+            o.value === value ? "bg-bg font-semibold text-fg shadow-card dark:bg-card-hover" : "text-muted hover:text-fg",
+          )}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            {o.icon}
+            {o.label}
+          </span>
+          {o.caption && <span className="text-xs font-normal text-muted">{o.caption}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A form row: label, optional hint on the right, then the control. */
+export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div>
+      <div className="mb-2.5 flex items-baseline justify-between gap-3">
+        <h3 className="text-[15px] font-semibold">{label}</h3>
+        {hint && <span className="text-right text-[13px] text-muted">{hint}</span>}
+      </div>
+      {children}
+    </div>
   );
 }

@@ -62,7 +62,8 @@ const STATUS_COLOR: Record<TraceStatus, string> = {
   free: "#C9C9E0",
 };
 
-export function SingStudioScreen({ id, part, line, tempo }: { id: string; part?: string; line?: string; tempo?: string }) {
+export function SingStudioScreen({ id, part, line, tempo, transpose }: { id: string; part?: string; line?: string; tempo?: string; transpose?: string }) {
+  const key = transpose == null ? NaN : Number(transpose);
   return (
     <WithSong id={id}>
       {(song) => (
@@ -71,6 +72,7 @@ export function SingStudioScreen({ id, part, line, tempo }: { id: string; part?:
           song={song}
           initialChoice={CHOICES.includes(part as SingChoice) ? (part as SingChoice) : undefined}
           initialLoopLine={song.lines.some((l) => l.id === line) ? line : undefined}
+          initialTranspose={Number.isInteger(key) ? Math.max(-6, Math.min(6, key)) : undefined}
           initialTempo={tempo ? Math.max(0.75, Math.min(1.25, Number(tempo) || 1)) : undefined}
         />
       )}
@@ -83,11 +85,14 @@ function Studio({
   initialChoice,
   initialLoopLine,
   initialTempo,
+  initialTranspose,
 }: {
   song: Song;
   initialChoice?: SingChoice;
   initialLoopLine?: string;
   initialTempo?: number;
+  /** An explicit key (e.g. a catalog version): wins over the remembered and the suggested one. */
+  initialTranspose?: number;
 }) {
   const router = useRouter();
   const profile = useVoiceProfile();
@@ -96,7 +101,7 @@ function Studio({
     const c = initialChoice ?? defaultChoice(song, profile);
     return song.isDuet ? c : "solo";
   });
-  const [transpose, setTranspose] = useState(() => transposeBySong[song.id] ?? suggestedTranspose(song, choice, profile));
+  const [transpose, setTranspose] = useState(() => initialTranspose ?? transposeBySong[song.id] ?? suggestedTranspose(song, choice, profile));
   const [tempo, setTempo] = useState(initialTempo ?? 1);
   const [guideOwn, setGuideOwn] = useState(false);
   const [click, setClick] = useState(false);
