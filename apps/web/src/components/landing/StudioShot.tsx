@@ -145,19 +145,19 @@ export function StudioShot() {
         </span>
       ))}
 
-      <figure className="relative w-full overflow-hidden rounded-xl border border-line bg-card shadow-card" aria-label="SongMate sing studio, mid-take">
-        <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3 sm:px-5">
+      <figure className="relative w-full overflow-hidden rounded-[24px] bg-card" aria-label="SongMate sing studio, mid-take">
+        <div className="flex items-center justify-between gap-4 px-5 pt-5 pb-4 sm:px-6">
           <div className="min-w-0">
-            <p className="truncate font-display font-semibold tracking-tight">Saath Chalein</p>
-            <p className="truncate text-xs text-muted">Bollywood duet · G major · you sing female</p>
+            <p className="truncate text-lg font-bold tracking-tight">Saath Chalein</p>
+            <p className="truncate text-sm text-muted">Bollywood · Duet · You sing the female part</p>
           </div>
-          <p className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted tabular-nums">
+          <p className="flex shrink-0 items-center gap-2 text-sm text-muted tabular-nums">
             <span className="animate-live-dot size-1.5 rounded-full bg-accent" aria-hidden />
             1:12 / 3:10
           </p>
         </div>
 
-        <div className="border-b border-line bg-elevated px-2 py-3 sm:px-3">
+        <div className="mx-3 rounded-[14px] bg-bg px-2 py-3 sm:mx-4 sm:px-3">
           <svg viewBox="0 0 400 130" className="block h-auto w-full" role="img" aria-label="Pitch trace: your sung line following the target melody as it scrolls past the playhead">
             <defs>
               <clipPath id="studio-lane">
@@ -170,7 +170,7 @@ export function StudioShot() {
             {GUIDES.map((g) => (
               <g key={g.note}>
                 <line x1="22" x2="396" y1={g.y} y2={g.y} className="stroke-line" strokeWidth="1" />
-                <text x="0" y={g.y + 3} fontSize="9" className="fill-faint font-mono">
+                <text x="0" y={g.y + 3} fontSize="9" className="fill-muted">
                   {g.note}
                 </text>
               </g>
@@ -196,7 +196,7 @@ export function StudioShot() {
                 repeatCount="indefinite"
               />
               <circle cx={PLAYHEAD} cy="0" r="3.5" className="fill-accent" />
-              <text x={PLAYHEAD + 6} y="-8" fontSize="9" className="fill-muted font-mono">
+              <text x={PLAYHEAD + 6} y="-8" fontSize="9" className="fill-muted">
                 <animate
                   attributeName="opacity"
                   values="1;1;0;0;1;1"
@@ -210,24 +210,24 @@ export function StudioShot() {
           </svg>
         </div>
 
-        <div className="space-y-3 px-4 py-4 sm:px-5">
+        <div className="space-y-3 px-5 pt-5 sm:px-6">
           <div>
-            <p className="flex items-center gap-1.5 text-xs text-faint">
-              <PartDot part="male" /> AI · male
+            <p className="flex items-center gap-1.5 text-sm text-muted">
+              <PartDot part="male" /> Partner
             </p>
-            <p className="mt-0.5 font-display text-muted">Tu jo paas ho, sab kuch haseen</p>
+            <p className="mt-0.5 text-muted">Tu jo paas ho, sab kuch haseen</p>
           </div>
           <div>
-            <p className="flex items-center gap-1.5 text-xs text-muted">
-              <PartDot part="female" /> You · female
+            <p className="flex items-center gap-1.5 text-sm text-muted">
+              <PartDot part="female" /> You
             </p>
-            <p className="mt-0.5 font-display text-lg font-semibold tracking-tight sm:text-xl">
+            <p className="mt-0.5 text-xl font-bold tracking-tight sm:text-2xl">
               Every moment feels <span className="text-faint">like a dream</span>
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-t border-line px-4 py-3 font-mono text-xs tabular-nums sm:px-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 px-5 pt-4 pb-5 text-sm tabular-nums sm:px-6">
           <span className="text-muted">
             note <span className="text-fg">A4</span> · target A4
           </span>
