@@ -1,16 +1,16 @@
 "use client";
 
-import { useMemo, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
-import { ArrowLeft, Mic, Repeat, Target } from "lucide-react";
-import { type LineScore, type Song, type Take } from "@songmate/shared";
+import { ChevronLeft, Mic, Repeat } from "lucide-react";
+import { formatMs, type LineScore, type Song, type Take } from "@songmate/shared";
 import { isApiError } from "@/lib/api";
 import { useSongQuery, useTake } from "@/lib/data";
 import { ErrorState } from "@/components/ApiState";
 import { recordings } from "@/lib/recordings";
-import { CHOICE_LABEL, formatDate, scoreColor } from "@/lib/songs";
-import { SongCover } from "@/components/brand";
-import { Card, EmptyState, LinkButton, Notice, PageSkeleton, ScoreRing, StatBar } from "@/components/ui";
+import { CHOICE_LABEL, formatDate, scoreColor, SECTION_LABEL, singHref, songHref, songSubtitle } from "@/lib/songs";
+import { Card, EmptyState, LinkButton, PageSkeleton, PartDot, PartTag, ScoreRing, SectionTitle, StatBar } from "@/components/ui";
+import { practiseQuery, shiftInRange } from "@/components/sing/key";
 import { verdictColor } from "@/lib/theme";
 
 const VERDICT_LABEL: Record<LineScore["verdict"], string> = {
@@ -52,156 +52,185 @@ function TakeNotFound() {
   );
 }
 
-function headline(score: number) {
-  if (score >= 85) return "Stage ready!";
-  if (score >= 70) return "Really solid take";
-  if (score >= 55) return "Good progress";
-  return "Great start. Keep going!";
+function headline(score: number): [string, string] {
+  if (score >= 85) return ["Stage ready!", "That was a confident, in-tune performance."];
+  if (score >= 70) return ["Nice take!", "Solid singing. A couple of lines to polish."];
+  if (score >= 50) return ["Getting there", "Good start. Practise the tricky spots below."];
+  return ["Warm-up done", "Every take teaches your coach more about your voice."];
+}
+
+function centsInfo(ls: LineScore): string {
+  if (ls.verdict === "missed") return "not heard";
+  const off = Math.round(ls.avgCentsOff);
+  return Math.abs(off) <= 15 ? "right on pitch" : `${Math.abs(off)}¢ ${off > 0 ? "sharp" : "flat"} on average`;
 }
 
 function Review({ take, song }: { take: Take; song: Song }) {
-  // The recording blob only lives in this tab's memory; read it on the client only.
-  const audioUrl = useSyncExternalStore(
-    noop,
-    () => recordings.get(take.id) ?? take.audioUrl ?? null,
-    () => null,
-  );
-  const uploadFailed = useSyncExternalStore(recordings.subscribe, () => recordings.uploadState(take.id) === "failed", () => false);
   const score = take.score;
-  const lineById = useMemo(() => new Map(song.lines.map((l) => [l.id, l])), [song.lines]);
-  const part = take.choice;
-
-  if (!score) {
-    return <EmptyState icon={<Mic className="size-6" />} title="Not scored yet" body="This take has no analysis yet." action={<LinkButton href={`/app/songs/${song.id}`}>Back to song</LinkButton>} />;
-  }
-
-  const tricky = score.trickySpots.map((lid) => ({ lid, line: lineById.get(lid), ls: score.lines.find((x) => x.lineId === lid) })).filter((t) => t.line);
-  const tips = score.tips.length ? score.tips : ["Keep a steady breath under long notes, and listen to the first note of each line before you come in."];
+  const lineById = new Map(song.lines.map((l) => [l.id, l]));
+  // Same part, same key as this take (the API stores the key with it).
+  const again = singHref(song, take.choice, shiftInRange((take as Take & { transpose?: number }).transpose));
+  // A line without notes can't be sung right or wrong, so it isn't shown as missed.
+  const lines = (score?.lines ?? []).filter((ls) => lineById.get(ls.lineId)?.notes.length !== 0);
+  const scored = !!score && lines.length > 0;
+  const tricky = (score?.trickySpots ?? []).flatMap((lid) => {
+    const line = lineById.get(lid);
+    return line?.notes.length ? [{ line, ls: lines.find((x) => x.lineId === lid) }] : [];
+  });
+  const [title, sub] = scored ? headline(score.overall) : ["No score for this take", score ? "No lines were scored." : "This take was not scored. Try singing it again."];
 
   return (
     <div className="animate-fade-up">
-      <Link href={`/app/songs/${song.id}`} className="mb-6 inline-flex items-center gap-1.5 text-sm text-muted hover:text-fg">
-        <ArrowLeft className="size-4" /> {song.title}
-      </Link>
-
-      {/* Score hero */}
-      <Card className="mb-6 p-6 sm:p-8">
-        <div className="flex flex-col items-center gap-8 md:flex-row md:items-center">
-          <ScoreRing score={score.overall} size={180} />
-          <div className="w-full flex-1">
-            <div className="mb-1 flex items-center gap-3">
-              <SongCover song={song} size="sm" />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold">{song.title}</p>
-                <p className="text-xs text-muted">
-                  {CHOICE_LABEL[part]} · {formatDate(take.createdAt)}
-                </p>
-              </div>
-            </div>
-            <h1 className="mt-4 font-display text-3xl font-bold tracking-tight sm:text-4xl">{headline(score.overall)}</h1>
-            <div className="mt-6 grid gap-4 sm:grid-cols-3">
-              <StatBar label="Pitch" value={score.pitch} />
-              <StatBar label="Timing" value={score.timing} />
-              <StatBar label="Stability" value={score.stability} />
-            </div>
-          </div>
+      <div className="mb-4 flex items-center gap-1">
+        <Link href={songHref(song)} className="-ml-3 grid size-11 shrink-0 place-items-center rounded-full text-muted transition-colors duration-150 hover:bg-fg/[0.06] hover:text-fg" aria-label="Back to song">
+          <ChevronLeft className="size-6" />
+        </Link>
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-semibold">{song.title}</p>
+          <p className="truncate text-sm text-muted">{songSubtitle(song)}</p>
         </div>
-      </Card>
+        <span className="shrink-0 text-sm text-faint">{formatDate(take.createdAt)}</span>
+      </div>
 
-      <div className="mb-8 flex flex-wrap gap-3">
-        <LinkButton href={`/app/songs/${song.id}/sing?part=${part}`} size="lg">
-          <Mic className="size-5" /> Sing again
-        </LinkButton>
-        {tricky[0] && (
-          <LinkButton href={`/app/songs/${song.id}/sing?part=${part}&line=${tricky[0].lid}&tempo=0.85`} size="lg" variant="secondary">
-            <Target className="size-5" /> Practice hardest line
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start">
+        <div className="space-y-3">
+          <Card className="px-5 py-7 text-center">
+            {scored && (
+              <div className="mb-5 grid place-items-center">
+                <ScoreRing score={score.overall} size={180} />
+              </div>
+            )}
+            <h1 className="text-[1.75rem] leading-tight font-bold tracking-[-0.03em]">{title}</h1>
+            <p className="mt-1.5 text-[15px] text-muted">{sub}</p>
+            <p className="mt-3 inline-flex items-center gap-1.5 text-sm text-muted tabular-nums">
+              <PartDot part={take.choice === "solo" ? "both" : take.choice} className="size-1.5" />
+              {CHOICE_LABEL[take.choice]} · {formatMs(take.durationMs)}
+            </p>
+            {scored && (
+              <div className="mt-5 space-y-3.5 border-t border-line pt-5 text-left">
+                <StatBar label="Pitch" value={score.pitch} />
+                <StatBar label="Timing" value={score.timing} />
+                <StatBar label="Stability" value={score.stability} />
+              </div>
+            )}
+          </Card>
+          <Recording take={take} />
+          <LinkButton href={again} size="lg" className="w-full">
+            <Mic className="size-5" /> Sing again
           </LinkButton>
+        </div>
+
+        {score && (
+          <div className="space-y-8">
+            {tricky.length > 0 && (
+              <section>
+                <SectionTitle title="Tricky spots" sub="Loop the line slowly until it clicks" />
+                <Rows>
+                  {tricky.map(({ line, ls }) => (
+                    <li key={line.id} className="px-4 py-4">
+                      <div className="flex items-center gap-2 text-sm text-muted">
+                        {song.isDuet && <PartTag part={line.part} />}
+                        {SECTION_LABEL[line.section]}
+                        {ls && (
+                          <span className="ml-auto font-semibold tabular-nums" style={{ color: scoreColor(ls.accuracy) }}>
+                            {ls.accuracy}%
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-2 text-[15px] font-medium">{line.text}</p>
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-x-4">
+                        <span className="text-sm text-muted tabular-nums">{ls && centsInfo(ls)}</span>
+                        <Link href={again + practiseQuery(line.id)} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-accent hover:underline">
+                          <Repeat className="size-4" /> Practice this line
+                        </Link>
+                      </div>
+                    </li>
+                  ))}
+                </Rows>
+              </section>
+            )}
+
+            {scored && score.tips.length > 0 && (
+              <section>
+                <SectionTitle title="Coach tips" />
+                <Card className="p-4">
+                  <ul className="space-y-2.5 text-[15px] leading-relaxed text-muted">
+                    {score.tips.map((t) => (
+                      <li key={t} className="flex gap-2.5">
+                        <span className="mt-2.5 size-1 shrink-0 rounded-full bg-faint" />
+                        {t}
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              </section>
+            )}
+
+            {scored && (
+              <section>
+                <SectionTitle title="Line by line" />
+                <Rows>
+                  {lines.map((ls) => (
+                    <li key={ls.lineId}>
+                      <Link href={again + practiseQuery(ls.lineId)} className="flex min-h-11 items-center gap-3 px-4 py-3 -outline-offset-2! transition-colors duration-150 hover:bg-card-hover">
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[15px]">{lineById.get(ls.lineId)?.text ?? "Line"}</span>
+                          <span className="block truncate text-sm text-muted tabular-nums">
+                            {centsInfo(ls)} · timing {ls.timing}%
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-right">
+                          <span className="block font-semibold tabular-nums" style={{ color: scoreColor(ls.accuracy) }}>
+                            {ls.accuracy}%
+                          </span>
+                          <span className="block text-xs font-medium" style={{ color: verdictColor[ls.verdict] }}>
+                            {VERDICT_LABEL[ls.verdict]}
+                          </span>
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </Rows>
+              </section>
+            )}
+          </div>
         )}
       </div>
-
-      <div className="grid gap-6 lg:grid-cols-[1fr_360px]">
-        <div className="space-y-6">
-          {/* Per-line */}
-          <Card className="p-5 sm:p-6">
-            <h2 className="mb-2 font-display text-lg font-semibold tracking-tight">Line by line</h2>
-            {score.lines.length === 0 ? (
-              <Notice>Detailed line analysis isn&apos;t available for this take. Sing it again to get a line-by-line breakdown.</Notice>
-            ) : (
-              <ul className="divide-y divide-line">
-                {score.lines.map((ls) => {
-                  const line = lineById.get(ls.lineId);
-                  const c = verdictColor[ls.verdict];
-                  return (
-                    <li key={ls.lineId} className="flex items-center gap-3 py-3">
-                      <span className="h-8 w-0.5 shrink-0 rounded-full" style={{ background: c }} />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[15px]">{line?.text ?? "Line"}</p>
-                        <p className="font-mono text-xs text-muted tabular-nums">
-                          {ls.verdict === "missed" ? "Not heard" : `${ls.avgCentsOff > 0 ? "+" : ""}${Math.round(ls.avgCentsOff)}¢ ${Math.abs(ls.avgCentsOff) <= 10 ? "· centred" : ls.avgCentsOff > 0 ? "· sharp" : "· flat"}`} · timing {ls.timing}
-                        </p>
-                      </div>
-                      <span className="text-xs font-medium" style={{ color: c }}>
-                        {VERDICT_LABEL[ls.verdict]}
-                      </span>
-                      <span className="w-9 text-right font-mono font-semibold tabular-nums" style={{ color: scoreColor(ls.accuracy) }}>
-                        {ls.accuracy}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </Card>
-        </div>
-
-        <aside className="lg:self-start">
-          <Card className="divide-y divide-line">
-          <section className="p-5">
-            <h3 className="mb-3 text-sm font-semibold">Play my take</h3>
-            {audioUrl ? (
-              <>
-                <audio controls src={audioUrl} className="w-full" />
-                {uploadFailed && <p className="mt-2 text-xs text-muted">We couldn&apos;t save this recording to your account, so it only plays in this tab.</p>}
-              </>
-            ) : (
-              // No recording: none was made, or its upload failed in another tab.
-              <p className="text-sm text-muted">The recording is only kept in the browser tab you sang in. Sing again to hear yourself back.</p>
-            )}
-          </section>
-
-          {tricky.length > 0 && (
-            <section className="p-5">
-              <h3 className="mb-1 text-sm font-semibold">Tricky spots</h3>
-              <ul className="divide-y divide-line">
-                {tricky.map(({ lid, line, ls }) => (
-                  <li key={lid} className="py-3">
-                    <p className="text-sm">“{line!.text}”</p>
-                    {ls && <p className="mt-0.5 font-mono text-xs text-muted tabular-nums">{ls.verdict === "missed" ? "Not heard" : `${ls.avgCentsOff > 0 ? "+" : ""}${Math.round(ls.avgCentsOff)}¢ off on average`}</p>}
-                    <LinkButton href={`/app/songs/${song.id}/sing?part=${part}&line=${lid}&tempo=0.85`} variant="ghost" size="sm" className="-ml-2 mt-1 text-accent">
-                      <Repeat className="size-4" /> Practice this line
-                    </LinkButton>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          <section className="p-5">
-            <h3 className="mb-3 text-sm font-semibold">Coach tips</h3>
-            {/* Tips come from take.score.tips (POST /api/takes adds AI tips when the server's AI is on).
-                TODO(api): richer per-take LLM feedback (e.g. GET /api/takes/{id}/feedback) isn't available yet. */}
-            <ul className="space-y-2 text-sm leading-relaxed text-muted">
-              {tips.map((t) => (
-                <li key={t} className="flex gap-2">
-                  <span className="mt-2 size-1 shrink-0 rounded-full bg-faint" />
-                  {t}
-                </li>
-              ))}
-            </ul>
-          </section>
-          </Card>
-        </aside>
-      </div>
     </div>
+  );
+}
+
+/** One grey card, thin dividers. */
+function Rows({ children }: { children: ReactNode }) {
+  return <ul className="divide-y divide-line overflow-hidden rounded-[18px] bg-card">{children}</ul>;
+}
+
+function Recording({ take }: { take: Take }) {
+  // The recording blob only lives in this tab's memory; read it on the client only.
+  const audioUrl = useSyncExternalStore(
+    recordings.subscribe,
+    () => recordings.get(take.id) ?? take.audioUrl ?? null,
+    () => null,
+  );
+  const mounted = useSyncExternalStore(noop, () => true, () => false);
+  const uploadFailed = useSyncExternalStore(recordings.subscribe, () => recordings.uploadState(take.id) === "failed", () => false);
+  const [broken, setBroken] = useState<string | null>(null);
+  // Next keeps the page alive (hidden) after leaving it: stop the sound.
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  useLayoutEffect(() => () => audioRef.current?.pause(), []);
+  return (
+    <Card className="p-4">
+      <h2 className="text-[15px] font-semibold">Play my take</h2>
+      {audioUrl && broken !== audioUrl ? (
+        <>
+          <audio ref={audioRef} controls src={audioUrl} onError={() => setBroken(audioUrl)} className="mt-3 w-full" />
+          {uploadFailed && <p className="mt-2 text-sm text-muted">We couldn&apos;t save this recording, so it only plays in this tab.</p>}
+        </>
+      ) : (
+        <p className="mt-1 text-sm text-muted">
+          {!mounted ? " " : audioUrl ? "This recording can't be played right now." : "No recording was saved for this take. Sing again to hear yourself back."}
+        </p>
+      )}
+    </Card>
   );
 }
