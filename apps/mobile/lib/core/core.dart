@@ -6,3 +6,4 @@ export 'pitch.dart';
 export 'scoring.dart';
 export 'tokens.dart';
 export 'types.dart';
+export 'words.dart';

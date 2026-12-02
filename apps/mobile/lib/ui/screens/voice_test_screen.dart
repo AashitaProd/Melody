@@ -16,8 +16,24 @@ import '../widgets/range_strip.dart';
 
 enum _Step { consent, range, result }
 
-/// The phrase the user reads and sings for the consent check.
-const _consentPhrase = 'I\'m creating my SongMate voice profile today.';
+/// The line the user reads and sings for the consent check. Reading it in the
+/// language you sing in gives a better copy of your voice.
+enum _Phrase {
+  english('English', 'I\'m creating my SongMate voice profile today.'),
+  hindi(
+    'हिंदी',
+    'यह मेरी आवाज़ है। आज SongMate पर मेरी आवाज़ की प्रोफ़ाइल बन रही है।',
+    'Yeh meri awaaz hai. Aaj SongMate par meri awaaz ki profile ban rahi hai.',
+  );
+
+  const _Phrase(this.label, this.text, [this.reading]);
+
+  final String label;
+  final String text;
+
+  /// The same line in English letters.
+  final String? reading;
+}
 
 /// Readings (~23 ms apart) a note must hold within ±0.5 semitone to count.
 const _stableReadings = 6;
@@ -52,6 +68,7 @@ class _VoiceTestScreenState extends State<VoiceTestScreen> {
 
   // Consent step.
   bool _consent = false;
+  _Phrase _phrase = _Phrase.english;
   bool _phraseListening = false;
   int _voicedReadings = 0;
   bool get _phraseCaptured => _voicedReadings >= 60; // ~1.4 s of voice
@@ -503,6 +520,12 @@ class _VoiceTestScreenState extends State<VoiceTestScreen> {
           'Read the line below out loud, then sing it on any note. This confirms the voice profile is really yours.',
         ),
         const SizedBox(height: AppSpacing.xl),
+        SegmentedControl<_Phrase>(
+          segments: [for (final p in _Phrase.values) Segment(p, p.label)],
+          selected: _phrase,
+          onChanged: (p) => setState(() => _phrase = p),
+        ),
+        const SizedBox(height: AppSpacing.lg),
         Container(
           padding: const EdgeInsets.only(left: AppSpacing.lg, top: 4, bottom: 4),
           decoration: BoxDecoration(
@@ -514,9 +537,13 @@ class _VoiceTestScreenState extends State<VoiceTestScreen> {
               Text('Read, then sing', style: context.text.bodySmall?.copyWith(color: c.textFaint)),
               const SizedBox(height: 6),
               Text(
-                '“$_consentPhrase”',
+                '“${_phrase.text}”',
                 style: displayStyle(fontSize: 21, fontWeight: FontWeight.w500, color: c.text, height: 1.4),
               ),
+              if (_phrase.reading case final reading?) ...[
+                const SizedBox(height: 6),
+                Text(reading, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+              ],
             ],
           ),
         ),

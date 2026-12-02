@@ -30,7 +30,8 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `STEM_SPLIT_URL` / `STEM_SPLIT_API_KEY` | – | Stem-split service (`apps/stem-split`) on the same box, e.g. `http://gpu-box:8002`. Also turns on [catalog songs](#catalog-songs). |
 | `YTDLP_PATH` | `yt-dlp` | yt-dlp binary for catalog songs (search, download). |
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg on the API host, used for [own voice](#own-voice) songs (reference prep and duet gating) and catalog songs (audio → FLAC). Homebrew: `brew install ffmpeg`. |
-| `LRCLIB_URL` | `https://lrclib.net` | Synced-lyrics source for catalog songs. |
+| `LRCLIB_URL` | `https://lrclib.net` | Lyrics source for catalog songs. |
+| `LYRICS_ALIGN_PYTHON` | `apps/lyrics-align/.venv/bin/python` if it exists | Python that times untimed lyrics for catalog songs (see `apps/lyrics-align/README.md`). Not set up: only songs with synced lyrics can be imported. |
 | `ELEVENLABS_API_KEY` | – | For the future ElevenLabs provider |
 | `DATABASE_URL` | – | Postgres, e.g. `postgres://localhost:5432/songmate` (`createdb songmate` first). Empty: data lives in memory and resets on restart. |
 | `SEED_DEMO_DATA` | `1` | Gives the guest user `song-1..3` from `mockSongs` (status `ready`, with mock audio URLs) when the guest has no songs. Set `0` to start empty. |
@@ -247,7 +248,7 @@ Search any song (Bollywood first), pick a version, and sing along to its backing
 
 - **Search** (`youtube.ts`): `yt-dlp --flat-playlist -J "ytsearch10:<q> song"`, run without a shell, 20 s timeout. Titles are cleaned up and the artist comes from singers named in the title, else the channel. A hit whose title YouTube localised into Devanagari is looked up again on import (`yt-dlp -J <url>`) to get the romanised title LRCLIB knows.
 - **Import job** (`importer.ts`, `import_catalog` in `jobs.ts`), in this order:
-  1. Synced lyrics from LRCLIB (`lrclib.ts`; generic User-Agent, only title / artist / length are sent). No synced lyrics → the job fails with "No synced lyrics were found for …" before anything is downloaded.
+  1. Synced lyrics from LRCLIB (`lrclib.ts`; generic User-Agent, only title / artist / length are sent). No synced lyrics → untimed words from LRCLIB, timed after step 3 (`align.ts` runs `apps/lyrics-align` on the separated vocal; up to 3 texts, the best fit wins; a median score under 0.3 fails the job because the words are not what is sung). No words at all → the job fails with "No lyrics were found for …" before anything is downloaded.
   2. `yt-dlp -f bestaudio` into a temp folder, then ffmpeg to 16-bit 44.1 kHz stereo FLAC (~30 MB for 4½ min). The folder is always removed.
   3. Stem-split `POST /split-audio?f0=1`: full, instrumental and vocals MP3s plus the vocal pitch (f0).
   4. Analysis (`analysis.ts`): of up to 6 LRCLIB candidates, the one whose line starts fit the vocal best, shifted by up to ±20 s for videos with a longer intro. Line ends stop at the next line, at 12 s, or 250 ms after the singing stops. Repeated lines are `chorus`, others `verse` (a lone first / last line 8 s apart is `intro` / `outro`). Text is capped at 200 characters.

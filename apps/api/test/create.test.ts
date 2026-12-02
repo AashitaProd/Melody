@@ -298,3 +298,48 @@ test('lyric prompt: chosen instruments are mentioned, none adds nothing', () => 
   assert.doesNotMatch(lyricsUserPrompt(input), /Instruments:/);
   assert.match(lyricsUserPrompt({ ...input, instruments: ['tabla', 'dholak', 'flute'] }), /Instruments: tabla, dholak and flute;/);
 });
+
+// ---------- sample lyrics follow the chosen language ----------
+
+/** Common English words that none of the Hindi or Punjabi samples use ("main", "to" and "the" are also Hindi words). */
+const ENGLISH_WORD = /\b(every|you|your|and|with|keep|sing|here|this|night|about)\b/i;
+
+test('samples: each language writes its own lyrics in all 5 takes, with the thought left out', async () => {
+  const first = new Set<string>();
+  for (const language of ['hindi', 'hinglish', 'punjabi'] as const) {
+    for (const isDuet of [true, false]) {
+      const takes = await new MockAi().suggestLyrics({ ...suggestBody, language, isDuet, count: 5 });
+      assert.equal(new Set(takes.map((t) => t.title)).size, 5);
+      assert.equal(new Set(takes.map((t) => t.lines[4].text)).size, 5, 'distinct hooks');
+      for (const t of takes) {
+        assert.equal(t.lines.length, 16);
+        for (const l of t.lines) {
+          assert.doesNotMatch(l.text, /late night drives with you/i);
+          if (language !== 'hinglish') assert.doesNotMatch(`${t.title} ${l.text}`, ENGLISH_WORD, l.text);
+        }
+      }
+      first.add(takes[0].lines[0].text);
+    }
+  }
+  assert.equal(first.size, 3, 'three languages, three different songs');
+});
+
+test('samples: a Hindi draft and a rewritten Hindi section stay Hindi', async () => {
+  const { call } = makeApp();
+  for (const language of ['hindi', 'punjabi'] as const) {
+    const r = await call('POST', '/api/songs/draft', { ...draftInput, language });
+    assert.equal(r.status, 201, JSON.stringify(r.json));
+    const song = r.json as Song;
+    assert.equal(song.language, language);
+    for (const l of song.lines) {
+      assert.doesNotMatch(l.text, ENGLISH_WORD);
+      assert.ok(l.notes.length >= 3, l.text);
+    }
+    for (const section of ['verse', 'chorus'] as const) {
+      for (const l of await new MockAi().rewriteSection(song, section)) {
+        assert.doesNotMatch(l.text, ENGLISH_WORD);
+        assert.ok(!song.lines.some((x) => x.text === l.text), 'new text');
+      }
+    }
+  }
+});

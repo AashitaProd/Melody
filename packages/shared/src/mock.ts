@@ -263,6 +263,20 @@ function titleFrom(thoughts: string): string {
   return words.map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
 }
 
+/** Four verse lines, then four chorus lines. Only English includes the topic: English words do not fit inside a Hindi or Punjabi line. */
+function draftLines(language: CreateSongInput['language'], topic: string): string[] {
+  switch (language) {
+    case 'hindi':
+      return ['Dil mein chhupi hai ik kahaani', 'Thodi nayi, thodi purani', 'Maine bhi sun li woh ankahi', 'Jo baat hothon pe thi ruki', 'Yeh geet hai apna, gaao zara', 'Dil ko dil se milao zara', 'Jo bhi ho, main yahin rahun', 'Har saal yehi geet kahun'];
+    case 'hinglish':
+      return ['Dil mein playing hai ek song', 'Tere bina sab lage wrong', 'Feel mujhe bhi hota hai', 'Dil yeh kahan ab sota hai', 'This is our song, gaao zara', 'Heart se heart milao zara', 'Jo bhi ho, I will be here', 'Gaate rahenge year after year'];
+    case 'punjabi':
+      return ['Dil vich lukki ik kahani', 'Thodi navi, thodi purani', 'Main vi sun layi gall anjaani', 'Bullan te jo si ruk jaani', 'Eh geet hai saada, gaa lo yaar', 'Dil nu dil naal laa lo yaar', 'Jo vi hove, main naal rahaan', 'Har saal eho geet kahaan'];
+    default:
+      return [`I keep on thinking of ${topic}`, 'Every little moment plays again inside my head', 'I feel it too, the words we never said', 'Holding on to every colour, every thread', 'This is our song, sing it out loud', 'Hearts on the beat above the crowd', 'Whatever comes, I will be here', 'And I will sing it year after year'];
+  }
+}
+
 /**
  * Creates a local draft song from the user's thoughts.
  * TODO(api): replace with POST /api/songs/draft (LLM lyrics + part assignment).
@@ -273,16 +287,9 @@ export function draftSong(input: CreateSongInput): Song {
   const duet = input.isDuet;
   const p = (a: Part, b: Part): [Part, Part] => (duet ? [a, b] : ['both', 'both']);
   const [m, f] = p('male', 'female');
-  const raw: RawLine[] = [
-    { section: 'verse', part: m, text: `I keep on thinking of ${topic.toLowerCase()}` },
-    { section: 'verse', part: m, text: 'Every little moment plays again inside my head' },
-    { section: 'verse', part: f, text: 'I feel it too, the words we never said' },
-    { section: 'verse', part: f, text: 'Holding on to every colour, every thread' },
-    { section: 'chorus', part: duet ? 'both' : 'both', text: 'This is our song, sing it out loud' },
-    { section: 'chorus', part: duet ? 'both' : 'both', text: 'Hearts on the beat above the crowd' },
-    { section: 'chorus', part: m, text: 'Whatever comes, I will be here' },
-    { section: 'chorus', part: f, text: 'And I will sing it year after year' },
-  ];
+  const text = draftLines(input.language, topic.toLowerCase());
+  const parts: Part[] = [m, m, f, f, 'both', 'both', m, f];
+  const raw: RawLine[] = text.map((t, i) => ({ section: i < 4 ? 'verse' : 'chorus', part: parts[i], text: t }));
   const bpm = TEMPO_BPM[input.tempo];
   const lines = buildLines(id, raw, bpm);
   const barMs = (60000 / bpm) * 4;

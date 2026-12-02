@@ -93,6 +93,22 @@ export interface LrcCandidate {
   synced: string;
 }
 
+/** Words without line times. */
+export interface PlainCandidate {
+  id: number;
+  trackName: string;
+  artistName: string;
+  lines: string[];
+}
+
+/** Lyric lines from untimed text: blank lines, music cues and [section] headers dropped, trailing dots trimmed. */
+export function plainLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => cleanLyricText(l.replace(/\[[^\]]*\]/g, ' ')).replace(/(?:\s*(?:\.{2,}|…))+$/, ''))
+    .filter((l) => /[\p{L}]/u.test(l));
+}
+
 interface LrcLibRecord {
   id?: number;
   trackName?: string;
@@ -100,6 +116,7 @@ interface LrcLibRecord {
   duration?: number;
   instrumental?: boolean;
   syncedLyrics?: string | null;
+  plainLyrics?: string | null;
 }
 
 /** Lowercase letters and digits only, brackets dropped: "Tum Hi Ho (From "Aashiqui 2")" → "tum hi ho". */
@@ -129,6 +146,8 @@ export function titleSimilarity(a: string, b: string): number {
 export interface LyricsSource {
   /** Synced-lyrics candidates for a song, best guess first. Empty when there are none. */
   find(title: string, artist: string, durationMs: number): Promise<LrcCandidate[]>;
+  /** Untimed lyrics for a song, best guess first, each text once. Empty when there are none. */
+  findPlain?(title: string, artist: string, durationMs: number): Promise<PlainCandidate[]>;
 }
 
 export interface LrcLibOptions {
@@ -160,7 +179,11 @@ export class LrcLib implements LyricsSource {
     return Array.isArray(body) ? (body as LrcLibRecord[]) : [];
   }
 
-  async find(title: string, artist: string, durationMs: number): Promise<LrcCandidate[]> {
+  /**
+   * Searches from the most to the least precise query, handing each new record that could be the
+   * song to `add` with a score (2 = same title and length); stops once `enough` says so.
+   */
+  private async gather(title: string, artist: string, durationMs: number, add: (r: LrcLibRecord & { id: number; trackName: string }, score: number) => void, enough: () => boolean): Promise<void> {
     const known = artist && !/^unknown artist$/i.test(artist);
     const firstArtist = artist.split(/\s*[,&]\s*/)[0];
     const queries: Record<string, string>[] = [
@@ -170,7 +193,7 @@ export class LrcLib implements LyricsSource {
       // Free-text search also finds "Tum Hi Ho (From "Aashiqui 2")" for a title like "Tum Hi Ho Aashiqui 2".
       { q: title },
     ];
-    const seen = new Map<number, LrcCandidate & { score: number }>();
+    const seen = new Set<number>();
     let failures = 0;
     for (const q of queries) {
       let records: LrcLibRecord[];
@@ -182,25 +205,62 @@ export class LrcLib implements LyricsSource {
         continue;
       }
       for (const r of records) {
-        if (!r.id || seen.has(r.id) || r.instrumental || !r.syncedLyrics?.trim() || !r.trackName) continue;
+        if (!r.id || seen.has(r.id) || r.instrumental || !r.trackName) continue;
+        seen.add(r.id);
         const sim = titleSimilarity(r.trackName, title);
         if (sim < 0.5) continue;
         const recordMs = (r.duration ?? 0) * 1000;
         // Video versions often run longer (film dialogue, intros); lyrics of a much shorter edit don't fit.
         const diff = recordMs ? Math.abs(recordMs - durationMs) : 60_000;
-        const parsed = parseLrc(r.syncedLyrics);
-        const good = parsed.entries.filter((e) => e.text).length;
-        if (good < 4) continue;
-        const score = sim * 2 - Math.min(diff, 120_000) / 60_000 - parsed.malformed / Math.max(1, good) + (artist && titleSimilarity(r.artistName ?? '', firstArtist) > 0.5 ? 0.3 : 0);
-        seen.set(r.id, { id: r.id, trackName: r.trackName, artistName: r.artistName ?? '', durationMs: Math.round(recordMs), synced: r.syncedLyrics, score });
+        const score = sim * 2 - Math.min(diff, 120_000) / 60_000 + (artist && titleSimilarity(r.artistName ?? '', firstArtist) > 0.5 ? 0.3 : 0);
+        add({ ...r, id: r.id, trackName: r.trackName }, score);
       }
       // Enough good matches from the precise query: skip the looser ones.
-      if ([...seen.values()].filter((c) => c.score > 1).length >= 3) break;
+      if (enough()) break;
     }
     if (failures === queries.length) throw new Error('Could not reach LRCLIB for the lyrics. Try again in a moment.');
-    return [...seen.values()]
+  }
+
+  async find(title: string, artist: string, durationMs: number): Promise<LrcCandidate[]> {
+    const found: (LrcCandidate & { score: number })[] = [];
+    await this.gather(
+      title,
+      artist,
+      durationMs,
+      (r, base) => {
+        if (!r.syncedLyrics?.trim()) return;
+        const parsed = parseLrc(r.syncedLyrics);
+        const good = parsed.entries.filter((e) => e.text).length;
+        if (good < 4) return;
+        const score = base - parsed.malformed / Math.max(1, good);
+        found.push({ id: r.id, trackName: r.trackName, artistName: r.artistName ?? '', durationMs: Math.round((r.duration ?? 0) * 1000), synced: r.syncedLyrics, score });
+      },
+      () => found.filter((c) => c.score > 1).length >= 3,
+    );
+    return found
       .sort((a, b) => b.score - a.score)
       .slice(0, this.opts.maxCandidates ?? 6)
+      .map(({ score: _score, ...c }) => c);
+  }
+
+  async findPlain(title: string, artist: string, durationMs: number): Promise<PlainCandidate[]> {
+    const found = new Map<string, PlainCandidate & { score: number }>();
+    await this.gather(
+      title,
+      artist,
+      durationMs,
+      (r, score) => {
+        const lines = plainLines(r.plainLyrics ?? '');
+        if (lines.length < 4) return;
+        const same = found.get(lines.join('\n'));
+        if (same && same.score >= score) return;
+        found.set(lines.join('\n'), { id: r.id, trackName: r.trackName, artistName: r.artistName ?? '', lines, score });
+      },
+      () => [...found.values()].filter((c) => c.score > 1).length >= 3,
+    );
+    return [...found.values()]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
       .map(({ score: _score, ...c }) => c);
   }
 }

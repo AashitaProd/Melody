@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { YtDlp, cleanTitle, guessArtist, hitFromEntry, searchQuery, singersIn, toFlac } from '../src/catalog/youtube.ts';
 import type { ProcessRunner, RunResult } from '../src/catalog/process.ts';
-import { LRCLIB_USER_AGENT, LrcLib, cleanLyricText, parseLrc, titleSimilarity } from '../src/catalog/lrclib.ts';
+import { entriesFromAlignment } from '../src/catalog/align.ts';
+import { LRCLIB_USER_AGENT, LrcLib, cleanLyricText, parseLrc, titleSimilarity, plainLines } from '../src/catalog/lrclib.ts';
 import {
   PitchTrack,
   analyseCatalogSong,
@@ -232,6 +233,41 @@ test('LrcLib: nothing found is empty; LRCLIB down is an error', async () => {
   assert.deepEqual(await new LrcLib({ fetch: fakeLrcFetch([]) }).find('Nope', 'Unknown artist', 200_000), []);
   const down = new LrcLib({ fetch: fakeLrcFetch(() => new Response('oops', { status: 503 })) });
   await assert.rejects(down.find('Tum Hi Ho', 'Arijit Singh', 200_000), /Could not reach LRCLIB/);
+});
+
+test('plainLines drops blanks, section headers and trailing dots', () => {
+  assert.deepEqual(plainLines('[Verse 1]\nShy mora saiyaan...\n\n♪\n[Chorus] Aaja re…\r\n(x2)\n...'), ['Shy mora saiyaan', 'Aaja re', '(x2)']);
+});
+
+test('LrcLib.findPlain: untimed words, each text once, best fit first', async () => {
+  const words = 'one\ntwo\nthree\nfour';
+  const records = [
+    { id: 1, trackName: 'Shy Mora Saiyaan', artistName: 'Someone', duration: 100, plainLyrics: words },
+    { id: 2, trackName: 'Shy Mora Saiyaan', artistName: 'Monali Thakur, Meet Bros.', duration: 250, plainLyrics: `${words}\n` },
+    { id: 3, trackName: 'Shy Mora Saiyaan', artistName: 'Other', duration: 250, plainLyrics: `${words}\nfive` },
+    { id: 4, trackName: 'Shy Mora Saiyaan', artistName: 'Other', duration: 250, plainLyrics: 'too\nshort' },
+    { id: 5, trackName: 'Kesariya', artistName: 'Other', duration: 250, plainLyrics: words },
+    { id: 6, trackName: 'Shy Mora Saiyaan', artistName: 'Other', duration: 250, plainLyrics: null },
+  ];
+  const lib = new LrcLib({ fetch: fakeLrcFetch(records) });
+  const found = await lib.findPlain('Shy Mora Saiyaan', 'Monali Thakur', 277_000);
+  assert.deepEqual(found.map((c) => [c.id, c.lines.length]), [[2, 4], [3, 5]]);
+  assert.deepEqual(await lib.find('Shy Mora Saiyaan', 'Monali Thakur', 277_000), []);
+});
+
+test('aligned lines become entries: gaps after lines that end early, lines with nothing to match dropped', () => {
+  const line = (startMs: number, endMs: number, score = 0.6) => ({ startMs, endMs, score });
+  assert.deepEqual(
+    entriesFromAlignment(['a', 'b', '♪', 'faint', 'c'], { score: 0.6, lines: [line(1000, 3000), line(4000, 6000), null, line(7000, 7100, 0), line(30_000, 32_000)] }),
+    [
+      { startMs: 1000, text: 'a' },
+      { startMs: 4000, text: 'b' },
+      { startMs: 7000, text: 'faint' },
+      { startMs: 9600, text: '' },
+      { startMs: 30_000, text: 'c' },
+      { startMs: 34_500, text: '' },
+    ],
+  );
 });
 
 // ---------- timing and sections ----------

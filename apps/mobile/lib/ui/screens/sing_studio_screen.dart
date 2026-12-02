@@ -16,6 +16,7 @@ import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/meters.dart';
 import '../widgets/pitch_lane.dart';
+import '../widgets/typed_line.dart';
 import 'take_review_screen.dart';
 
 enum _Phase { loading, ready, countdown, playing, paused, finishing }
@@ -67,9 +68,15 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
   /// Mic readings arrive ~70 ms after the sound (window + median smoothing).
   static const _micLatencyMs = 70;
 
+  /// Speed of the one-tap Slow button: the slowest the player goes.
+  static const _slowTempo = 0.75;
+
   Song? _song;
   late int _transpose;
   late double _tempo;
+
+  /// The speed to go back to when Slow is tapped off.
+  double _beforeSlow = 1;
   bool _guide = false;
   String? _loopLineId;
   bool _showHeadphonesHint = true;
@@ -84,6 +91,10 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
   Timer? _rerenderDebounce;
   int _renderGen = 0;
 
+  /// A key / speed change paused the song and it should go on by itself.
+  bool _resumeAfterChange = false;
+  int _changeGen = 0;
+
   // Song clock: songMs = base + stopwatch * tempo.
   late final Ticker _ticker;
   final _sw = Stopwatch();
@@ -92,6 +103,10 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
   int _lastResync = 0;
   int _ignoreResyncUntil = 0;
   int _activeIndex = -1;
+
+  // Words: one list of timings per line, and the laid-out words of the lane.
+  List<List<WordTiming>> _words = const [];
+  LaneWords? _laneWords;
 
   // Audio.
   var _player = StemPlayer();
@@ -144,9 +159,13 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     for (final l in song.lines) {
       _lineKeys[l.id] = GlobalKey();
     }
+    _words = [for (final l in song.lines) wordTimings(l)];
     final loop = _loopLine;
     if (loop != null) _setClock(_loopStart(loop).toDouble());
+    // Show the first line to sing before the music starts.
+    _activeIndex = _indexAt(_now.value);
     setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToActive());
 
     final micFuture = _startMic();
     await _renderBacking();
@@ -313,12 +332,15 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     }
     _now.value = t;
 
-    final idx = _indexAt(t);
-    if (idx != _activeIndex) {
-      setState(() => _activeIndex = idx);
-      _scrollToActive();
-    }
+    _syncActive(t);
     _maybeResync(t);
+  }
+
+  void _syncActive(double t) {
+    final idx = _indexAt(t);
+    if (idx == _activeIndex) return;
+    setState(() => _activeIndex = idx);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToActive());
   }
 
   /// Nudges the song clock towards the real audio position (start latency).
@@ -342,22 +364,31 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     _player.seek(_audioPos(songMs));
   }
 
+  static bool _isTimed(LyricLine l) => l.endMs > l.startMs;
+
+  /// The line being sung, or the one to get ready for: moves on as soon as a
+  /// line is over, so there is time to read the next one before it starts.
   int _indexAt(double t) {
     final lines = _song?.lines ?? const <LyricLine>[];
+    var last = -1;
     for (var i = 0; i < lines.length; i++) {
-      if (t < lines[i].endMs) return i;
+      if (!_isTimed(lines[i])) continue;
+      last = i;
+      final next = lines.skip(i + 1).where(_isTimed).firstOrNull;
+      if (next == null) break;
+      if (t < math.min(lines[i].endMs + 150, next.startMs - 250)) return i;
     }
-    return lines.length - 1;
+    return last;
   }
 
   void _scrollToActive() {
     final song = _song;
-    if (song == null || _activeIndex < 0) return;
+    if (!mounted || song == null || _activeIndex < 0) return;
     final ctx = _lineKeys[song.lines[_activeIndex].id]?.currentContext;
     if (ctx == null) return;
     Scrollable.ensureVisible(
       ctx,
-      alignment: 0.35,
+      alignment: 0.06, // near the top, so the next lines are in view before they are sung
       duration: const Duration(milliseconds: 450),
       curve: Curves.easeOutCubic,
     );
@@ -402,13 +433,17 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
       _prevLoopPass = null;
       _trace.clear();
     });
-    if (t < _loopStart(pick) || t > pick.endMs) _seekTo(_loopStart(pick).toDouble());
+    if (t < _loopStart(pick) || t > pick.endMs) {
+      _seekTo(_loopStart(pick).toDouble());
+      _syncActive(_now.value);
+    }
   }
 
   // ---------------------------------------------------------------- transport
 
   void _startCountdown() {
     if (_song == null) return;
+    _resumeAfterChange = false;
     _countdownTimer?.cancel();
     setState(() {
       _phase = _Phase.countdown;
@@ -494,24 +529,26 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     _trace.clear();
     _recorder.clear();
     _singWatch.reset();
-    _activeIndex = -1;
     _setClock(loop == null ? 0 : _loopStart(loop).toDouble());
     await _player.seek(_audioPos(_now.value));
-    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (!mounted) return;
+    _syncActive(_now.value);
     _startCountdown();
   }
 
   /// Applies key / tempo / guide changes by re-rendering the backing.
   void _changeSettings(VoidCallback change) {
     HapticFeedback.selectionClick();
-    final wasPlaying = _phase == _Phase.playing || _haltCountdown();
+    // A second change before the first is ready must not forget to go on.
+    if (_phase == _Phase.playing || _haltCountdown()) _resumeAfterChange = true;
     if (_phase == _Phase.playing) _pause();
+    final gen = ++_changeGen;
     setState(change);
     _rerenderDebounce?.cancel();
     _rerenderDebounce = Timer(const Duration(milliseconds: 350), () async {
       await _renderBacking();
-      if (!mounted) return;
-      if (wasPlaying && _phase == _Phase.paused) _startCountdown();
+      if (!mounted || gen != _changeGen) return;
+      if (_resumeAfterChange && _phase == _Phase.paused) _startCountdown();
     });
   }
 
@@ -521,6 +558,13 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
       _tempo = v;
       _setClock(t); // clock is in song time; only the rate changes
     });
+  }
+
+  bool get _slow => _tempo < _slowTempo + 0.001;
+
+  void _toggleSlow() {
+    if (!_slow) _beforeSlow = _tempo;
+    _setTempo(_slow ? _beforeSlow : _slowTempo);
   }
 
   // ---------------------------------------------------------------- mic
@@ -697,6 +741,7 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     _micSub?.cancel();
     _recorder.dispose();
     _mic.dispose();
+    _laneWords?.dispose();
     _player.dispose();
     _now.dispose();
     _live.dispose();
@@ -968,6 +1013,15 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
         high++;
       }
     }
+    final words = _laneWords ??= LaneWords(
+      [
+        for (final (i, l) in song.lines.indexed)
+          for (final (j, w) in _words[i].indexed)
+            LaneWord(word: w, mine: isUserLine(l.part, widget.args.choice), first: j == 0, color: c.part(l.part)),
+      ],
+      style: (context.text.labelLarge ?? const TextStyle()).copyWith(fontSize: 15, fontWeight: FontWeight.w600, height: 1),
+      palette: c,
+    );
     Widget legend(Color color, String label) => Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -981,7 +1035,7 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
       ],
     );
     return SizedBox(
-      height: 190,
+      height: 208,
       child: Stack(
         children: [
           Positioned.fill(
@@ -995,6 +1049,8 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
                     nowMs: t,
                     lowMidi: low,
                     highMidi: high,
+                    words: words,
+                    transpose: _transpose,
                     palette: c,
                   ),
                 ),
@@ -1035,31 +1091,49 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
               ),
             ),
           ),
-          if ((_rendering || _stemsPending) && _phase != _Phase.loading)
-            Positioned(
-              left: 10,
-              top: 10,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: c.bg.withValues(alpha: 0.9),
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  border: Border.all(color: c.border),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.5)),
-                    const SizedBox(width: 8),
-                    Text(
-                      _rendering ? 'Re-tuning the band…' : 'Bringing in the real band…',
-                      style: context.text.labelSmall?.copyWith(color: c.textMuted),
-                    ),
-                  ],
-                ),
+          // In the empty strip above the notes; leaves room for the live pitch on the right.
+          Positioned(
+            left: 4,
+            right: 148,
+            top: 0,
+            child: Row(
+              children: [
+                _SlowButton(on: _slow, onTap: _phase == _Phase.loading || _phase == _Phase.finishing ? null : _toggleSlow),
+                if ((_rendering || _stemsPending) && _phase != _Phase.loading) Flexible(child: _loadingPill()),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _loadingPill() {
+    final c = context.colors;
+    return Semantics(
+      label: _rendering ? 'Re-tuning the band' : 'Loading the real band',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: c.bg.withValues(alpha: 0.9),
+          borderRadius: BorderRadius.circular(AppRadius.full),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.5)),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                'Loading…',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.text.labelSmall?.copyWith(color: c.textMuted),
               ),
             ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1125,11 +1199,14 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(AppRadius.lg)),
-      child: ListView.builder(
+      // Not a lazy list: scrolling to the active line needs every line laid out.
+      child: SingleChildScrollView(
         controller: _scroll,
-        padding: const EdgeInsets.fromLTRB(8, 32, 8, 120),
-        itemCount: song.lines.length,
-        itemBuilder: (context, i) => _lyricLine(song, i),
+        padding: const EdgeInsets.fromLTRB(8, 20, 8, 120),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [for (var i = 0; i < song.lines.length; i++) _lyricLine(song, i)],
+        ),
       ),
     );
   }
@@ -1140,36 +1217,29 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
     final mine = isUserLine(l.part, widget.args.choice);
     final active = i == _activeIndex;
     final past = _activeIndex >= 0 && i < _activeIndex;
+    final next = _activeIndex >= 0 && i == _activeIndex + 1;
     final color = song.isDuet ? c.part(l.part) : c.text;
     final newSection = i == 0 || song.lines[i - 1].section != l.section;
     final looped = l.id == _loopLineId;
 
-    final base = (active ? context.text.headlineSmall : context.text.titleLarge)?.copyWith(
+    final base = (active ? context.text.headlineMedium : context.text.titleLarge)?.copyWith(
       fontWeight: FontWeight.w600,
       height: 1.25,
     );
-    Widget text = Text(l.text, style: base?.copyWith(color: mine ? color : c.textMuted));
-    if (active) {
-      // Karaoke fill: the line in its part colour, revealed left to right
-      // over a dimmed copy (a hard clip, no gradient).
-      text = ValueListenableBuilder<double>(
-        valueListenable: _now,
-        builder: (context, t, _) {
-          final f = ((t - l.startMs) / math.max(1, l.endMs - l.startMs)).clamp(0.0, 1.0);
-          return Stack(
-            children: [
-              Text(l.text, style: base?.copyWith(color: c.tint(c.text, 55))),
-              Positioned.fill(
-                child: ClipRect(
-                  clipper: _SweepClipper(f),
-                  child: Text(l.text, style: base?.copyWith(color: color)),
-                ),
-              ),
-            ],
-          );
-        },
-      );
-    }
+    final words = i < _words.length ? _words[i] : const <WordTiming>[];
+    final text = active && words.isNotEmpty
+        ? TypedLine(
+            words: words,
+            now: _now,
+            style: base ?? const TextStyle(),
+            color: !mine
+                ? c.textMuted
+                : song.isDuet
+                ? color
+                : c.accent,
+            textColor: mine ? c.text : c.textMuted,
+          )
+        : Text(l.text, style: base?.copyWith(color: mine || next ? c.text : c.textMuted));
 
     final tagStyle = TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: c.textFaint);
     return Padding(
@@ -1191,8 +1261,10 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
             opacity: active
                 ? 1
                 : past
-                ? 0.45
-                : 0.7,
+                ? 0.4
+                : next
+                ? 0.9
+                : 0.6,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 250),
               width: double.infinity,
@@ -1206,23 +1278,35 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
                 children: [
                   Row(
                     children: [
-                      if (mine) ...[
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                        ),
-                        const SizedBox(width: 6),
-                        Text('Your part', style: tagStyle.copyWith(color: color)),
-                      ] else ...[
-                        Icon(Icons.smart_toy_outlined, size: 12, color: c.textFaint),
-                        const SizedBox(width: 4),
-                        Text('AI · ${partLabel[l.part]}', style: tagStyle),
-                      ],
-                      if (l.part == Part.both && widget.args.choice != SingChoice.solo) ...[
-                        const SizedBox(width: 6),
-                        Text('together', style: tagStyle),
-                      ],
+                      if (active)
+                        ValueListenableBuilder<double>(
+                          valueListenable: _now,
+                          builder: (context, t, _) => _lineTag(_activeTag(l, t), strong: true),
+                        )
+                      else if (next)
+                        _lineTag('Next'),
+                      if (active || next) const SizedBox(width: 6),
+                      if (song.isDuet)
+                        if (mine) ...[
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            l.part == Part.both
+                                ? 'Together'
+                                : widget.args.choice == SingChoice.both
+                                ? partLabel[l.part]!
+                                : 'Your part',
+                            style: tagStyle.copyWith(color: color),
+                          ),
+                        ] else
+                          Text(
+                            '${song.source == SongSource.catalog ? 'Original' : 'AI'} · ${partLabel[l.part]}',
+                            style: tagStyle,
+                          ),
                       const Spacer(),
                       if (looped) Icon(Icons.repeat_rounded, size: 14, color: c.accent),
                     ],
@@ -1234,6 +1318,36 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// "Now" while the line is sung, else the seconds until it starts.
+  String _activeTag(LyricLine l, double t) {
+    final wait = l.startMs - t;
+    return !_isTimed(l)
+        ? 'Get ready'
+        : wait > 0
+        ? 'In ${(wait / 1000 / _tempo).ceil()}'
+        : 'Now';
+  }
+
+  Widget _lineTag(String label, {bool strong = false}) {
+    final c = context.colors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: strong ? c.text : c.tint(c.text, 10),
+        borderRadius: BorderRadius.circular(AppRadius.full),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: strong ? c.bg : c.text,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
       ),
     );
   }
@@ -1389,17 +1503,56 @@ class _SingStudioScreenState extends State<_Studio> with SingleTickerProviderSta
   }
 }
 
-/// Clips its child to the left [fraction] of its width (karaoke fill).
-class _SweepClipper extends CustomClipper<Rect> {
-  _SweepClipper(this.fraction);
+/// One tap to sing at [_SingStudioScreenState._slowTempo], one more to go back.
+class _SlowButton extends StatelessWidget {
+  const _SlowButton({required this.on, required this.onTap});
 
-  final double fraction;
-
-  @override
-  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * fraction, size.height);
+  final bool on;
+  final VoidCallback? onTap;
 
   @override
-  bool shouldReclip(_SweepClipper old) => old.fraction != fraction;
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final fg = on ? c.accentInk : c.text;
+    return Semantics(
+      button: true,
+      toggled: on,
+      enabled: onTap != null,
+      label: 'Slow',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Pressable(
+        // The speed change gives its own tap feedback.
+        haptic: false,
+        onTap: onTap,
+        child: Container(
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          alignment: Alignment.center,
+          color: Colors.transparent,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: on ? c.accent : c.bg.withValues(alpha: 0.9),
+              borderRadius: BorderRadius.circular(AppRadius.full),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.slow_motion_video_rounded, size: 16, color: fg),
+                const SizedBox(width: 6),
+                Text(
+                  'Slow',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: fg),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _Stepper extends StatelessWidget {

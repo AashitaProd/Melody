@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { loadCatalogConfig, loadConfig } from './config.ts';
 import { YtCatalogService } from './catalog/index.ts';
 import { CatalogImporter } from './catalog/importer.ts';
+import { PythonAligner } from './catalog/align.ts';
 import { LrcLib } from './catalog/lrclib.ts';
 import { YtDlp, toFlac } from './catalog/youtube.ts';
 import { createApp } from './app.ts';
@@ -91,6 +92,7 @@ function makeCatalog() {
     },
     splitter: stemSplit,
     lyrics: new LrcLib({ baseUrl: cc.lrclibUrl }),
+    aligner: cc.alignPython ? new PythonAligner({ python: cc.alignPython, script: cc.alignScript, ffmpeg: cc.ffmpegPath }) : undefined,
     storage: audioStorage,
   });
   return new YtCatalogService({ ytdlp, repo, jobs, importer });

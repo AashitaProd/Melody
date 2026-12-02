@@ -131,12 +131,19 @@ export interface CatalogConfig {
   ffmpegPath: string;
   /** LRCLIB base URL (LRCLIB_URL, default https://lrclib.net). */
   lrclibUrl: string;
+  /** Python with apps/lyrics-align's packages (LYRICS_ALIGN_PYTHON, default its .venv); undefined when not set up. */
+  alignPython?: string;
+  alignScript: string;
 }
 
 export function loadCatalogConfig(env: NodeJS.ProcessEnv = process.env): CatalogConfig {
+  const alignDir = join(import.meta.dirname, '..', '..', 'lyrics-align');
+  const venvPython = join(alignDir, '.venv', 'bin', 'python');
   return {
     ytDlpPath: env.YTDLP_PATH || 'yt-dlp',
     ffmpegPath: ffmpegPath(env),
     lrclibUrl: (env.LRCLIB_URL || 'https://lrclib.net').replace(/\/+$/, ''),
+    alignPython: env.LYRICS_ALIGN_PYTHON || (existsSync(venvPython) ? venvPython : undefined),
+    alignScript: join(alignDir, 'align.py'),
   };
 }

@@ -404,6 +404,50 @@ String titleFrom(String thoughts) {
       .join(' ');
 }
 
+/// Four verse lines, then four chorus lines (same text as packages/shared/src/mock.ts).
+List<String> _draftLines(Language language, String topic) => switch (language) {
+    Language.hindi => const [
+      'Dil mein chhupi hai ik kahaani',
+      'Thodi nayi, thodi purani',
+      'Maine bhi sun li woh ankahi',
+      'Jo baat hothon pe thi ruki',
+      'Yeh geet hai apna, gaao zara',
+      'Dil ko dil se milao zara',
+      'Jo bhi ho, main yahin rahun',
+      'Har saal yehi geet kahun',
+    ],
+    Language.hinglish => const [
+      'Dil mein playing hai ek song',
+      'Tere bina sab lage wrong',
+      'Feel mujhe bhi hota hai',
+      'Dil yeh kahan ab sota hai',
+      'This is our song, gaao zara',
+      'Heart se heart milao zara',
+      'Jo bhi ho, I will be here',
+      'Gaate rahenge year after year',
+    ],
+    Language.punjabi => const [
+      'Dil vich lukki ik kahani',
+      'Thodi navi, thodi purani',
+      'Main vi sun layi gall anjaani',
+      'Bullan te jo si ruk jaani',
+      'Eh geet hai saada, gaa lo yaar',
+      'Dil nu dil naal laa lo yaar',
+      'Jo vi hove, main naal rahaan',
+      'Har saal eho geet kahaan',
+    ],
+    Language.english => [
+      'I keep on thinking of $topic',
+      'Every little moment plays again inside my head',
+      'I feel it too, the words we never said',
+      'Holding on to every colour, every thread',
+      'This is our song, sing it out loud',
+      'Hearts on the beat above the crowd',
+      'Whatever comes, I will be here',
+      'And I will sing it year after year',
+    ],
+  };
+
 /// Creates a local draft song from the user's thoughts. The app uses
 /// `POST /api/songs/draft` (see `ApiClient.draftSong`); this offline version is
 /// kept for tests and previews.
@@ -416,16 +460,9 @@ Song draftSong(CreateSongInput input, {DateTime? now}) {
   final duet = input.isDuet;
   final m = duet ? Part.male : Part.both;
   final f = duet ? Part.female : Part.both;
-  final raw = <RawLine>[
-    RawLine(_v, m, 'I keep on thinking of ${topic.toLowerCase()}'),
-    RawLine(_v, m, 'Every little moment plays again inside my head'),
-    RawLine(_v, f, 'I feel it too, the words we never said'),
-    RawLine(_v, f, 'Holding on to every colour, every thread'),
-    const RawLine(_c, _both, 'This is our song, sing it out loud'),
-    const RawLine(_c, _both, 'Hearts on the beat above the crowd'),
-    RawLine(_c, m, 'Whatever comes, I will be here'),
-    RawLine(_c, f, 'And I will sing it year after year'),
-  ];
+  final text = _draftLines(input.language, topic.toLowerCase());
+  final parts = [m, m, f, f, _both, _both, m, f];
+  final raw = [for (var i = 0; i < text.length; i++) RawLine(i < 4 ? _v : _c, parts[i], text[i])];
   final bpm = tempoBpm[input.tempo]!;
   final lines = buildLines(id, raw, bpm);
   return Song(

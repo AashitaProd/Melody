@@ -12,14 +12,23 @@ import type { PitchFrame } from "@/lib/audio/mic";
 import { InlineError } from "@/components/ApiState";
 import { PianoRange } from "@/components/PianoRange";
 import { PitchMeter } from "@/components/PitchMeter";
-import { Button, Card, LinkButton, Notice, cx } from "@/components/ui";
+import { Button, Card, LinkButton, Notice, Segmented, cx } from "@/components/ui";
 import { consentUpload } from "@/components/voice/consentUpload";
 import { useVoiceMic } from "@/components/voice/useVoiceMic";
 import { useVoiceRecorder } from "@/components/voice/useVoiceRecorder";
 
 type Step = "consent" | "range" | "result";
 const STEPS: Step[] = ["consent", "range", "result"];
-const PHRASE = "I’m creating my SongMate voice profile today.";
+type PhraseLanguage = "english" | "hindi";
+/** The line to read. Reading it in the language you sing in gives a better copy of your voice. */
+const PHRASES: Record<PhraseLanguage, { text: string; lang: string; reading?: string }> = {
+  english: { text: "I’m creating my SongMate voice profile today.", lang: "en" },
+  hindi: {
+    text: "यह मेरी आवाज़ है। आज SongMate पर मेरी आवाज़ की प्रोफ़ाइल बन रही है।",
+    lang: "hi",
+    reading: "Yeh meri awaaz hai. Aaj SongMate par meri awaaz ki profile ban rahi hai.",
+  },
+};
 /** Time a voice must be heard before the recording counts. Own-voice songs need at least 3 s of it. */
 const PHRASE_NEEDED_MS = 3500;
 /** One pitch frame. */
@@ -45,6 +54,8 @@ export function VoiceTestScreen() {
   const profile = me?.voiceProfile ?? null;
   const [step, setStep] = useState<Step>("consent");
   const [agreed, setAgreed] = useState(false);
+  const [phraseLanguage, setPhraseLanguage] = useState<PhraseLanguage>("english");
+  const phrase = PHRASES[phraseLanguage];
   const [voicedMs, setVoicedMs] = useState(0);
   /** The phrase, kept in this tab until the profile is saved. */
   const [clip, setClip] = useState<Blob | null>(null);
@@ -250,8 +261,23 @@ export function VoiceTestScreen() {
           </h1>
           <p className="mt-2 text-muted">Read the line below out loud, then sing it on any note.</p>
 
-          <Card className="mt-6 flex flex-col items-center px-6 py-8 text-center">
-            <p className="text-xl leading-snug font-semibold tracking-tight sm:text-2xl">“{PHRASE}”</p>
+          <div className="mt-6">
+            <Segmented
+              label="Language of the line"
+              value={phraseLanguage}
+              onChange={setPhraseLanguage}
+              options={[
+                { value: "english", label: "English" },
+                { value: "hindi", label: "हिंदी" },
+              ]}
+            />
+          </div>
+
+          <Card className="mt-3 flex flex-col items-center px-6 py-8 text-center">
+            <p lang={phrase.lang} className="text-xl leading-snug font-semibold tracking-tight sm:text-2xl">
+              “{phrase.text}”
+            </p>
+            {phrase.reading && <p className="mt-2 text-sm text-muted">{phrase.reading}</p>}
             <button
               type="button"
               onClick={() => void (mic.listening ? endPhrase() : recordPhrase())}

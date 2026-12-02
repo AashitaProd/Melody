@@ -18,7 +18,8 @@ import { YtCatalogService } from '../src/catalog/index.ts';
 import type { CatalogSearcher } from '../src/catalog/index.ts';
 import { CatalogImporter } from '../src/catalog/importer.ts';
 import type { AudioFetcher } from '../src/catalog/importer.ts';
-import type { LrcCandidate, LyricsSource } from '../src/catalog/lrclib.ts';
+import type { AlignResult, LyricsAligner } from '../src/catalog/align.ts';
+import type { LrcCandidate, LyricsSource, PlainCandidate } from '../src/catalog/lrclib.ts';
 import type { YtEntry } from '../src/catalog/youtube.ts';
 import type { CatalogHit } from '../src/shared.ts';
 import { BASE, sleep } from './helpers.ts';
@@ -62,6 +63,10 @@ const TEXTS = ['Hum tere bin ab reh nahi sakte', 'Tere bina kya wajood mera', 'T
 
 interface Fakes {
   lyrics?: LrcCandidate[] | Error;
+  /** Words without line times. */
+  plain?: PlainCandidate[];
+  /** Set: the importer has an aligner, which answers this. */
+  align?: (texts: string[][]) => (AlignResult | null)[];
   f0?: VocalF0 | null;
   splitError?: Error;
   /** Fails downloads of this track. */
@@ -108,6 +113,15 @@ function setup(fakes: Fakes = {}, opts: { catalog?: boolean; repo?: Repo } = {})
       if (fakes.lyrics instanceof Error) throw fakes.lyrics;
       return fakes.lyrics ?? [{ id: 1, trackName: 'x', artistName: 'y', durationMs: SONG_MS, synced: lrcFor(TEXTS) }];
     },
+    async findPlain() {
+      return fakes.plain ?? [];
+    },
+  };
+  const aligner: LyricsAligner | undefined = fakes.align && {
+    async align(vocals, texts) {
+      assert.equal(new TextDecoder().decode(vocals), 'mp3 /stems/stem1/vocals.mp3');
+      return fakes.align!(texts);
+    },
   };
   const splitter = {
     async splitAudio(bytes: Uint8Array, type: string, o: { f0?: boolean } = {}): Promise<SplitAudioResult> {
@@ -137,7 +151,7 @@ function setup(fakes: Fakes = {}, opts: { catalog?: boolean; repo?: Repo } = {})
       return new TextEncoder().encode(`mp3 ${url}`);
     },
   };
-  const importer = new CatalogImporter({ fetcher, splitter, lyrics, storage });
+  const importer = new CatalogImporter({ fetcher, splitter, lyrics, aligner, storage });
   const catalog = opts.catalog === false ? undefined : new YtCatalogService({ ytdlp, repo, jobs, importer });
   const app = createApp({ repo, ai: new MockAi(), jobs, config: { aiMode: 'mock', musicProvider: 'mock' }, storage, catalog });
 
@@ -296,6 +310,67 @@ test('no synced lyrics: the job fails with a clear message before downloading an
   assert.equal(song.status, 'draft');
   assert.equal(song.audio, undefined);
   assert.equal(storage.objects.size, 0);
+});
+
+const plainOf = (id: number, lines: string[]): PlainCandidate => ({ id, trackName: 'x', artistName: 'y', lines });
+/** An aligner answer that puts each line where songF0 sings it. */
+const alignedAt = (score: number): AlignResult => ({ score, lines: LINE_STARTS.map((s) => ({ startMs: s, endMs: s + 3300, score })) });
+
+test('no synced lyrics but the words are known: they are timed against the vocal, best fit wins', async () => {
+  const wrong = TEXTS.map((t) => `not ${t}`);
+  let asked: string[][] = [];
+  const { call, waitJob } = setup({
+    lyrics: [],
+    plain: [plainOf(1, wrong), plainOf(2, TEXTS), plainOf(3, ['x'])],
+    align: (texts) => {
+      asked = texts;
+      return [alignedAt(0.1), alignedAt(0.6), null];
+    },
+  });
+  await call('GET', '/api/catalog/search?q=tum');
+  const { json } = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  const job = await waitJob(json.jobId);
+  assert.equal(job.status, 'done', job.error);
+  assert.deepEqual(asked, [wrong, TEXTS, ['x']]);
+  const song = (await call('GET', `/api/songs/${json.song.id}`)).json;
+  assert.equal(song.status, 'ready');
+  const lines: { text: string; startMs: number }[] = song.lines;
+  assert.deepEqual(lines.map((l) => l.text), TEXTS);
+  assert.deepEqual(lines.map((l) => l.startMs), LINE_STARTS);
+});
+
+test('words that are not what is sung, or an aligner that breaks, fail the job and store nothing', async () => {
+  const boom = () => {
+    throw new Error('Traceback: no module named torch');
+  };
+  for (const [align, message] of [
+    [() => [alignedAt(0.1)], /don't match what is sung in this video/],
+    [() => [null], /don't match what is sung in this video/],
+    [boom, /^Could not match the words of "Tum Hi Ho" to the singing/],
+  ] as [Fakes['align'], RegExp][]) {
+    const { call, waitJob, storage } = setup({ lyrics: [], plain: [plainOf(1, TEXTS)], align });
+    await call('GET', '/api/catalog/search?q=tum');
+    const { json } = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+    const job = await waitJob(json.jobId);
+    assert.equal(job.status, 'failed');
+    assert.match(job.error, message);
+    assert.equal(storage.objects.size, 0);
+  }
+});
+
+test('no words at all, or no aligner for untimed words: fails before downloading', async () => {
+  for (const [fakes, message] of [
+    [{ lyrics: [], align: () => [] }, /^No lyrics were found for "Tum Hi Ho"/],
+    [{ lyrics: [], plain: [plainOf(1, TEXTS)] }, /^No synced lyrics were found for "Tum Hi Ho"/],
+  ] as [Fakes, RegExp][]) {
+    const { call, waitJob, calls } = setup(fakes);
+    await call('GET', '/api/catalog/search?q=tum');
+    const { json } = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+    const job = await waitJob(json.jobId);
+    assert.equal(job.status, 'failed');
+    assert.match(job.error, message);
+    assert.equal(calls.download, 0);
+  }
 });
 
 test('split failures fail the job, leave a draft and store nothing', async () => {

@@ -443,20 +443,21 @@ const latinShare = (entries: LrcEntry[]) => {
  * Picks the lyrics that fit the vocal best (romanised ones by a nose, as the app shows them),
  * times them, and works out parts, notes, key, bpm, language and mood.
  */
-export function analyseCatalogSong(input: { songId: string; candidates: LrcEntry[][]; f0: VocalF0; durationMs: number; hint?: PartHint }): CatalogAnalysis {
+export function analyseCatalogSong(input: { songId: string; candidates: LrcEntry[][]; f0: VocalF0; durationMs: number; hint?: PartHint; aligned?: boolean }): CatalogAnalysis {
   const track = new PitchTrack(input.f0);
   const songMs = input.durationMs > 0 ? input.durationMs : track.durationMs;
   let pick: { i: number; offsetMs: number; score: number } | undefined;
   input.candidates.forEach((entries, i) => {
     if (entries.filter((e) => e.text).length < 4) return;
-    const { offsetMs, score } = bestOffset(entries, track);
+    // Times worked out from this very vocal need no shift.
+    const { offsetMs, score } = input.aligned ? { offsetMs: 0, score: alignmentScore(entries, track, 0) } : bestOffset(entries, track);
     const adjusted = score + 0.03 * latinShare(entries);
     if (!pick || adjusted > pick.score) pick = { i, offsetMs, score: adjusted };
   });
-  if (!pick) throw new Error('The synced lyrics found for this song are too short to use.');
+  if (!pick) throw new Error('The lyrics found for this song are too short to use.');
 
   const timed = timeLines(input.candidates[pick.i], track, songMs, pick.offsetMs);
-  if (timed.length < 4) throw new Error('The synced lyrics found for this song do not fit its audio.');
+  if (timed.length < 4) throw new Error('The lyrics found for this song do not fit its audio.');
   const sections = assignSections(timed);
   const parts = detectParts(timed, track, input.hint);
   const lines: LyricLine[] = timed.map((t, i) => ({

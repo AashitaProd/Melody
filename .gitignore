@@ -15,3 +15,6 @@ apps/api/data/
 # Python (apps/stem-split)
 __pycache__/
 apps/stem-split/out/
+
+# Python (apps/lyrics-align)
+apps/lyrics-align/.venv/

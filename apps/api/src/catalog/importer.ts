@@ -1,6 +1,7 @@
 /**
  * The `import_catalog` job's work for one song:
- *   LRCLIB synced lyrics (fail fast when there are none) → yt-dlp bestaudio → ffmpeg FLAC 44.1 kHz
+ *   LRCLIB lyrics (fail fast when there are none; words without times are timed against the vocal by
+ *   align.ts) → yt-dlp bestaudio → ffmpeg FLAC 44.1 kHz
  *   stereo → stem-split /split-audio?f0=1 (full, instrumental, vocals + vocal pitch) → lines,
  *   parts and notes from the pitch (analysis.ts) → duets: /gate into male / female vocals →
  *   MP3s into AudioStorage under songs/<id>/, named like the ACE-Step provider's so key / tempo
@@ -19,8 +20,10 @@ import { songAudioPrefix } from '../music/acestep.ts';
 import { computePartGates } from '../duet.ts';
 import type { ImportOutcome } from '../jobs.ts';
 import { analyseCatalogSong } from './analysis.ts';
+import { MIN_ALIGN_SCORE, entriesFromAlignment } from './align.ts';
+import type { LyricsAligner } from './align.ts';
 import { parseLrc } from './lrclib.ts';
-import type { LyricsSource } from './lrclib.ts';
+import type { LrcEntry, LyricsSource, PlainCandidate } from './lrclib.ts';
 import { singersIn } from './youtube.ts';
 
 /** What the importer needs from yt-dlp + ffmpeg (YtDlp / toFlac in youtube.ts; fakes in tests). */
@@ -35,6 +38,8 @@ export interface CatalogImporterDeps {
   fetcher: AudioFetcher;
   splitter: Pick<StemSplitClient, 'splitAudio' | 'gate' | 'download'>;
   lyrics: LyricsSource;
+  /** Times lyrics that have no line times; without it only songs with synced lyrics can be imported. */
+  aligner?: LyricsAligner;
   storage: AudioStorage;
   /** Where temp download folders go. Default: the OS temp dir. */
   tmpRoot?: string;
@@ -53,12 +58,18 @@ export class CatalogImporter {
     if (!info) throw new Error('This song has no catalog source.');
     const artist = info.artist;
 
-    // 1. Lyrics first: without synced lyrics there is nothing to sing along to, so don't download.
+    const byArtist = artist && !/^unknown artist$/i.test(artist) ? ` by ${artist}` : '';
+
+    // 1. Lyrics first: without words there is nothing to sing along to, so don't download.
     await onProgress({ step: 'downloading', progress: 2 });
     const candidates = await this.deps.lyrics.find(song.title, artist, song.durationMs);
     const parsed = candidates.map((c) => parseLrc(c.synced).entries).filter((e) => e.filter((x) => x.text).length >= 4);
+    let plain: PlainCandidate[] = [];
     if (!parsed.length) {
-      throw new Error(`No synced lyrics were found for "${song.title}"${artist && !/^unknown artist$/i.test(artist) ? ` by ${artist}` : ''}, so it can't be sung along to yet. Try another version of the song.`);
+      if (this.deps.aligner) plain = (await this.deps.lyrics.findPlain?.(song.title, artist, song.durationMs)) ?? [];
+      if (!plain.length) {
+        throw new Error(`No ${this.deps.aligner ? '' : 'synced '}lyrics were found for "${song.title}"${byArtist}, so it can't be sung along to yet. Try another version of the song.`);
+      }
     }
 
     // 2. Audio → FLAC.
@@ -66,7 +77,7 @@ export class CatalogImporter {
 
     // 3. Stems + vocal pitch on the GPU box.
     await onProgress({ step: 'splitting_parts', progress: 35 });
-    const split = await this.withTicker(onProgress, 35, 78, (this.deps.expectedSplitMs ?? ((ms) => 20_000 + ms / 6))(song.durationMs), () =>
+    const split = await this.withTicker(onProgress, 35, plain.length ? 60 : 78, (this.deps.expectedSplitMs ?? ((ms) => 20_000 + ms / 6))(song.durationMs), () =>
       this.deps.splitter.splitAudio(flac, 'audio/flac', { f0: true }),
     ).catch((err) => {
       throw new Error(`Could not separate the singing from the music: ${err instanceof Error ? err.message : err}`);
@@ -75,9 +86,11 @@ export class CatalogImporter {
     const durationMs = split.durationMs > 0 ? Math.round(split.durationMs) : song.durationMs;
 
     // 4. Lines, parts, notes, key.
-    await onProgress({ step: 'splitting_parts', progress: 80 });
+    let entries = parsed;
+    if (!entries.length) entries = [await this.timePlainLyrics(song.title, plain, split, durationMs, onProgress)];
+    await onProgress({ step: 'splitting_parts', progress: 82 });
     const hint = { genders: singersIn(`${info.originalTitle} ${artist}`).genders };
-    const analysis = analyseCatalogSong({ songId: song.id, candidates: parsed, f0: split.f0, durationMs, hint });
+    const analysis = analyseCatalogSong({ songId: song.id, candidates: entries, f0: split.f0, durationMs, hint, aligned: !parsed.length });
 
     // 5. Duets: gate the vocal into a male and a female track by the detected line parts.
     let gated: { male: string; female: string } | undefined;
@@ -103,6 +116,26 @@ export class CatalogImporter {
       },
       discard: () => this.deleteKeys(keys.filter((k): k is string => !!k)),
     };
+  }
+
+  /** Line times for untimed lyrics, from the separated vocal; the text that fits best wins. */
+  private async timePlainLyrics(title: string, plain: PlainCandidate[], split: SplitAudioResult, durationMs: number, onProgress: Progress): Promise<LrcEntry[]> {
+    const vocalsUrl = split.tracks.vocals;
+    if (!vocalsUrl) throw new Error('The stem splitter returned no vocals track.');
+    const vocals = await this.deps.splitter.download(vocalsUrl);
+    const texts = plain.map((p) => p.lines);
+    const results = await this.withTicker(onProgress, 61, 81, 10_000 + durationMs / 7, () => this.deps.aligner!.align(vocals, texts)).catch((err) => {
+      console.error('[catalog] aligner:', err instanceof Error ? err.message : err);
+      throw new Error(`Could not match the words of "${title}" to the singing. Try again in a moment.`);
+    });
+    let best: { i: number; score: number } | undefined;
+    results.forEach((r, i) => {
+      if (r && (!best || r.score > best.score)) best = { i, score: r.score };
+    });
+    if (!best || best.score < MIN_ALIGN_SCORE) {
+      throw new Error(`The lyrics found for "${title}" don't match what is sung in this video. Try another version of the song.`);
+    }
+    return entriesFromAlignment(texts[best.i], results[best.i]!);
   }
 
   private async fetchFlac(videoId: string, onProgress: Progress): Promise<Uint8Array> {

@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronLeft, Headphones, Loader2, Mic, MicOff, X } from "lucide-react";
-import { isUserLine, midiToName, transposeKey, type Exercise, type LyricLine, type PitchSample, type SingChoice, type Song } from "@songmate/shared";
+import { ChevronLeft, Headphones, Loader2, Mic, MicOff, Turtle, X } from "lucide-react";
+import { isUserLine, midiToName, transposeKey, wordTimings, type Exercise, type LyricLine, type PitchSample, type SingChoice, type Song } from "@songmate/shared";
 import { api, errorMessage } from "@/lib/api";
 import { afterTake, keys, useMe } from "@/lib/data";
 import { invalidate, peekQuery, setQueryData } from "@/lib/query";
@@ -16,14 +16,16 @@ import type { PitchFrame } from "@/lib/audio/mic";
 import { defaultChoice, isCatalog, songHref, songSubtitle, suggestedTranspose } from "@/lib/songs";
 import { singVersions } from "@/lib/versions";
 import { WithSong } from "@/components/WithSong";
-import { Card, Notice, PageSkeleton, Segmented } from "@/components/ui";
+import { Card, Notice, PageSkeleton, Segmented, cx } from "@/components/ui";
 import { choicesFor, isTimed, parseChoice, parseShift, songLength } from "@/components/sing/key";
-import { drawLane, laneSpan, pitchStatus, type TracePoint, type TraceStatus } from "@/components/sing/pitchLane";
+import { drawLane, laneSpan, pitchStatus, type LaneWord, type TracePoint, type TraceStatus } from "@/components/sing/pitchLane";
 import { StudioControls, StudioTransport } from "@/components/sing/StudioControls";
 import { StudioLyrics } from "@/components/sing/StudioLyrics";
 import { c as tc } from "@/lib/theme";
 
 const LEAD_IN_MS = 700;
+/** Speed of the one-tap Slow button: the slowest the player goes. */
+const SLOW_TEMPO = 0.75;
 /** Mic readings arrive about this long after the sound (window + smoothing), as on mobile. */
 const MIC_LATENCY_MS = 70;
 const STATUS_TEXT = { ok: tc.success, near: tc.warning, off: tc.danger } as const;
@@ -82,6 +84,9 @@ function Studio({
   /** The user moved the key themselves. */
   const [keyTouched, setKeyTouched] = useState(false);
   const [tempo, setTempo] = useState(initialTempo ?? 1);
+  const slow = tempo < SLOW_TEMPO + 0.001;
+  /** The speed to go back to when Slow is tapped off. */
+  const beforeSlowRef = useRef(slow ? 1 : tempo);
   const [guideOwn, setGuideOwn] = useState(false);
   const [click, setClick] = useState(false);
   const [loopLineId, setLoopLineId] = useState<string | null>(initialLoopLine ?? null);
@@ -121,6 +126,10 @@ function Studio({
   );
   const partnerNotes = useMemo(
     () => song.lines.filter((l) => !isUserLine(l.part, choice)).flatMap((l) => l.notes.map((n) => ({ ...n, part: l.part }))),
+    [song.lines, choice],
+  );
+  const words = useMemo<LaneWord[]>(
+    () => song.lines.filter(isTimed).flatMap((l) => wordTimings(l).map((w, i) => ({ ...w, part: l.part, mine: isUserLine(l.part, choice), first: i === 0 }))),
     [song.lines, choice],
   );
   const span = useMemo(() => laneSpan(userNotes.length ? userNotes : partnerNotes), [userNotes, partnerNotes]);
@@ -189,9 +198,9 @@ function Studio({
   const draw = useCallback(
     (t: number) => {
       const canvas = canvasRef.current;
-      if (canvas) drawLane(canvas, { t, transpose: transposeRef.current, span, userNotes, partnerNotes, loop: loopRange, trace: traceRef.current });
+      if (canvas) drawLane(canvas, { t, transpose: transposeRef.current, span, userNotes, partnerNotes, words, loop: loopRange, trace: traceRef.current });
     },
-    [span, userNotes, partnerNotes, loopRange],
+    [span, userNotes, partnerNotes, words, loopRange],
   );
 
   // ---- animation loop: clock, loop wrap, auto-finish, redraw ----
@@ -225,12 +234,17 @@ function Studio({
   }, [draw, loopRange]);
 
   // ---- active line + karaoke scroll ----
+  // Moves on as soon as a line is over, so there is time to read the next one before it starts.
   const activeIdx = useMemo(() => {
-    let idx = -1;
-    song.lines.forEach((l, i) => {
-      if (isTimed(l) && pos >= l.startMs - 250) idx = i;
-    });
-    return idx;
+    let last = -1;
+    for (const [i, l] of song.lines.entries()) {
+      if (!isTimed(l)) continue;
+      last = i;
+      const next = song.lines.slice(i + 1).find(isTimed);
+      if (!next) break;
+      if (pos < Math.min(l.endMs + 150, next.startMs - 250)) return i;
+    }
+    return last;
   }, [pos, song.lines]);
 
   // ---- recording ----
@@ -349,6 +363,14 @@ function Studio({
     else seek(a);
   };
 
+  const changeTempo = (v: number) => {
+    setTempo(v);
+    updatePlayer({ tempo: v });
+  };
+  const toggleSlow = () => {
+    if (!slow) beforeSlowRef.current = tempo;
+    changeTempo(slow ? beforeSlowRef.current : SLOW_TEMPO);
+  };
   const changeTranspose = (n: number) => {
     setTranspose(n);
     setKeyTouched(true);
@@ -458,9 +480,8 @@ function Studio({
   const liveCents = playing && liveFolded != null && liveTarget != null ? Math.round((liveFolded - liveTarget) * 100) : null;
   const live = liveCents == null ? null : pitchStatus(liveCents);
   const liveColor = live ? STATUS_TEXT[live] : tc.text;
-  const nextMine = song.lines.find((l) => isTimed(l) && l.startMs > pos && isUserLine(l.part, choice));
-  const inMine = song.lines.some((l) => pos >= l.startMs && pos < l.endMs && isUserLine(l.part, choice));
-  const countdown = !inMine && nextMine && playing ? Math.ceil((nextMine.startMs - pos) / 1000 / tempo) : null;
+  const waitMs = activeIdx >= 0 ? song.lines[activeIdx].startMs - pos : 0;
+  const countdown = waitMs > 0 ? Math.ceil(waitMs / 1000 / tempo) : null;
   const choices = choicesFor(song);
   const shifted = transpose !== 0 || tempo !== 1;
   const bandStatus = hasAudio && useStems ? stemsStatus : "none";
@@ -512,31 +533,37 @@ function Studio({
       {/* The stage is always dark: <canvas> draws with fixed colours */}
       <Card data-theme="dark" className="relative mb-3 overflow-hidden">
         <div className="relative border-b border-line">
-          <canvas ref={canvasRef} className="block h-40 w-full sm:h-44" aria-label="Live pitch: target notes and your voice" role="img" />
+          <canvas ref={canvasRef} className="block h-52 w-full sm:h-56" aria-label="Live pitch: target notes and your voice" role="img" />
           <div className="pointer-events-none absolute top-2.5 right-2.5 flex items-center gap-1.5 rounded-full bg-bg/80 px-3 py-1.5 text-sm font-semibold tabular-nums" style={{ color: liveColor }}>
             {mic.listening ? <Mic className="size-3.5" /> : <MicOff className="size-3.5 text-faint" />}
             {liveMidi != null ? midiToName(liveMidi) : "–"}
             {live && <span className="font-medium">{live === "ok" ? "on pitch" : `${liveCents! > 0 ? "+" : ""}${liveCents}¢`}</span>}
           </div>
-          <div role="status" className="pointer-events-none absolute top-2.5 left-2.5 max-w-[60%] text-xs font-medium">
-            {bandStatus === "loading" && shifted ? (
-              <span className="flex items-center gap-1.5 rounded-full bg-bg/80 px-3 py-1.5">
-                <Loader2 className="size-3.5 shrink-0 animate-spin" /> Bringing in the real band…
+          {/* In the empty strip above the notes; leaves room for the live pitch on the right. */}
+          <div className="absolute top-0.5 left-1 flex max-w-[calc(100%-9rem)] items-center">
+            <button type="button" aria-pressed={slow} onClick={toggleSlow} disabled={finishing} title={slow ? "Back to your speed" : "Slow the song to 75%"} className="group grid h-12 shrink-0 place-items-center px-1.5 disabled:opacity-40">
+              <span className={cx("flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold transition-colors duration-150", slow ? "bg-accent text-accent-ink" : "bg-bg/80 text-fg group-hover:bg-bg")}>
+                <Turtle className="size-4" /> Slow
               </span>
-            ) : bandStatus === "failed" ? (
-              <span className="block rounded-[14px] bg-bg/80 px-3 py-1.5 text-muted">No real band in this key</span>
-            ) : null}
+            </button>
+            <div role="status" className="pointer-events-none min-w-0 text-xs font-medium">
+              {bandStatus === "loading" && shifted ? (
+                <span className="flex items-center gap-1.5 rounded-full bg-bg/80 px-2.5 py-1.5">
+                  <Loader2 className="size-3.5 shrink-0 animate-spin" /> <span className="sr-only">Loading the real band</span><span aria-hidden className="truncate">Loading…</span>
+                </span>
+              ) : bandStatus === "failed" ? (
+                <span className="block truncate rounded-full bg-bg/80 px-2.5 py-1.5 text-muted">No real band</span>
+              ) : null}
+            </div>
           </div>
         </div>
         <div className="relative">
-          {countdown != null && countdown <= 4 && countdown > 0 && (
-            <div className="absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full bg-accent px-3 py-1 text-xs font-semibold whitespace-nowrap text-accent-ink tabular-nums">Your line in {countdown}</div>
-          )}
           <StudioLyrics
             song={song}
             choice={choice}
             pos={pos}
             activeIdx={activeIdx}
+            countdown={countdown}
             loopLineId={loopLineId}
             onSeek={(l: LyricLine) => seek(Math.max(0, l.startMs - LEAD_IN_MS))}
             className="h-[clamp(11.5rem,calc(100dvh-40.5rem),30rem)] lg:h-[clamp(12rem,calc(100dvh-36.5rem),34rem)]"
@@ -560,10 +587,7 @@ function Studio({
           onTranspose={changeTranspose}
           bpm={Math.round(song.bpm * tempo)}
           tempo={tempo}
-          onTempo={(v) => {
-            setTempo(v);
-            updatePlayer({ tempo: v });
-          }}
+          onTempo={changeTempo}
           guide={guideOwn}
           onGuide={() => {
             setGuideOwn(!guideOwn);
