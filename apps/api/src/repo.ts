@@ -107,7 +107,7 @@ export class MemoryRepo implements Repo {
   private jobs = new Map<string, Job>();
   private creditEvents: { userId: string; songId: string | null; delta: number; idempotencyKey?: string; createdAt: string }[] = [];
 
-  constructor(seed: { songs?: Song[]; takes?: Take[] } = {}) {
+  constructor(seed: { songs?: Song[]; takes?: Take[] } = {}, private now: () => Date = () => new Date()) {
     this.users.set(GUEST_USER_ID, {
       id: GUEST_USER_ID,
       email: null,
@@ -115,7 +115,7 @@ export class MemoryRepo implements Repo {
       displayName: 'Guest',
       plan: 'free',
       songCredits: 3,
-      creditsDay: new Date().toISOString().slice(0, 10),
+      creditsDay: this.now().toISOString().slice(0, 10),
       streakDays: 0,
       isGuest: true,
     });
@@ -143,7 +143,7 @@ export class MemoryRepo implements Repo {
       id: randomUUID(),
       plan: 'free',
       songCredits: 3,
-      creditsDay: new Date().toISOString().slice(0, 10),
+      creditsDay: this.now().toISOString().slice(0, 10),
       streakDays: 0,
       isGuest: false,
       ...input,

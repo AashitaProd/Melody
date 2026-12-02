@@ -15,7 +15,7 @@ export const BASE = 'http://test.local';
 export function makeApp(
   opts: { ai?: AiService; provider?: MusicProvider; songs?: Song[]; maxAudioBytes?: number; now?: () => Date; shifter?: AudioShifter } = {},
 ) {
-  const repo = new MemoryRepo({ songs: opts.songs ?? [] });
+  const repo = new MemoryRepo({ songs: opts.songs ?? [] }, opts.now);
   const provider = opts.provider ?? new MockMusicProvider(BASE, 120);
   const jobs = new JobRunner(repo, provider);
   const ai = opts.ai ?? new MockAi();
