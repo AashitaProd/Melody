@@ -1,16 +1,40 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Feather, Search } from "lucide-react";
+import { Feather, Mic, Search } from "lucide-react";
 import { Logo } from "@/components/brand";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Card, LinkButton } from "@/components/ui";
 import { partColor, verdictColor } from "@/lib/theme";
+import { SITE_WITHOUT_OWN_VOICE, SITE_WITHOUT_SEARCH } from "@/components/catalog/available";
 import { PartDot, StudioShot } from "@/components/landing/StudioShot";
 import { RangeKeyboard } from "@/components/landing/RangeKeyboard";
 
+/** What the page says about singing: only with song search does it offer any song. */
+const SING = SITE_WITHOUT_SEARCH
+  ? {
+      icon: Mic,
+      title: "Sing a song",
+      body: "Pick a song, then pick your part.",
+      action: "Sing a song",
+      headline: "Sing a song. Or make one of your own.",
+      intro: "Pick a song and sing along, or turn a thought into a new one.",
+      metaTitle: "SongMate · Sing a song, or make your own",
+      metaDescription: "Sing along while your pitch is tracked, or turn a thought into a song of your own.",
+    }
+  : {
+      icon: Search,
+      title: "Sing any song",
+      body: "Search by song or singer, then pick your part.",
+      action: "Find a song",
+      headline: "Sing any song. Or make one in your own voice.",
+      intro: "Find a song you love and sing along, or turn a thought into a new one.",
+      metaTitle: "SongMate · Sing any song, or make your own",
+      metaDescription: "Search any song and sing along while your pitch is tracked, or turn a thought into a song sung in your own voice.",
+    };
+
 export const metadata: Metadata = {
-  title: { absolute: "SongMate · Sing any song, or make your own" },
-  description: "Search any song and sing along while your pitch is tracked, or turn a thought into a song sung in your own voice.",
+  title: { absolute: SING.metaTitle },
+  description: SING.metaDescription,
 };
 
 type PartKey = keyof typeof partColor;
@@ -18,18 +42,18 @@ type Verdict = keyof typeof verdictColor;
 
 const WAYS = [
   {
-    icon: Search,
-    title: "Sing any song",
-    body: "Search by song or singer, then pick your part.",
+    icon: SING.icon,
+    title: SING.title,
+    body: SING.body,
     points: ["The male part, the female part or both", "Lyrics scroll while a line follows your pitch", "Get a score when you finish"],
     href: "/app/search",
-    action: "Find a song",
+    action: SING.action,
   },
   {
     icon: Feather,
     title: "Make your own song",
     body: "Tell us a thought or a feeling. A sentence is enough.",
-    points: ["Pick lyrics written for you, or write your own", "English, Hindi, Hinglish or Punjabi", "Have it sung in your own voice, if you want"],
+    points: ["Pick lyrics written for you, or write your own", "English, Hindi, Hinglish or Punjabi", SITE_WITHOUT_OWN_VOICE ? "Solo songs and duets" : "Have it sung in your own voice, if you want"],
     href: "/app/create",
     action: "Create a song",
   },
@@ -49,14 +73,14 @@ const footLink = "inline-flex min-h-11 items-center rounded-lg transition-colors
 export default function LandingPage() {
   return (
     <div className="overflow-x-clip">
-      <header className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
+      <header className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-4 sm:gap-4 sm:px-6">
         <Logo />
         <nav className="flex items-center gap-1 sm:gap-2" aria-label="Main">
-          <Link href="/signin" className={`px-2 text-sm text-muted sm:px-3 ${footLink}`}>
+          <Link href="/signin" className={`px-2 text-sm whitespace-nowrap text-muted sm:px-3 ${footLink}`}>
             Sign in
           </Link>
-          <ThemeToggle />
-          <LinkButton href="/app" variant="secondary" className="ml-1 !px-4 !text-sm">
+          <ThemeToggle className="max-[359px]:hidden" />
+          <LinkButton href="/app" variant="secondary" className="ml-1 !px-3 !text-sm sm:!px-4">
             Open app
           </LinkButton>
         </nav>
@@ -66,12 +90,12 @@ export default function LandingPage() {
         <section className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-4 pt-10 pb-14 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:gap-16 lg:pt-16 lg:pb-20">
           <div>
             <h1 className="text-[2.75rem] leading-[1.02] font-bold tracking-[-0.04em] text-balance sm:text-6xl lg:text-[4.25rem]">
-              Sing any song. Or make one in your own voice.
+              {SING.headline}
             </h1>
-            <p className="mt-6 max-w-md text-lg leading-relaxed text-muted">Find a song you love and sing along, or turn a thought into a new one. SongMate listens and helps you improve.</p>
+            <p className="mt-6 max-w-md text-lg leading-relaxed text-muted">{SING.intro} SongMate listens and helps you improve.</p>
             <div className="mt-8 flex flex-wrap gap-3">
               <LinkButton href="/app/search" size="lg">
-                <Search className="size-5" aria-hidden /> Find a song
+                <SING.icon className="size-5" aria-hidden /> {SING.action}
               </LinkButton>
               <LinkButton href="/app/create" size="lg" variant="secondary">
                 Create a song
@@ -178,7 +202,7 @@ export default function LandingPage() {
             <p className="mt-4 text-lg text-muted">Free while we&apos;re in early access.</p>
             <div className="mt-8 flex flex-wrap justify-center gap-3">
               <LinkButton href="/app/search" size="lg">
-                Find a song
+                {SING.action}
               </LinkButton>
               <LinkButton href="/app/create" size="lg" variant="secondary">
                 Create a song

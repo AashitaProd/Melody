@@ -108,8 +108,8 @@ test('variant errors: validation, no stems in storage, no shifter, shifter failu
   assert.equal((await variant(1.5)).status, 400);
   assert.equal((await call('POST', '/api/songs/nope/audio/variant', { transpose: 1 })).status, 404);
 
-  // Mock-provider audio lives outside storage.
-  await repo.saveSong(GUEST_USER_ID, { ...song, audio: { instrumental: `${BASE}/api/audio/mock/${song.id}/instrumental.wav` } });
+  // Audio from somewhere else isn't in storage.
+  await repo.saveSong(GUEST_USER_ID, { ...song, audio: { instrumental: 'https://example.com/instrumental.mp3' } });
   const mock = await variant(1);
   assert.equal(mock.status, 409);
   assert.equal(mock.json.error.code, 'no_stored_audio');
@@ -128,6 +128,40 @@ test('variant errors: validation, no stems in storage, no shifter, shifter failu
   assert.equal(f.json.error.code, 'variant_failed');
   // Nothing half-made is stored, so the next request renders again.
   assert.ok(![...failing.storage.objects.keys()].some((k) => k.includes('.k2.')));
+});
+
+test('sample music changes key and speed without a shifter, and can be sought', async () => {
+  const { song, variant, repo, call, app } = await setup();
+  const url = `${BASE}/api/audio/mock/${song.id}/instrumental.wav`;
+  await repo.saveSong(GUEST_USER_ID, { ...song, audio: { instrumental: url, full: url } });
+  assert.equal((await variant(0, 1)).json.audio.instrumental, url);
+  const v = await variant(-3, 0.8);
+  assert.equal(v.status, 200);
+  assert.equal(v.json.audio.instrumental, `${url}?k=-3&t=80`);
+
+  const path = `/api/audio/mock/${song.id}/full.wav`;
+  const get = async (q = '', range?: string) => {
+    const res = await app.request(path + q, { headers: range ? { Range: range } : {} });
+    return { res, bytes: new Uint8Array(await res.arrayBuffer()) };
+  };
+  const full = await get();
+  assert.equal(full.res.headers.get('accept-ranges'), 'bytes');
+  const higher = await get('?k=2');
+  assert.equal(higher.bytes.length, full.bytes.length);
+  assert.notDeepEqual(higher.bytes, full.bytes);
+  const slower = await get('?t=50');
+  assert.ok(Math.abs((slower.bytes.length - 44) / (full.bytes.length - 44) - 2) < 0.01);
+  for (const bad of ['?k=13', '?k=x', '?k=1.5', '?t=10', '?t=900']) assert.equal((await get(bad)).res.status, 400, bad);
+
+  // iPhone Safari asks for the first two bytes before it plays anything.
+  const probe = await get('', 'bytes=0-1');
+  assert.equal(probe.res.status, 206);
+  assert.equal(probe.res.headers.get('content-range'), `bytes 0-1/${full.bytes.length}`);
+  assert.deepEqual(probe.bytes, full.bytes.slice(0, 2));
+  const tail = await get('?k=2', 'bytes=1000-');
+  assert.deepEqual(tail.bytes, higher.bytes.slice(1000));
+  assert.equal((await get('', `bytes=${full.bytes.length}-`)).res.status, 416);
+  assert.equal((await call('POST', `/api/songs/${song.id}/audio/variant`, { transpose: 20 })).status, 400);
 });
 
 test('StemSplitClient.shift posts the track with semitones/tempo and returns the MP3', async () => {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { SESSION_DAYS } from './auth.ts';
 import type { Exercise, Idea, Song, Take, ToolRun, VoiceProfile } from './shared.ts';
 import type { Job } from './jobs.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from './billing.ts';
@@ -16,6 +17,7 @@ export interface User {
   songCredits: number;
   /** UTC day (YYYY-MM-DD) the stored balance belongs to; older balances get the daily top-up. Internal: not sent to clients. */
   creditsDay: string;
+  /** Days in a row with a take or a finished exercise, worked out when the user is read. */
   streakDays: number;
   isGuest: boolean;
 }
@@ -55,6 +57,36 @@ export class EmailTakenError extends Error {
   }
 }
 
+/** The song already has a job that is queued or running. */
+export class ActiveJobError extends Error {
+  constructor(songId: string) {
+    super(`Song ${songId} already has a running job.`);
+  }
+}
+
+/** The job was already done or failed (e.g. given up as stuck), so it can't be changed any more. */
+export class JobFinishedError extends Error {
+  constructor(id: string) {
+    super(`Job ${id} has already finished.`);
+  }
+}
+
+/** The server's day (YYYY-MM-DD) for a moment, like the ones in /api/progress and the coach plan. */
+export const practiceDay = (d: Date) => d.toLocaleDateString('en-CA');
+
+/** Days practised in a row up to `today`. Not having practised yet today doesn't end the streak. */
+export function streakOf(days: Iterable<string>, today: string): number {
+  const practised = new Set(days);
+  const before = (day: string) => new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10);
+  let day = practised.has(today) ? today : before(today);
+  let n = 0;
+  for (; practised.has(day); day = before(day)) n++;
+  return n;
+}
+
+/** Sessions end this long after they were last used. */
+export const sessionExpiry = () => new Date(Date.now() + SESSION_DAYS * 86_400_000);
+
 /**
  * Storage boundary. Every user-owned read and write is scoped by userId; the only unscoped
  * reads are `getSongById` (mock audio, job runner) and jobs, which carry their own userId.
@@ -65,8 +97,21 @@ export interface Repo {
   getUserByEmail(email: string): Promise<UserWithSecret | undefined>;
   /** Throws EmailTakenError when the email is already registered (case-insensitive). */
   createUser(input: { email: string; passwordHash: string; displayName: string }): Promise<User>;
+  /** A private guest account (no email or password). */
+  createGuest(): Promise<User>;
+  /**
+   * Turns a private guest into a full account, keeping its id and everything it owns, and ends its guest
+   * sessions. Undefined when `userId` is not a private guest. Throws EmailTakenError like createUser.
+   */
+  upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }): Promise<User | undefined>;
+  /** Deletes expired sessions, and some private guests nobody can sign in as any more. Returns how many guests. */
+  deleteExpiredGuests(): Promise<number>;
+  /** Adds one to a counter that starts over `windowMs` after its first use. Returns the new count. */
+  countUse(key: string, windowMs: number): Promise<number>;
+  countSongs(userId: string): Promise<number>;
+  countTakes(userId: string): Promise<number>;
   createSession(tokenHash: string, userId: string, expiresAt: Date): Promise<void>;
-  /** The session's user id, if the session exists and has not expired. */
+  /** The session's user id, if the session exists and has not expired. Using a session keeps it going. */
   userIdForSession(tokenHash: string): Promise<string | undefined>;
   deleteSession(tokenHash: string): Promise<void>;
   /** Changes the plan. No endpoint calls this yet: it is the hook for the payment webhook (PLAN.md week 4). */
@@ -111,7 +156,13 @@ export interface Repo {
   setExerciseDone(userId: string, id: string, done: boolean): Promise<Exercise | undefined>;
 
   getJob(id: string): Promise<Job | undefined>;
+  /** Throws ActiveJobError for a new job when the song already has one, JobFinishedError when the job is done or failed. */
   saveJob(job: Job): Promise<Job>;
+  /**
+   * Ends the song's job if nothing has been written to it for `idleMs` (done if its song is ready, else failed), and gives a song left `generating`
+   * with no running job its status back (`ready` if it has audio, else `draft`).
+   */
+  recoverStuckSong(songId: string, idleMs: number, error: string): Promise<void>;
   /** The running/queued job for a song, if any. */
   activeJobForSong(songId: string): Promise<Job | undefined>;
 
@@ -156,9 +207,14 @@ export class MemoryRepo implements Repo {
     for (const t of seed.takes ?? []) this.takes.set(t.id, { userId: GUEST_USER_ID, take: clone(t) });
   }
 
+  private withStreak(u: UserWithSecret): UserWithSecret {
+    const days = [...this.takes.values()].filter((r) => r.userId === u.id).map((r) => practiceDay(new Date(r.take.createdAt)));
+    for (const r of [...this.exercises.values()].flat()) if (r.userId === u.id && r.ex.done) days.push(r.date);
+    return clone({ ...u, streakDays: streakOf(days, practiceDay(this.now())) });
+  }
   private publicUser(u: UserWithSecret): User {
-    const { passwordHash: _, ...rest } = u;
-    return clone(rest);
+    const { passwordHash: _, ...rest } = this.withStreak(u);
+    return rest;
   }
 
   async getUser(id: string) {
@@ -168,7 +224,7 @@ export class MemoryRepo implements Repo {
   async getUserByEmail(email: string) {
     const e = email.toLowerCase();
     const u = [...this.users.values()].find((u) => u.email?.toLowerCase() === e);
-    return u && clone(u);
+    return u && this.withStreak(u);
   }
   async createUser(input: { email: string; passwordHash: string; displayName: string }) {
     if (await this.getUserByEmail(input.email)) throw new EmailTakenError();
@@ -184,12 +240,61 @@ export class MemoryRepo implements Repo {
     this.users.set(u.id, u);
     return this.publicUser(u);
   }
+  async createGuest() {
+    const u: UserWithSecret = {
+      id: randomUUID(),
+      email: null,
+      passwordHash: null,
+      displayName: 'Guest',
+      plan: 'free',
+      songCredits: 3,
+      creditsDay: this.now().toISOString().slice(0, 10),
+      streakDays: 0,
+      isGuest: true,
+    };
+    this.users.set(u.id, u);
+    return this.publicUser(u);
+  }
+  async upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }) {
+    const u = this.users.get(userId);
+    if (!u?.isGuest || userId === GUEST_USER_ID) return undefined;
+    if (await this.getUserByEmail(input.email)) throw new EmailTakenError();
+    Object.assign(u, input, { isGuest: false });
+    for (const [k, s] of this.sessions) if (s.userId === userId) this.sessions.delete(k);
+    return this.publicUser(u);
+  }
+  async deleteExpiredGuests() {
+    const now = new Date();
+    for (const [k, s] of this.sessions) if (s.expiresAt <= now) this.sessions.delete(k);
+    const signedIn = new Set([...this.sessions.values()].map((s) => s.userId));
+    const gone = [...this.users.values()].filter((u) => u.isGuest && u.id !== GUEST_USER_ID && !signedIn.has(u.id)).map((u) => u.id);
+    for (const id of gone) {
+      for (const [k, r] of this.songs) if (r.userId === id) await this.deleteSong(id, k);
+      this.voice.delete(id);
+      this.users.delete(id);
+    }
+    return gone.length;
+  }
+  private uses = new Map<string, { used: number; expiresAt: number }>();
+  async countUse(key: string, windowMs: number) {
+    let u = this.uses.get(key);
+    if (!u || u.expiresAt <= Date.now()) this.uses.set(key, (u = { used: 0, expiresAt: Date.now() + windowMs }));
+    return ++u.used;
+  }
+  async countSongs(userId: string) {
+    return [...this.songs.values()].filter((r) => r.userId === userId).length;
+  }
+  async countTakes(userId: string) {
+    return [...this.takes.values()].filter((r) => r.userId === userId).length;
+  }
   async createSession(tokenHash: string, userId: string, expiresAt: Date) {
     this.sessions.set(tokenHash, { userId, expiresAt });
   }
   async userIdForSession(tokenHash: string) {
     const s = this.sessions.get(tokenHash);
-    return s && s.expiresAt > new Date() ? s.userId : undefined;
+    if (!s || s.expiresAt <= new Date()) return undefined;
+    s.expiresAt = sessionExpiry();
+    return s.userId;
   }
   async deleteSession(tokenHash: string) {
     this.sessions.delete(tokenHash);
@@ -320,8 +425,19 @@ export class MemoryRepo implements Repo {
     return j && clone(j);
   }
   async saveJob(job: Job) {
+    const active = (j: Job) => j.status === 'queued' || j.status === 'running';
+    const old = this.jobs.get(job.id);
+    if (old && !active(old)) throw new JobFinishedError(job.id);
+    if (!old && active(job) && (await this.activeJobForSong(job.songId))) throw new ActiveJobError(job.songId);
     this.jobs.set(job.id, clone(job));
     return clone(job);
+  }
+  async recoverStuckSong(songId: string, idleMs: number, error: string) {
+    const running = [...this.jobs.values()].filter((j) => j.songId === songId && (j.status === 'queued' || j.status === 'running'));
+    const stuck = running.filter((j) => Date.parse(j.updatedAt) < Date.now() - idleMs);
+    const song = this.songs.get(songId)?.song;
+    for (const j of stuck) Object.assign(j, song?.status === 'ready' ? { status: 'done', step: 'done', progress: 100 } : { status: 'failed', error });
+    if (stuck.length === running.length && song?.status === 'generating') song.status = song.audio?.full || song.audio?.instrumental ? 'ready' : 'draft';
   }
   async activeJobForSong(songId: string) {
     const j = [...this.jobs.values()].find((j) => j.songId === songId && (j.status === 'queued' || j.status === 'running'));

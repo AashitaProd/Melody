@@ -30,8 +30,10 @@ function stepsFor(song: Song): Step[] {
     ];
   const steps = [
     { id: "composing", label: "Composing music", sub: "Instrumental in your key" },
-    { id: "recording_voices", label: "Recording AI voices", sub: "Male + female guide vocals" },
-    { id: "splitting_parts", label: "Splitting parts", sub: "One vocal track per part" },
+    song.isDuet
+      ? { id: "recording_voices", label: "Recording AI voices", sub: "Male + female guide vocals" }
+      : { id: "recording_voices", label: "Recording AI voice", sub: "A guide vocal to sing along with" },
+    { id: "splitting_parts", label: "Splitting parts", sub: song.isDuet ? "One vocal track per part" : "Vocals and music on their own tracks" },
   ];
   if (song.ownVoice) steps.push({ id: "converting_voice", label: "Singing it in your voice", sub: "Using your voice recording" });
   return steps;

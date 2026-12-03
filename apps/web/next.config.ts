@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  transpilePackages: ["@songmate/shared"],
+  transpilePackages: ["@songmate/shared", "api"],
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

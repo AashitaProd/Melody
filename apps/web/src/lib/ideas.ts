@@ -412,7 +412,11 @@ const locked = (fn: () => Promise<void>): Promise<unknown> => (navigator.locks ?
 async function syncOnce() {
   try {
     const owner = await syncOwner();
-    if (!owner) return;
+    if (!owner) {
+      // A guest's ideas are only kept here: there is nothing to fetch.
+      server ??= new Map();
+      return;
+    }
     await locked(async () => {
       adoptGuestIdeas(owner);
       if (locals(owner).some((r) => r.deleted || r.sent?.length)) await pull(owner); // what did the server get?

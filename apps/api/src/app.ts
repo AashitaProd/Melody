@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
@@ -7,9 +7,9 @@ import { z } from 'zod';
 import { bestTranspose, buildLines, newSong, relayoutSong, scoreTake, transposeKey } from './shared.ts';
 import type { CreateSongInput, Exercise, ProgressPoint, Song, VoiceProfile } from './shared.ts';
 import type { Config } from './config.ts';
-import { EmailTakenError, GUEST_USER_ID } from './repo.ts';
+import { EmailTakenError, GUEST_USER_ID, sessionExpiry } from './repo.ts';
 import type { Repo, StoredTake, User } from './repo.ts';
-import { hashPassword, hashToken, newSessionToken, SESSION_DAYS, verifyPassword } from './auth.ts';
+import { hashPassword, hashToken, newSessionToken, NO_PASSWORD_HASH, verifyPassword } from './auth.ts';
 import type { JobRunner } from './jobs.ts';
 import type { AiService, LyricsDraft } from './ai/service.ts';
 import type { Transcriber } from './ai/transcribe.ts';
@@ -18,13 +18,14 @@ import { collectTrickySpots } from './coach.ts';
 import { HttpError, notFound } from './errors.ts';
 import { analyzeVoice, NotEnoughVoiceError } from './voice.ts';
 import { billingDay, billingInfo, effectiveCredits, IDEMPOTENCY_KEY, OutOfCreditsError, outOfCreditsError } from './billing.ts';
+import { mockVariantUrls } from './music/mock.ts';
 import { renderMockTrack } from './music/synth.ts';
 import type { MockTrack } from './music/synth.ts';
-import { AUDIO_TYPES, baseContentType, isValidKey, MEDIA_ROUTE_PREFIX, MemoryStorage } from './storage/storage.ts';
-import type { AudioStorage } from './storage/storage.ts';
+import { AUDIO_TYPES, baseContentType, isValidKey, MEDIA_ROUTE_PREFIX, MemoryStorage, StorageFullError } from './storage/storage.ts';
+import type { AudioStorage, PutOptions } from './storage/storage.ts';
 import { songAudioPrefix } from './music/acestep.ts';
 import { listSamples } from './music/style-samples.ts';
-import { NoStoredAudioError, roundTempo } from './music/variants.ts';
+import { NoStoredAudioError, roundTempo, TEMPO_MAX, TEMPO_MIN, TRANSPOSE_RANGE } from './music/variants.ts';
 import type { StemVariants } from './music/variants.ts';
 import type { CatalogService } from './catalog/service.ts';
 import { toolRoutes } from './tools/routes.ts';
@@ -74,12 +75,27 @@ export interface AppDeps {
   maxToolBytes?: number;
   /** Catalog search and import (yt-dlp + stem-split). Unset: the catalog routes answer 503. */
   catalog?: CatalogService;
+  /**
+   * Public servers: each visitor gets their own guest account (POST /api/auth/guest) with a copy of the
+   * demo songs, and requests without a token are refused. Unset: no token means the one shared guest.
+   */
+  privateGuests?: { demoSongs: Song[]; audioFor: (song: Song) => Song['audio'] };
+  /** The visitor's address, as the host reports it: limits sign-ins and new guests per address. Unset: no such limits. */
+  clientIp?: (headers: Headers) => string | undefined;
+  /** The most songs and takes one user can keep. Unset: no limit. */
+  maxPerUser?: { songs: number; takes: number };
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+/** Reachable without a token on private-guest servers: signing in, and audio that players load by its unguessable URL. */
+const OPEN_PATH = /^\/api\/(auth\/(signup|login|logout|guest)\/?$|audio\/mock\/|media\/)/;
+const SIGNUP_PATH = /^\/api\/auth\/signup\/?$/;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 /** The largest saved Create form: far more than one idea needs, with all its lyrics. */
 const MAX_IDEA_BYTES = 256 * 1024;
+/** POST /api/coach/plan: many small objects cost far more memory parsed than sent, and a real plan request is small. */
+const MAX_PLAN_BODY_BYTES = 512 * 1024;
+const COACH_PLAN_PATH = /^\/api\/coach\/plan\/?$/;
 const DEFAULT_MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 /** A whole song as WAV: 9 minutes at CD quality. */
 const DEFAULT_MAX_TOOL_BYTES = 100 * 1024 * 1024;
@@ -151,7 +167,7 @@ function bearer(c: Context): string | undefined {
 
 export function createApp(deps: AppDeps) {
   const { repo, ai, jobs } = deps;
-  const storage = deps.storage ?? new MemoryStorage(`http://localhost${MEDIA_ROUTE_PREFIX.replace(/\/$/, '')}`);
+  const storage: AudioStorage = deps.storage ?? new MemoryStorage(`http://localhost${MEDIA_ROUTE_PREFIX.replace(/\/$/, '')}`);
   const maxAudioBytes = deps.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES;
   const audioMb = Math.round((maxAudioBytes / 1024 / 1024) * 10) / 10;
   const maxToolBytes = deps.maxToolBytes ?? DEFAULT_MAX_TOOL_BYTES;
@@ -188,7 +204,15 @@ export function createApp(deps: AppDeps) {
       throw tooLarge('The file', maxToolBytes);
     },
   });
-  app.use('/api/*', (c, next) => (TOOL_UPLOAD_PATH.test(c.req.path) ? toolLimit(c, next) : isAudioUploadPath(c.req.path) ? audioLimit(c, next) : jsonLimit(c, next)));
+  const planLimit = bodyLimit({
+    maxSize: MAX_PLAN_BODY_BYTES,
+    onError: () => {
+      throw new HttpError(413, 'payload_too_large', 'Request body is larger than 512 KB.');
+    },
+  });
+  app.use('/api/*', (c, next) =>
+    (TOOL_UPLOAD_PATH.test(c.req.path) ? toolLimit : isAudioUploadPath(c.req.path) ? audioLimit : COACH_PLAN_PATH.test(c.req.path) ? planLimit : jsonLimit)(c, next),
+  );
 
   app.onError((err, c) => {
     if (err instanceof z.ZodError) {
@@ -204,6 +228,10 @@ export function createApp(deps: AppDeps) {
       for (const [k, v] of Object.entries(err.headers ?? {})) c.header(k, v);
       return c.json({ error: { code: err.code, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) } }, err.status);
     }
+    // Characters Postgres can't store (NUL).
+    if (['22021', '22P05'].includes((err as { code?: string }).code ?? '')) {
+      return c.json({ error: { code: 'validation_error', message: 'Some of that text contains characters we can’t store.' } }, 400);
+    }
     console.error('[api] unhandled error', err);
     return c.json({ error: { code: 'internal', message: 'Something went wrong.' } }, 500);
   });
@@ -214,12 +242,20 @@ export function createApp(deps: AppDeps) {
   app.use('/api/*', async (c, next) => {
     const token = bearer(c);
     if (!token) {
+      if (deps.privateGuests && !OPEN_PATH.test(c.req.path)) throw new HttpError(401, 'sign_in_required', 'Please sign in or continue as a guest.');
       c.set('userId', GUEST_USER_ID);
       return next();
     }
     const tokenHash = hashToken(token);
     const userId = await repo.userIdForSession(tokenHash);
-    if (!userId) throw new HttpError(401, 'invalid_token', 'Your session has expired. Please sign in again.');
+    if (!userId) {
+      // Creating an account needs no session, so a dead one must not get in the way.
+      if (SIGNUP_PATH.test(c.req.path)) {
+        c.set('userId', GUEST_USER_ID);
+        return next();
+      }
+      throw new HttpError(401, 'invalid_token', 'Your session has expired. Please sign in again.');
+    }
     c.set('userId', userId);
     c.set('tokenHash', tokenHash);
     return next();
@@ -230,7 +266,7 @@ export function createApp(deps: AppDeps) {
   const getSongOr404 = async (c: Context<Env>, id: string) => {
     const song = await repo.getSong(uid(c), id);
     if (!song) throw notFound('Song', id);
-    return song;
+    return jobs.refresh(uid(c), song);
   };
 
   /** Best-effort removal of uploaded audio (only URLs this storage issued). */
@@ -289,10 +325,16 @@ export function createApp(deps: AppDeps) {
   };
 
   /** storage.put, with storage failures as a 502 the client can retry. */
-  const storeAudio = async (key: string, bytes: Uint8Array, type: string) => {
+  const storeAudio = async (key: string, bytes: Uint8Array, type: string, opts: PutOptions) => {
     try {
-      return await storage.put(key, bytes, type);
+      return await storage.put(key, bytes, type, opts);
     } catch (err) {
+      if (err instanceof StorageFullError) {
+        if (err.scope === 'user') throw new HttpError(413, 'storage_full', `Your recordings have used all ${Math.round(err.limitBytes / 1024 / 1024)} MB of your space. Delete a song you no longer need to make room.`);
+        if (err.scope === 'day') throw new HttpError(429, 'upload_limit', 'You’ve saved a lot of recordings today. Your score is saved; new recordings can be kept again tomorrow.');
+        console.error('[storage] full:', err.message);
+        throw new HttpError(507, 'storage_full', 'SongMate has no room for new recordings right now. Your score is saved.');
+      }
       console.error('[storage] upload failed:', err instanceof Error ? err.message : err);
       throw new HttpError(502, 'storage_error', 'Could not save the recording. Please try again.');
     }
@@ -308,8 +350,17 @@ export function createApp(deps: AppDeps) {
 
   const startSession = async (user: User) => {
     const { token, tokenHash } = newSessionToken();
-    await repo.createSession(tokenHash, user.id, new Date(Date.now() + SESSION_DAYS * 86_400_000));
+    await repo.createSession(tokenHash, user.id, sessionExpiry());
     return { token, user: publicUser(user) };
+  };
+
+  /** At most `max` of `what` per hour from one address (IPv6: one network). */
+  const limitPerAddress = async (c: Context<Env>, what: string, max: number) => {
+    const ip = deps.clientIp?.(c.req.raw.headers);
+    if (!ip) return;
+    const net = ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+    const used = await repo.countUse(`${what}:${createHash('sha256').update(net).digest('hex')}`, 3_600_000);
+    if (used > max) throw new HttpError(429, 'too_many_requests', 'Too many tries from your network. Please try again in an hour.');
   };
 
   const currentUser = async (c: Context<Env>) => {
@@ -324,8 +375,11 @@ export function createApp(deps: AppDeps) {
 
   app.post('/api/auth/signup', async (c) => {
     const b = await body(c, SignupBodySchema);
+    await limitPerAddress(c, 'signup', 30);
+    const account = { email: b.email, passwordHash: await hashPassword(b.password), displayName: b.displayName ?? b.email.split('@')[0] };
     try {
-      const user = await repo.createUser({ email: b.email, passwordHash: await hashPassword(b.password), displayName: b.displayName ?? b.email.split('@')[0] });
+      // A visitor on their own guest account keeps it, with its songs and takes.
+      const user = (c.get('tokenHash') && (await repo.upgradeGuest(uid(c), account))) || (await repo.createUser(account));
       return c.json(await startSession(user), 201);
     } catch (err) {
       if (err instanceof EmailTakenError) throw new HttpError(409, 'email_taken', err.message);
@@ -335,13 +389,30 @@ export function createApp(deps: AppDeps) {
 
   app.post('/api/auth/login', async (c) => {
     const b = await body(c, LoginBodySchema);
+    await limitPerAddress(c, 'login', 60);
     const found = await repo.getUserByEmail(b.email);
     // Same message for unknown email and wrong password, so accounts can't be probed.
-    if (!found || !(await verifyPassword(b.password, found.passwordHash))) {
+    const matches = await verifyPassword(b.password, found?.passwordHash ?? NO_PASSWORD_HASH);
+    if (!found || !matches) {
       throw new HttpError(401, 'invalid_credentials', 'That email and password don’t match.');
     }
     const { passwordHash: _, ...user } = found;
     return c.json(await startSession(user));
+  });
+
+  // A private guest account for this visitor (404 on servers with the one shared guest).
+  app.post('/api/auth/guest', async (c) => {
+    const guests = deps.privateGuests;
+    if (!guests) throw new HttpError(404, 'not_found', 'Guest accounts are not available on this server.');
+    await limitPerAddress(c, 'guest', 60);
+    await repo.deleteExpiredGuests().catch((err) => console.warn('[guests] cleanup failed:', err instanceof Error ? err.message : err));
+    const user = await repo.createGuest();
+    for (const demo of guests.demoSongs) {
+      const id = `song-${randomUUID()}`;
+      const song: Song = { ...demo, id, lines: demo.lines.map((l, i) => ({ ...l, id: `${id}-l${i}` })) };
+      await repo.saveSong(user.id, { ...song, audio: guests.audioFor(song) });
+    }
+    return c.json(await startSession(user), 201);
   });
 
   app.post('/api/auth/logout', async (c) => {
@@ -382,14 +453,18 @@ export function createApp(deps: AppDeps) {
     const profile = await repo.getVoiceProfile(uid(c));
     if (!profile) throw noVoiceProfile();
     const { bytes, type, ext } = await readAudioUpload(c);
-    const url = await storeAudio(`consent/${uid(c)}-${Date.now().toString(36)}.${ext}`, bytes, type);
+    const old = isOwnConsentAudio(uid(c), profile.consentAudioUrl) ? storage.keyForUrl(profile.consentAudioUrl) : undefined;
+    const url = await storeAudio(`consent/${uid(c)}-${Date.now().toString(36)}.${ext}`, bytes, type, { userId: uid(c), replaces: old });
     // Re-read so a profile re-saved during the upload isn't overwritten with stale fields.
     const current = await repo.getVoiceProfile(uid(c));
     if (!current) {
       await deleteStoredAudio([url]); // the profile was deleted meanwhile
       throw noVoiceProfile();
     }
-    const saved = await repo.saveVoiceProfile(uid(c), { ...current, consentAudioUrl: url });
+    const saved = await repo.saveVoiceProfile(uid(c), { ...current, consentAudioUrl: url }).catch(async (err) => {
+      await deleteStoredAudio([url]);
+      throw err;
+    });
     if (current.consentAudioUrl !== url && isOwnConsentAudio(uid(c), current.consentAudioUrl)) await deleteStoredAudio([current.consentAudioUrl]);
     return c.json(saved);
   };
@@ -442,6 +517,9 @@ export function createApp(deps: AppDeps) {
       const prev = await repo.songForIdempotencyKey(uid(c), key);
       if (prev) return replay(prev.songId);
     }
+    if (deps.maxPerUser && (await repo.countSongs(uid(c))) >= deps.maxPerUser.songs) {
+      throw new HttpError(409, 'too_many_songs', `You have ${deps.maxPerUser.songs} songs, the most we can keep. Delete one you no longer need to make a new one.`);
+    }
     // Check before paying for the AI call; the atomic spend below is what actually enforces it.
     const before = billingInfo(await currentUser(c), now());
     if (!before.canCreateSong) throw outOfCreditsError(before);
@@ -476,7 +554,7 @@ export function createApp(deps: AppDeps) {
     return c.json({ text });
   });
 
-  app.get('/api/songs', async (c) => c.json(await repo.listSongs(uid(c))));
+  app.get('/api/songs', async (c) => c.json(await Promise.all((await repo.listSongs(uid(c))).map((s) => jobs.refresh(uid(c), s)))));
 
   app.get('/api/songs/:id', async (c) => c.json(await getSongOr404(c, c.req.param('id'))));
 
@@ -497,6 +575,8 @@ export function createApp(deps: AppDeps) {
     const song = await getSongOr404(c, c.req.param('id'));
     const { transpose, tempo } = await body(c, AudioVariantBodySchema);
     if (song.status !== 'ready' || !song.audio?.instrumental) throw new HttpError(409, 'no_audio', 'This song has no generated music yet.');
+    const mock = mockVariantUrls(song, transpose, roundTempo(tempo));
+    if (mock) return c.json({ transpose, tempo: roundTempo(tempo), audio: mock });
     const variants = deps.stemVariants;
     if (!variants) throw new HttpError(503, 'variants_unavailable', 'Changing the key of the generated music is not available on this server.');
     try {
@@ -615,8 +695,26 @@ export function createApp(deps: AppDeps) {
     // Unscoped on purpose: audio players fetch these URLs without the bearer token.
     const song = await repo.getSongById(c.req.param('songId'));
     if (!song) throw notFound('Song', c.req.param('songId'));
-    const wav = renderMockTrack(song, m[1] as MockTrack);
-    return c.body(wav, 200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-cache', 'Content-Length': String(wav.byteLength) });
+    const num = (name: string, fallback: number, min: number, max: number) => {
+      const raw = c.req.query(name);
+      if (raw === undefined) return fallback;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < min || n > max) throw new HttpError(400, 'validation_error', `"${name}" must be a whole number from ${min} to ${max}.`);
+      return n;
+    };
+    const transpose = num('k', 0, -TRANSPOSE_RANGE, TRANSPOSE_RANGE);
+    const tempo = num('t', 100, TEMPO_MIN * 100, TEMPO_MAX * 100) / 100;
+    const wav = renderMockTrack(song, m[1] as MockTrack, transpose, tempo);
+    // iPhone Safari only plays audio from servers that answer byte ranges.
+    const size = wav.byteLength;
+    const headers = { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-cache', 'Accept-Ranges': 'bytes' };
+    const range = parseRange(c.req.header('Range'), size);
+    if (range === 'invalid') return c.body(null, 416, { ...headers, 'Content-Range': `bytes */${size}` });
+    if (range) {
+      const part = wav.subarray(range.start, range.end + 1);
+      return c.body(part, 206, { ...headers, 'Content-Range': `bytes ${range.start}-${range.end}/${size}`, 'Content-Length': String(part.byteLength) });
+    }
+    return c.body(wav, 200, { ...headers, 'Content-Length': String(size) });
   });
 
   // Stored uploads (take audio under takes/, voice-test consent recordings under consent/). Unscoped like the
@@ -630,12 +728,13 @@ export function createApp(deps: AppDeps) {
       throw notFound('File', c.req.path);
     }
     if (!isValidKey(key)) throw notFound('File', key);
-    const obj = await storage.get(key);
-    if (!obj) throw notFound('File', key);
-    const bytes = obj.bytes as Uint8Array<ArrayBuffer>;
-    const size = bytes.byteLength;
+    const head = c.req.header('Range') && storage.getPart ? await storage.head?.(key) : undefined;
+    const obj = head ? undefined : await storage.get(key);
+    const info = head ?? (obj && { size: obj.bytes.byteLength, contentType: obj.contentType });
+    if (!info) throw notFound('File', key);
+    const size = info.size;
     const headers: Record<string, string> = {
-      'Content-Type': obj.contentType,
+      'Content-Type': info.contentType,
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=31536000, immutable',
       'X-Content-Type-Options': 'nosniff',
@@ -643,10 +742,13 @@ export function createApp(deps: AppDeps) {
     const range = parseRange(c.req.header('Range'), size);
     if (range === 'invalid') return c.body(null, 416, { ...headers, 'Content-Range': `bytes */${size}` });
     if (range) {
-      const part = bytes.subarray(range.start, range.end + 1);
+      const part = (obj ? obj.bytes.subarray(range.start, range.end + 1) : await storage.getPart?.(key, range.start, range.end)) as Uint8Array<ArrayBuffer> | undefined;
+      if (!part) throw notFound('File', key); // deleted meanwhile
       return c.body(part, 206, { ...headers, 'Content-Range': `bytes ${range.start}-${range.end}/${size}`, 'Content-Length': String(part.byteLength) });
     }
-    return c.body(bytes, 200, { ...headers, 'Content-Length': String(size) });
+    const all = (obj ?? (await storage.get(key)))?.bytes as Uint8Array<ArrayBuffer> | undefined;
+    if (!all) throw notFound('File', key);
+    return c.body(all, 200, { ...headers, 'Content-Length': String(all.byteLength) });
   });
 
   // Short sung clips to listen to while choosing a style; only the ones that exist.
@@ -677,6 +779,9 @@ export function createApp(deps: AppDeps) {
   app.post('/api/takes', async (c) => {
     const b = await body(c, CreateTakeBodySchema);
     const song = await getSongOr404(c, b.songId);
+    if (deps.maxPerUser && (await repo.countTakes(uid(c))) >= deps.maxPerUser.takes) {
+      throw new HttpError(409, 'too_many_takes', `You have ${deps.maxPerUser.takes} takes, the most we can keep. Delete a song you no longer need to make room.`);
+    }
     const voiceProfile = b.voiceProfile ?? (await repo.getVoiceProfile(uid(c)));
     const score = scoreTake(song.lines, b.samples, b.choice, b.transpose);
     try {
@@ -729,9 +834,19 @@ export function createApp(deps: AppDeps) {
     if (!take) throw notFound('Take', c.req.param('id')!);
     const { bytes, type, ext } = await readAudioUpload(c);
     // A fresh key per upload, so replaced audio never hits a stale cache.
-    const url = await storeAudio(`takes/${take.id}-${Date.now().toString(36)}.${ext}`, bytes, type);
-    const saved = await repo.saveTake(uid(c), { ...take, audioUrl: url });
-    if (take.audioUrl !== url && isOwnTakeAudio(take.id, take.audioUrl)) await deleteStoredAudio([take.audioUrl]);
+    const old = isOwnTakeAudio(take.id, take.audioUrl) ? storage.keyForUrl(take.audioUrl) : undefined;
+    const url = await storeAudio(`takes/${take.id}-${Date.now().toString(36)}.${ext}`, bytes, type, { userId: uid(c), replaces: old });
+    // Re-read: the song (and this take) may have been deleted during the upload.
+    const current = await repo.getTake(uid(c), take.id);
+    if (!current) {
+      await deleteStoredAudio([url]);
+      throw notFound('Take', take.id);
+    }
+    const saved = await repo.saveTake(uid(c), { ...current, audioUrl: url }).catch(async (err) => {
+      await deleteStoredAudio([url]);
+      throw err;
+    });
+    if (current.audioUrl !== url && isOwnTakeAudio(take.id, current.audioUrl)) await deleteStoredAudio([current.audioUrl]);
     return c.json(saved);
   };
   app.put('/api/takes/:id/audio', uploadTakeAudio);

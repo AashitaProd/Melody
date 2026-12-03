@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { signIn, useMe, useToken } from "@/lib/data";
+import { safeNext } from "@/lib/safeNext";
 import { InlineError } from "@/components/ApiState";
 import { Logo } from "@/components/brand";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -13,10 +14,6 @@ import { Button } from "@/components/ui";
 
 type Mode = "login" | "signup";
 
-/** Only same-site paths, so `?next=` can't send people to another origin. */
-function safeNext(next?: string) {
-  return next && next.startsWith("/") && !next.startsWith("//") ? next : "/app";
-}
 
 const inputClass =
   "mt-2 h-13 w-full rounded-[14px] border-[1.5px] border-transparent bg-card px-4 text-base text-fg transition-colors placeholder:text-faint hover:bg-card-hover focus:border-accent focus:bg-card focus:outline-none";
@@ -51,7 +48,7 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
         mode === "signup"
           ? await api.signup({ email: em, password, ...(displayName.trim() ? { displayName: displayName.trim() } : {}) })
           : await api.login({ email: em, password });
-      signIn(auth);
+      signIn(auth, mode === "signup");
       router.push(dest);
     } catch (err) {
       setError(err);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { LyricLine, Song } from './shared.ts';
+import { ActiveJobError, JobFinishedError } from './repo.ts';
 import type { Repo } from './repo.ts';
 import type { GenerationProgress, GenerationStep, MusicProvider } from './music/provider.ts';
 
@@ -52,11 +53,16 @@ function withTimes(lines: LyricLine[], timed: LyricLine[] = []): LyricLine[] {
     return t ? { ...l, startMs: t.startMs, endMs: t.endMs, notes: t.notes } : l;
   });
 }
+const STUCK_MESSAGE = 'Making the music took too long. Please try again.';
 
 export class JobRunner {
   constructor(
     private repo: Repo,
     private provider: MusicProvider,
+    /** Told about work that outlives its request, so serverless hosts don't stop it. */
+    private background: (work: Promise<unknown>) => void = () => {},
+    /** Give up on jobs that have reported nothing for this long (serverless hosts can stop one midway). Unset: never. */
+    private staleAfterMs?: number,
   ) {}
 
   /**
@@ -78,7 +84,7 @@ export class JobRunner {
       updatedAt: now,
     };
     await this.repo.saveJob(job);
-    void this.runImport(job, task);
+    this.background(this.runImport(job, task));
     return job;
   }
 
@@ -117,6 +123,11 @@ export class JobRunner {
 
   /** Starts generation for a song (or returns the job already running for it). */
   async startGeneration(userId: string, song: Song): Promise<{ job: Job; existing: boolean }> {
+    if (this.staleAfterMs !== undefined) {
+      // Whatever the song's status: a job can also die after its song was saved as ready.
+      await this.repo.recoverStuckSong(song.id, this.staleAfterMs, STUCK_MESSAGE);
+      song = (await this.repo.getSong(userId, song.id)) ?? song;
+    }
     const running = await this.repo.activeJobForSong(song.id);
     if (running) return { job: running, existing: true };
 
@@ -132,10 +143,24 @@ export class JobRunner {
       createdAt: now,
       updatedAt: now,
     };
-    await this.repo.saveJob(job);
+    try {
+      await this.repo.saveJob(job);
+    } catch (err) {
+      // Another request started it at the same moment: join that one.
+      const other = err instanceof ActiveJobError ? await this.repo.activeJobForSong(song.id) : undefined;
+      if (other) return { job: other, existing: true };
+      throw err;
+    }
     await this.repo.saveSong(userId, { ...song, status: 'generating' });
-    void this.run(job, song);
+    this.background(this.run(job, song));
     return { job, existing: false };
+  }
+
+  /** The song, freed first if it is stuck on a job that died. */
+  async refresh(userId: string, song: Song): Promise<Song> {
+    if (song.status !== 'generating' || this.staleAfterMs === undefined) return song;
+    await this.repo.recoverStuckSong(song.id, this.staleAfterMs, STUCK_MESSAGE);
+    return (await this.repo.getSong(userId, song.id)) ?? song;
   }
 
   private async update(job: Job, patch: Partial<Job>) {
@@ -144,6 +169,7 @@ export class JobRunner {
   }
 
   private async run(job: Job, song: Song) {
+    let saved = false;
     try {
       await this.update(job, { status: 'running' });
       const voiceReferenceUrl = song.ownVoice ? (await this.repo.getVoiceProfile(job.userId))?.consentAudioUrl : undefined;
@@ -152,25 +178,40 @@ export class JobRunner {
         (p) => this.update(job, { step: p.step, progress: Math.round(Math.max(job.progress, Math.min(99, p.progress))) }),
         { voiceReferenceUrl },
       );
+      await this.update(job, { progress: 99 }); // throws if the job was given up meanwhile
       // Re-read: the song may have been edited while generating; keep the latest fields.
       const latest = await this.repo.getSong(job.userId, song.id);
       if (!latest) return; // deleted while generating (its job row went with it)
       await this.repo.saveSong(job.userId, { ...latest, status: 'ready', audio, lines: withTimes(latest.lines, lines) });
+      saved = true;
       await this.update(job, { status: 'done', step: 'done', progress: 100 });
     } catch (err) {
+      if (err instanceof JobFinishedError) return; // given up as stuck: the song may have a newer job by now
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[jobs] ${job.id} failed:`, message);
-      const latest = await this.repo.getSong(job.userId, song.id);
-      if (!latest) return;
-      await this.repo.saveSong(job.userId, { ...latest, status: song.audio ? 'ready' : 'draft' });
-      await this.update(job, { status: 'failed', error: message });
+      try {
+        // The song is there: only this last write is missing.
+        if (saved) return await this.update(job, { status: 'done', step: 'done', progress: 100 });
+        const latest = await this.repo.getSong(job.userId, song.id);
+        if (!latest) return;
+        // The job first: if it was given up meanwhile, the song may have a newer one and is left alone.
+        await this.update(job, { status: 'failed', error: message });
+        await this.repo.saveSong(job.userId, { ...latest, status: song.audio ? 'ready' : 'draft' });
+      } catch (err) {
+        if (!(err instanceof JobFinishedError)) console.error(`[jobs] ${job.id} could not be ended:`, err instanceof Error ? err.message : err);
+      }
     }
   }
 
   /** The job as its owner sees it; undefined for unknown ids and other users' jobs. */
   async view(userId: string, id: string): Promise<JobView | undefined> {
-    const job = await this.repo.getJob(id);
+    let job = await this.repo.getJob(id);
     if (!job || job.userId !== userId) return undefined;
+    const active = job.status === 'queued' || job.status === 'running';
+    if (active && this.staleAfterMs !== undefined && Date.parse(job.updatedAt) < Date.now() - this.staleAfterMs) {
+      await this.repo.recoverStuckSong(job.songId, this.staleAfterMs, STUCK_MESSAGE);
+      job = (await this.repo.getJob(id)) ?? job;
+    }
     const view: JobView = { id: job.id, songId: job.songId, status: job.status, progress: job.progress, step: job.step };
     if (job.error) view.error = job.error;
     if (job.status === 'done') view.song = await this.repo.getSong(userId, job.songId);

@@ -18,6 +18,12 @@ export async function migrate(pool: pg.Pool, log: (msg: string) => void = consol
       if (done.has(name)) continue;
       await client.query('begin');
       try {
+        // Two builds at once: the second waits here, then finds the migration done.
+        await client.query("select pg_advisory_xact_lock(hashtext('songmate:migrate'))");
+        if ((await client.query('select 1 from schema_migrations where name = $1', [name])).rowCount) {
+          await client.query('commit');
+          continue;
+        }
         await client.query(readFileSync(join(MIGRATIONS_DIR, name), 'utf8'));
         await client.query('insert into schema_migrations (name) values ($1)', [name]);
         await client.query('commit');

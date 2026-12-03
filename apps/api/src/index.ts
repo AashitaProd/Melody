@@ -90,7 +90,7 @@ const jobs = new JobRunner(repo, provider);
 // Catalog songs (PRIVATE TESTING ONLY: YouTube downloads break its terms and copyright). Needs the
 // stem splitter for stems + vocal pitch, and yt-dlp + ffmpeg on this machine.
 function makeCatalog() {
-  if (!stemSplit) return undefined;
+  if (!stemSplit || !config.catalogEnabled) return undefined;
   const cc = loadCatalogConfig();
   const ytdlp = new YtDlp({ bin: cc.ytDlpPath });
   const importer = new CatalogImporter({
@@ -122,8 +122,16 @@ const app = createApp({
   stemVariants,
   tools,
   canSplitFour: stemSplit ? () => stemSplit.canSplitFour() : undefined,
+  // Same protections as the serverless app. X-Real-IP comes from the proxy (nginx overwrites it), and the
+  // server must listen only where that proxy can reach it.
+  ...(config.publicServer && {
+    privateGuests: { demoSongs: mockSongs, audioFor: (song) => mockAudioUrls(config.publicBaseUrl, song) },
+    clientIp: (headers) => headers.get('x-real-ip') ?? undefined,
+    maxPerUser: { songs: 50, takes: 500 },
+  }),
 });
 
-serve({ fetch: app.fetch, port: config.port }, (info) => {
+// HOST=127.0.0.1 behind a proxy; unset: all interfaces (phones on the LAN in development).
+serve({ fetch: app.fetch, port: config.port, hostname: process.env.HOST || undefined }, (info) => {
   console.log(`SongMate API on http://localhost:${info.port}  (AI: ${ai instanceof LiveAi ? `live/${ai.provider}` : ai.mode}, music: ${provider.name}, storage: ${storage}, audio: ${audioStorage.name}, seed: ${config.seedDemoData}, billing: ${config.billingEnabled ? 'on' : 'off (all free)'}, catalog: ${catalog ? 'on (private testing)' : 'off'})`);
 });

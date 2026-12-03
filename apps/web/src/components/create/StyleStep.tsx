@@ -4,6 +4,7 @@ import { INSTRUMENTS, RHYTHMS, type Instrument, type SongLyrics } from "@songmat
 import { LIMITS } from "@/lib/lyrics";
 import { cap, INSTRUMENT_LABEL, RHYTHM_LABEL } from "@/lib/songs";
 import { Button, Card, Chip, Field, Segmented } from "@/components/ui";
+import { SITE_WITHOUT_OWN_VOICE } from "@/components/catalog/available";
 import { ChipRow, OwnVoiceTile } from "./parts";
 import { StylePicker } from "./StylePicker";
 import { isGhazal, type CreateForm } from "./useCreateForm";
@@ -78,7 +79,7 @@ export function StyleStep({
           })}
         </div>
       </Field>
-      <OwnVoiceTile value={form.ownVoice} {...ownVoice} onChange={(v) => onChange({ ownVoice: v })} />
+      {!SITE_WITHOUT_OWN_VOICE && <OwnVoiceTile value={form.ownVoice} {...ownVoice} onChange={(v) => onChange({ ownVoice: v })} />}
     </div>
   );
 }

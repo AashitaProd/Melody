@@ -2,8 +2,9 @@
  * Typed client for the SongMate API (apps/api). One place for the base URL, the bearer
  * token, JSON handling and the `{ error: { code, message, details? } }` error shape.
  *
- * Every call runs in the browser: the token lives in localStorage, and with no token the
- * server falls back to its shared guest user, so the app works without signing in.
+ * Every call runs in the browser: the token lives in localStorage. With no token, public servers
+ * give the visitor a guest account of their own and local ones use one shared guest user, so the
+ * app works without signing in.
  */
 import type {
   CatalogHit,
@@ -26,7 +27,8 @@ import type {
   VoiceType,
 } from "@songmate/shared";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8787").replace(/\/+$/, "");
+/** Unset: the API on this computer in development, this site's own /api in production builds. */
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === "production" ? "" : "http://localhost:8787")).replace(/\/+$/, "");
 
 // ---------- errors ----------
 
@@ -88,43 +90,80 @@ export function newIdempotencyKey(): string {
 
 const TOKEN_KEY = "songmate:token";
 const tokenListeners = new Set<() => void>();
-let tokenCache: string | null | undefined;
+const otherTabListeners = new Set<() => void>();
+/** Used instead of localStorage when it's blocked (private mode): the token then lives in this tab only. */
+let memoryToken: string | null = null;
+let storageBlocked = false;
+/** The token this tab last acted on, to notice a sign-in or sign-out in another tab. */
+let seenToken: string | null | undefined;
+let watching = false;
 
+/** Read from localStorage every time, so all open tabs always use the same account. */
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  if (tokenCache === undefined) {
+  let token = memoryToken;
+  if (!storageBlocked) {
     try {
-      tokenCache = window.localStorage.getItem(TOKEN_KEY);
+      token = window.localStorage.getItem(TOKEN_KEY);
     } catch {
-      tokenCache = null;
+      storageBlocked = true;
     }
   }
-  return tokenCache;
+  if (seenToken === undefined) seenToken = token;
+  return token;
 }
 
 export function setToken(token: string | null) {
-  tokenCache = token;
-  try {
-    if (token) window.localStorage.setItem(TOKEN_KEY, token);
-    else window.localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // Private mode / blocked storage: keep the token in memory for this tab.
+  memoryToken = token;
+  seenToken = token;
+  if (!storageBlocked) {
+    try {
+      if (token) window.localStorage.setItem(TOKEN_KEY, token);
+      else window.localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      storageBlocked = true;
+    }
   }
   for (const l of tokenListeners) l();
 }
 
+/** Another tab changed the account: tell everyone here. Safe to call at any time. */
+function checkOtherTabs() {
+  const before = seenToken;
+  const token = getToken();
+  if (before === undefined || token === before) return;
+  seenToken = token;
+  for (const l of otherTabListeners) l();
+  for (const l of tokenListeners) l();
+}
+
+function watchOtherTabs() {
+  if (watching || typeof window === "undefined") return;
+  watching = true;
+  getToken(); // remember the account this tab starts with
+  // A null key means storage was cleared.
+  window.addEventListener("storage", (e) => {
+    if (e.key === TOKEN_KEY || e.key === null) checkOtherTabs();
+  });
+  // Phones pause background tabs and can drop storage events: check again on return.
+  window.addEventListener("pageshow", checkOtherTabs);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkOtherTabs();
+  });
+}
+
 export function subscribeToken(listener: () => void) {
+  watchOtherTabs();
   tokenListeners.add(listener);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== TOKEN_KEY) return;
-    tokenCache = e.newValue;
-    listener();
-  };
-  window.addEventListener("storage", onStorage);
   return () => {
     tokenListeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
   };
+}
+
+/** Called when another tab signs in or out (not for changes made in this tab). */
+export function onAccountChangedElsewhere(listener: () => void) {
+  watchOtherTabs();
+  otherTabListeners.add(listener);
 }
 
 /** Called when a request with a token gets 401 (expired / revoked session). Set by the session module. */
@@ -151,12 +190,37 @@ const FALLBACK_MESSAGE: Record<number, string> = {
   503: "The server is busy right now. Please try again shortly.",
 };
 
+let guestSession: Promise<void> | null = null;
+/** False once the server says it has no private guest accounts (one shared guest instead). */
+let privateGuests = true;
+
+/** With no token, gets this visitor their own guest account. Parallel requests share one. */
+function ensureSession(): Promise<void> {
+  if (getToken() || !privateGuests || typeof window === "undefined") return Promise.resolve();
+  guestSession ??= request<AuthResponse>("POST", "/api/auth/guest", undefined, { auth: false })
+    .then(
+      (r) => {
+        // Signed in meanwhile: keep that session.
+        if (!getToken()) setToken(r.token);
+      },
+      (err) => {
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+        privateGuests = false;
+      },
+    )
+    .finally(() => {
+      guestSession = null;
+    });
+  return guestSession;
+}
+
 async function request<T>(
   method: Method,
   path: string,
   body?: unknown,
   opts: { signal?: AbortSignal; auth?: boolean; headers?: Record<string, string> } = {},
 ): Promise<T> {
+  if (opts.auth !== false) await ensureSession();
   const token = opts.auth === false ? null : getToken();
   const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
   // A Blob (take audio) goes up as the raw body with its own type; everything else is JSON.
@@ -197,7 +261,8 @@ async function request<T>(
     const details = Array.isArray(e?.details) ? (e.details as ApiErrorDetail[]) : undefined;
     const ra = res.headers.get("Retry-After");
     const retryAfterSec = ra && /^\d+$/.test(ra.trim()) ? Number(ra) : undefined;
-    if (res.status === 401 && token && onUnauthorized) onUnauthorized();
+    // Only if it's still the current token: a late answer must not drop a newer session.
+    if (res.status === 401 && token && token === getToken() && onUnauthorized) onUnauthorized();
     throw new ApiError(res.status, code, message, details, retryAfterSec);
   }
   return data as T;
@@ -317,7 +382,8 @@ const enc = encodeURIComponent;
 
 export const api = {
   // auth
-  signup: (input: { email: string; password: string; displayName?: string }) => request<AuthResponse>("POST", "/api/auth/signup", input, { auth: false }),
+  /** Sent as the visitor's guest account (made first if needed), which becomes the new account with its songs and takes. */
+  signup: (input: { email: string; password: string; displayName?: string }) => request<AuthResponse>("POST", "/api/auth/signup", input),
   login: (input: { email: string; password: string }) => request<AuthResponse>("POST", "/api/auth/login", input, { auth: false }),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<MeResponse>("GET", "/api/me"),

@@ -11,6 +11,7 @@ import { formatDate, voiceTypeLabel } from "@/lib/songs";
 import { c } from "@/lib/theme";
 import { ErrorState } from "@/components/ApiState";
 import { LineChart } from "@/components/charts";
+import { SITE_WITHOUT_OWN_VOICE } from "@/components/catalog/available";
 import { PianoRange } from "@/components/PianoRange";
 import { Card, EmptyState, LinkButton, Notice, PageHeader, PageSkeleton, Skeleton } from "@/components/ui";
 import { ConfirmRow } from "@/components/voice/ConfirmRow";
@@ -117,11 +118,11 @@ function VoiceGroup({ profile }: { profile: VoiceProfile }) {
           <p className="mt-3 text-[13px] text-muted">Updated {formatDate(profile.updatedAt)}</p>
         </div>
         {recorded ? (
-          <Row icon={Mic} title="Own voice" sub="Songs can be sung in your voice" trailing={<span className="inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-success"><Check className="size-4" aria-hidden /> Recorded</span>} />
+          <Row icon={Mic} title={SITE_WITHOUT_OWN_VOICE ? "Voice recording" : "Own voice"} sub={SITE_WITHOUT_OWN_VOICE ? "Saved to your profile" : "Songs can be sung in your voice"} trailing={<span className="inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-success"><Check className="size-4" aria-hidden /> Recorded</span>} />
         ) : upload === "uploading" || upload === "failed" ? (
           <Row icon={Mic} title="Own voice" sub={upload === "uploading" ? "Saving…" : "Not saved yet"} />
         ) : (
-          <LinkRow href="/app/voice-test" icon={Mic} title="Record your voice" sub="So songs can be sung in your voice" />
+          <LinkRow href="/app/voice-test" icon={Mic} title="Record your voice" sub={SITE_WITHOUT_OWN_VOICE ? "Keep it with your voice profile" : "So songs can be sung in your voice"} />
         )}
       </Card>
     </section>

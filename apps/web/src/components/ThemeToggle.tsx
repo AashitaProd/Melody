@@ -72,8 +72,9 @@ export function ThemeToggle({ className, withLabel }: { className?: string; with
       aria-label={label}
       title={label}
       className={cx(
-        "inline-flex h-9 items-center gap-2 rounded-md text-sm text-muted transition-colors duration-150 hover:bg-fg/[0.05] hover:text-fg",
-        withLabel ? "px-2.5" : "w-9 justify-center",
+        // 44px to tap. The icon-only button keeps the 36px footprint it always had in its row.
+        "inline-flex h-11 items-center gap-2 rounded-md text-sm text-muted transition-colors duration-150 hover:bg-fg/[0.05] hover:text-fg",
+        withLabel ? "px-2.5" : "-m-1 w-11 justify-center",
         className,
       )}
     >
