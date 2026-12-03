@@ -109,8 +109,16 @@ const app = createApp({
   storage: audioStorage,
   maxAudioBytes: config.maxAudioBytes,
   stemVariants,
+  // Same protections as the serverless app. X-Real-IP comes from the proxy (nginx overwrites it), and the
+  // server must listen only where that proxy can reach it.
+  ...(config.publicServer && {
+    privateGuests: { demoSongs: mockSongs, audioFor: (song) => mockAudioUrls(config.publicBaseUrl, song) },
+    clientIp: (headers) => headers.get('x-real-ip') ?? undefined,
+    maxPerUser: { songs: 50, takes: 500 },
+  }),
 });
 
-serve({ fetch: app.fetch, port: config.port }, (info) => {
+// HOST=127.0.0.1 behind a proxy; unset: all interfaces (phones on the LAN in development).
+serve({ fetch: app.fetch, port: config.port, hostname: process.env.HOST || undefined }, (info) => {
   console.log(`SongMate API on http://localhost:${info.port}  (AI: ${ai instanceof LiveAi ? `live/${ai.provider}` : ai.mode}, music: ${provider.name}, storage: ${storage}, audio: ${audioStorage.name}, seed: ${config.seedDemoData}, billing: ${config.billingEnabled ? 'on' : 'off (all free)'}, catalog: ${catalog ? 'on (private testing)' : 'off'})`);
 });

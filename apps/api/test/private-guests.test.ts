@@ -67,6 +67,12 @@ test('CATALOG_ENABLED=0 turns catalog songs off', () => {
   assert.equal(loadConfig({ CATALOG_ENABLED: '0' }).catalogEnabled, false);
 });
 
+test('PUBLIC_SERVER=1 turns on private guests and limits for the standalone server', () => {
+  assert.equal(loadConfig({}).publicServer, false);
+  assert.equal(loadConfig({ PUBLIC_SERVER: '1' }).publicServer, true);
+  assert.equal(loadConfig({ PUBLIC_SERVER: 'true' }).publicServer, true);
+});
+
 /** Own database next to TEST_DATABASE_URL's, since pg-repo.test.ts drops the public schema there while running. Wiped. */
 const base = process.env.TEST_DATABASE_URL;
 const opts = { skip: base ? false : 'TEST_DATABASE_URL not set' };
