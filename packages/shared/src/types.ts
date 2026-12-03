@@ -52,7 +52,7 @@ export type Genre =
  * beats) or a western feel. `auto` lets the genre decide.
  */
 export type Rhythm = 'auto' | 'keherwa' | 'dadra' | 'rupak' | 'teentaal' | 'straight' | 'swing' | 'waltz';
-export type Language = 'english' | 'hindi' | 'hinglish' | 'punjabi';
+export type Language = 'english' | 'hindi' | 'hinglish' | 'punjabi' | 'urdu' | 'bengali' | 'tamil' | 'telugu' | 'nepali' | 'spanish' | 'french';
 
 /** Instruments the user can ask for in a generated song (named in the music prompt). */
 export type Instrument =

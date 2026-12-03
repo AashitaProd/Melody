@@ -24,6 +24,13 @@ const LANGUAGE_RULES: Record<CreateSongInput['language'], string> = {
   hinglish:
     'Write in Hinglish: Hindi in Latin script mixed naturally with English, the way young people in Indian cities talk and text (e.g. "Tu jo paas ho, everything feels right"). Mix within and across lines; neither language should take over.',
   punjabi: 'Write in Punjabi, romanized (Latin script, e.g. "tere naal"), because the app shows karaoke lyrics in Latin script.',
+  urdu: 'Write in Urdu, romanized (Latin script, e.g. "dil ki baat"), because the app shows karaoke lyrics in Latin script.',
+  bengali: 'Write in Bengali, romanized (Latin script, e.g. "tomar sathe"), because the app shows karaoke lyrics in Latin script.',
+  tamil: 'Write in Tamil, romanized (Latin script, e.g. "en kaadhal"), because the app shows karaoke lyrics in Latin script.',
+  telugu: 'Write in Telugu, romanized (Latin script, e.g. "naa prema"), because the app shows karaoke lyrics in Latin script.',
+  nepali: 'Write in Nepali, in Devanagari (e.g. "मेरो मन"), title included.',
+  spanish: 'Write in Spanish.',
+  french: 'Write in French.',
 };
 
 const TEMPO_WORDS = { slow: 'slow (about 76 bpm)', medium: 'mid-tempo (about 96 bpm)', fast: 'up-tempo (about 118 bpm)' };

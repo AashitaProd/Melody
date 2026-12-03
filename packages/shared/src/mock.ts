@@ -315,7 +315,7 @@ export const INSTRUMENTS = ['drums', 'tabla', 'dholak', 'harmonium', 'sitar', 's
 
 /** Genres sung as ghazals: their lyrics are written as couplets with a refrain. */
 export const GHAZAL_GENRES: readonly Genre[] = ['ghazal', 'filmiGhazal', 'modernGhazal', 'sufiGhazal'];
-export const LANGUAGES = ['english', 'hindi', 'hinglish', 'punjabi'] as const;
+export const LANGUAGES = ['hindi', 'hinglish', 'english', 'punjabi', 'urdu', 'bengali', 'tamil', 'telugu', 'nepali', 'spanish', 'french'] as const;
 
 export const MOOD_EMOJI: Record<(typeof MOODS)[number], string> = {
   happy: '😊',

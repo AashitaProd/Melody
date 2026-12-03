@@ -130,10 +130,17 @@ enum Rhythm {
 }
 
 enum Language {
-  english,
   hindi,
   hinglish,
-  punjabi;
+  english,
+  punjabi,
+  urdu,
+  bengali,
+  tamil,
+  telugu,
+  nepali,
+  spanish,
+  french;
 
   static Language fromJson(String v) => Language.values.byName(v);
   String toJson() => name;

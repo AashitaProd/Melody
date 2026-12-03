@@ -53,7 +53,7 @@ const WAYS = [
     icon: Feather,
     title: "Make your own song",
     body: "Tell us a thought or a feeling. A sentence is enough.",
-    points: ["Pick lyrics written for you, or write your own", "English, Hindi, Hinglish or Punjabi", SITE_WITHOUT_OWN_VOICE ? "Solo songs and duets" : "Have it sung in your own voice, if you want"],
+    points: ["Pick lyrics written for you, or write your own", "Hindi, English, Punjabi, Urdu, Tamil and more", SITE_WITHOUT_OWN_VOICE ? "Solo songs and duets" : "Have it sung in your own voice, if you want"],
     href: "/app/create",
     action: "Create a song",
   },

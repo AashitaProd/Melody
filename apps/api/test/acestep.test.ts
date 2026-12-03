@@ -102,7 +102,7 @@ test('mapping: language, key, duration and lyric tags', () => {
   assert.equal(keyScale('f# minor'), 'F# Minor');
   assert.equal(keyScale('Dorian'), 'Dorian');
 
-  const langs = { english: 'en', hindi: 'hi', hinglish: 'hi', punjabi: 'pa' } as const;
+  const langs = { english: 'en', hindi: 'hi', hinglish: 'hi', punjabi: 'pa', urdu: 'ur', bengali: 'bn', tamil: 'ta', telugu: 'te', nepali: 'ne', spanish: 'es', french: 'fr' } as const;
   for (const [language, code] of Object.entries(langs)) {
     const song = draftSong({ thoughts: 'monsoon', mood: 'happy', genre: 'bollywood', language: language as keyof typeof langs, isDuet: false, tempo: 'medium' });
     const p = text2musicParams(song);

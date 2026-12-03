@@ -16,7 +16,7 @@ class CreateSongForm {
   String thoughts = '';
   Mood mood = Mood.romantic;
   Genre genre = Genre.pop;
-  Language language = Language.english;
+  Language language = Language.hindi;
   Tempo tempo = Tempo.medium;
   Rhythm rhythm = Rhythm.auto;
   bool light = false;
@@ -66,7 +66,7 @@ class CreateSongForm {
     thoughts = '';
     mood = Mood.romantic;
     genre = Genre.pop;
-    language = Language.english;
+    language = Language.hindi;
     tempo = Tempo.medium;
     rhythm = Rhythm.auto;
     light = false;

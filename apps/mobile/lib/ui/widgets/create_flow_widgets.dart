@@ -28,6 +28,13 @@ const languageLabel = {
   Language.hindi: 'Hindi',
   Language.hinglish: 'Hinglish',
   Language.punjabi: 'Punjabi',
+  Language.urdu: 'Urdu',
+  Language.bengali: 'Bengali',
+  Language.tamil: 'Tamil',
+  Language.telugu: 'Telugu',
+  Language.nepali: 'Nepali',
+  Language.spanish: 'Spanish',
+  Language.french: 'French',
 };
 
 /// Title block of a Create step: a back arrow (from step 2 on), "Step n of

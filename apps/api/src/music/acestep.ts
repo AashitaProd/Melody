@@ -186,6 +186,13 @@ export const ACESTEP_LANGUAGE: Record<Language, string> = {
   hindi: 'hi',
   hinglish: 'hi',
   punjabi: 'pa',
+  urdu: 'ur',
+  bengali: 'bn',
+  tamil: 'ta',
+  telugu: 'te',
+  nepali: 'ne',
+  spanish: 'es',
+  french: 'fr',
 };
 
 /**

@@ -200,4 +200,8 @@ const PUNJABI: SampleSet = {
   },
 };
 
-export const SAMPLE_LYRICS: Record<Language, SampleSet> = { english: ENGLISH, hindi: HINDI, hinglish: HINGLISH, punjabi: PUNJABI };
+/** The newer languages have no samples of their own, so tests get the English ones. */
+export const SAMPLE_LYRICS: Record<Language, SampleSet> = {
+  english: ENGLISH, hindi: HINDI, hinglish: HINGLISH, punjabi: PUNJABI,
+  urdu: ENGLISH, bengali: ENGLISH, tamil: ENGLISH, telugu: ENGLISH, nepali: ENGLISH, spanish: ENGLISH, french: ENGLISH,
+};

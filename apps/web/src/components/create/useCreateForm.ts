@@ -74,7 +74,7 @@ export const EMPTY_FORM: CreateForm = {
   thoughts: "",
   mood: "romantic",
   genre: "pop",
-  language: "english",
+  language: "hindi",
   languagePicked: false,
   isDuet: true,
   tempo: "medium",
@@ -95,7 +95,7 @@ const NO_LYRICS: SongLyrics = { title: "", lines: [] };
 
 export const canSuggest = (f: CreateForm) => f.thoughts.trim().length >= LIMITS.thoughtsMin;
 
-/** A new idea text. A Hindi idea becomes a Hindi song, unless the user chose the language. */
+/** A new idea text. The song is in Hindi, unless the user chose the language. */
 export const withThoughts = (f: CreateForm, thoughts: string): Partial<CreateForm> =>
   f.languagePicked ? { thoughts } : { thoughts, language: isHindi(thoughts) ? "hindi" : EMPTY_FORM.language };
 
