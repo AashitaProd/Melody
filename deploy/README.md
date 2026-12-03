@@ -14,12 +14,22 @@ recordings are in `/srv/sites/melody/data/uploads`.
 
 ## Deploy
 
+**Automatic on every push to `main`.** GitHub's webhook calls the webhook agent
+(https://webhook.aashita.ai, project `melody`, id 33), which runs
+`/home/webhook-agent/remote/melody-deploy.sh` -> `/srv/sites/melody/git-deploy.sh`. That fetches
+`main` (the repo is public, no key needed), unpacks it as a new release and runs `deploy/release.sh`:
+`npm ci`, the website build, switch over, health check, and back to the previous release if the
+new one isn't healthy. The result is emailed to rkhan@aashita.ai and kg@aashita.ai.
+
+By hand:
+
 ```sh
-bash deploy/deploy.sh      # from the repo root; deploys the committed HEAD
+bash deploy/deploy.sh                                              # from this Mac: the committed HEAD
+ssh aashita-general-root 'FORCE=1 bash /srv/sites/melody/git-deploy.sh'   # on the server: origin/main again
 ```
 
-It uploads the commit, runs `npm ci` and the website build, switches over, and checks both
-services. If they aren't healthy it switches back to the previous release.
+`git-deploy.sh` itself is a copy on the server: after changing it, run the first-time setup
+command below again (it leaves the env file and database alone).
 
 ## Keys and settings
 
@@ -29,13 +39,15 @@ Edit the env file, then restart the API:
 ssh aashita-general-root 'nano /etc/sites/melody.env && systemctl restart melody-api'
 ```
 
-To turn on real AI lyrics and coaching (paid per use), set:
+Real AI lyrics and coaching are set to OpenAI (`AI_MODE=live`, `AI_PROVIDER=openai`,
+`OPENAI_MODEL=gpt-6-luna`). Until `OPENAI_API_KEY` has a value the API stays on the free samples.
+Add or change the key without it showing on screen or in shell history:
 
+```sh
+ssh -t aashita-general-root 'read -rsp "OpenAI key: " K; echo; sed -i "/^OPENAI_API_KEY=/d" /etc/sites/melody.env; echo "OPENAI_API_KEY=$K" >> /etc/sites/melody.env; systemctl restart melody-api; sleep 3; curl -s 127.0.0.1:8040/health; echo'
 ```
-AI_MODE=live
-AI_PROVIDER=anthropic          # or openai
-ANTHROPIC_API_KEY=...          # or OPENAI_API_KEY=...
-```
+
+`/health` then shows `"aiMode":"live"`. Each song draft and coaching call is billed to that key.
 
 For real songs from the office GPU PC, the server must first reach that PC privately (Tailscale).
 Then set:

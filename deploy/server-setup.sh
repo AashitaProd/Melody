@@ -55,6 +55,8 @@ else
 fi
 
 SRC=$(dirname "$0")
+install -m 755 "$SRC/git-deploy.sh" "$BASE/git-deploy.sh"
+
 if [ -f "$SRC/systemd/melody-api.service" ]; then
   install -m 644 "$SRC/systemd/melody-api.service" "$SRC/systemd/melody-web.service" /etc/systemd/system/
   systemctl daemon-reload
