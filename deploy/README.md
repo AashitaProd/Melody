@@ -40,7 +40,7 @@ ssh aashita-general-root 'nano /etc/sites/melody.env && systemctl restart melody
 ```
 
 Real AI lyrics and coaching are set to OpenAI (`AI_MODE=live`, `AI_PROVIDER=openai`,
-`OPENAI_MODEL=gpt-6-luna`). Until `OPENAI_API_KEY` has a value the API stays on the free samples.
+`OPENAI_MODEL=gpt-6-sol`: this OpenAI project has no access to gpt-6-luna). Until `OPENAI_API_KEY` has a value the API stays on the free samples.
 Add or change the key without it showing on screen or in shell history:
 
 ```sh
