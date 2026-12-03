@@ -1,0 +1,27 @@
+# Melody website (apps/web, next start) on 127.0.0.1:3040, behind nginx at melody.aashita.ai.
+# It gets no secrets: nginx sends /api/ to melody-api, never to this server's own /api route.
+[Unit]
+Description=Melody website
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=s-melody
+Group=s-melody
+WorkingDirectory=/srv/sites/melody/current/apps/web
+Environment=NODE_ENV=production
+ExecStart=/srv/sites/melody/current/node_modules/.bin/next start -H 127.0.0.1 -p 3040
+Restart=always
+RestartSec=5
+MemoryMax=1G
+
+# Next writes only its cache under each release's .next/.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/srv/sites/melody/releases
+
+[Install]
+WantedBy=multi-user.target
