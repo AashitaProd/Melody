@@ -74,7 +74,32 @@ enum Genre {
   ghazal,
   filmiGhazal,
   modernGhazal,
-  sufiGhazal;
+  sufiGhazal,
+  dancePop,
+  house,
+  disco,
+  bollywoodRomantic,
+  bollywoodDance,
+  bollywood90s,
+  retroBollywood,
+  qawwali,
+  sufiRock,
+  bhangra,
+  punjabiPop,
+  garba,
+  rajasthaniFolk,
+  baul,
+  indieFolk,
+  hindustani,
+  thumri,
+  bhajan,
+  indianFusion,
+  softRock,
+  country,
+  blues,
+  hipHop,
+  jazz,
+  reggae;
 
   /// Unknown genres (from a newer server) show as pop instead of failing the whole song.
   static Genre fromJson(String v) => Genre.values.asNameMap()[v] ?? Genre.pop;

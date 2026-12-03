@@ -5,6 +5,7 @@ import {
   partLabel,
   transposeKey,
   VOICE_TYPE_RANGES,
+  type Genre,
   type Part,
   type Rhythm,
   type SectionKind,
@@ -31,7 +32,7 @@ export const CHOICE_LABEL: Record<SingChoice, string> = {
   solo: "Solo (full song)",
 };
 
-export const GENRE_LABEL: Record<string, string> = {
+export const GENRE_LABEL: Record<Genre, string> = {
   pop: "Pop",
   bollywood: "Bollywood",
   acoustic: "Acoustic",
@@ -43,6 +44,31 @@ export const GENRE_LABEL: Record<string, string> = {
   filmiGhazal: "Filmi ghazal",
   modernGhazal: "Modern ghazal",
   sufiGhazal: "Sufi ghazal",
+  dancePop: "Dance pop",
+  house: "House",
+  disco: "Disco",
+  bollywoodRomantic: "Bollywood romantic",
+  bollywoodDance: "Bollywood dance",
+  bollywood90s: "90s Bollywood",
+  retroBollywood: "Retro Bollywood",
+  qawwali: "Qawwali",
+  sufiRock: "Sufi rock",
+  bhangra: "Bhangra",
+  punjabiPop: "Punjabi pop",
+  garba: "Garba",
+  rajasthaniFolk: "Rajasthani folk",
+  baul: "Baul",
+  indieFolk: "Indie folk",
+  hindustani: "Hindustani classical",
+  thumri: "Thumri",
+  bhajan: "Bhajan",
+  indianFusion: "Indian fusion",
+  softRock: "Soft rock",
+  country: "Country",
+  blues: "Blues",
+  hipHop: "Hip-hop",
+  jazz: "Jazz",
+  reggae: "Reggae",
 };
 
 /** Rhythm picker labels; `beat` is the cycle or meter shown under the name. */

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Exercise, Song, Take, VoiceProfile } from './shared.ts';
+import { isDeepStrictEqual } from 'node:util';
+import type { Exercise, Idea, Song, Take, ToolRun, VoiceProfile } from './shared.ts';
 import type { Job } from './jobs.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from './billing.ts';
 
@@ -31,6 +32,22 @@ export interface UserWithSecret extends User {
 
 /** A take plus the transpose it was sung at (not part of the shared Take type, but stored). */
 export type StoredTake = Take & { transpose?: number };
+
+/** Result of Repo.saveIdea. On a conflict nothing was saved; `current` is what is stored (null: deleted). */
+export type SaveIdeaResult = { status: 'saved'; idea: Idea } | { status: 'conflict'; current: Idea | null };
+
+/**
+ * What saving `next` over `stored` does: `write` it, keep it (a `repeat` of a save that already
+ * arrived), or refuse it because the idea changed since the client last synced it.
+ */
+export function checkIdeaSave(stored: Idea | null, next: Idea, base: string | null): 'write' | 'repeat' | 'conflict' {
+  if (!stored) return base === null ? 'write' : 'conflict';
+  if (stored.updatedAt === next.updatedAt && stored.songId === next.songId && isDeepStrictEqual(stored.form, next.form)) return 'repeat';
+  return stored.updatedAt === base ? 'write' : 'conflict';
+}
+
+/** A tool run and who it belongs to. */
+export type StoredToolRun = ToolRun & { userId: string };
 
 export class EmailTakenError extends Error {
   constructor() {
@@ -81,6 +98,12 @@ export interface Repo {
   getTake(userId: string, id: string): Promise<StoredTake | undefined>;
   saveTake(userId: string, take: StoredTake): Promise<StoredTake>;
 
+  /** Newest change first. */
+  listIdeas(userId: string): Promise<Idea[]>;
+  /** Saves an idea if it is unchanged since `base`, the updatedAt the client last synced (null: never). The first createdAt stays. */
+  saveIdea(userId: string, idea: Idea, base: string | null): Promise<SaveIdeaResult>;
+  deleteIdea(userId: string, id: string): Promise<void>;
+
   /** The plan for a day (YYYY-MM-DD), in order. */
   listExercises(userId: string, date: string): Promise<Exercise[]>;
   /** Replaces the day's plan. */
@@ -91,6 +114,14 @@ export interface Repo {
   saveJob(job: Job): Promise<Job>;
   /** The running/queued job for a song, if any. */
   activeJobForSong(songId: string): Promise<Job | undefined>;
+
+  /** Newest first. */
+  listToolRuns(userId: string, limit?: number): Promise<StoredToolRun[]>;
+  getToolRun(userId: string, id: string): Promise<StoredToolRun | undefined>;
+  createToolRun(run: StoredToolRun): Promise<void>;
+  /** False when the run was deleted meanwhile; it is not made again. */
+  updateToolRun(run: StoredToolRun): Promise<boolean>;
+  deleteToolRun(userId: string, id: string): Promise<void>;
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -103,8 +134,10 @@ export class MemoryRepo implements Repo {
   private voice = new Map<string, VoiceProfile>();
   private songs = new Map<string, { userId: string; song: Song }>();
   private takes = new Map<string, { userId: string; take: StoredTake }>();
+  private ideas = new Map<string, Map<string, Idea>>();
   private exercises = new Map<string, { userId: string; date: string; ex: Exercise }[]>();
   private jobs = new Map<string, Job>();
+  private toolRuns = new Map<string, StoredToolRun>();
   private creditEvents: { userId: string; songId: string | null; delta: number; idempotencyKey?: string; createdAt: string }[] = [];
 
   constructor(seed: { songs?: Song[]; takes?: Take[] } = {}, private now: () => Date = () => new Date()) {
@@ -205,6 +238,7 @@ export class MemoryRepo implements Repo {
     for (const [k, t] of this.takes) if (t.take.songId === id) this.takes.delete(k);
     for (const [k, j] of this.jobs) if (j.songId === id) this.jobs.delete(k);
     for (const e of this.creditEvents) if (e.songId === id) e.songId = null;
+    for (const r of this.toolRuns.values()) if (r.songId === id) delete r.songId;
     return true;
   }
   // No awaits inside: the check, spend and save happen in one turn of the event loop (atomic).
@@ -245,6 +279,21 @@ export class MemoryRepo implements Repo {
     return clone(take);
   }
 
+  async listIdeas(userId: string) {
+    return [...(this.ideas.get(userId)?.values() ?? [])].map(clone).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+  async saveIdea(userId: string, idea: Idea, base: string | null): Promise<SaveIdeaResult> {
+    const mine = this.ideas.get(userId) ?? new Map<string, Idea>();
+    const stored = mine.get(idea.id) ?? null;
+    const check = checkIdeaSave(stored, idea, base);
+    if (check === 'conflict') return { status: 'conflict', current: clone(stored) };
+    if (check === 'write') this.ideas.set(userId, mine.set(idea.id, clone({ ...idea, createdAt: stored?.createdAt ?? idea.createdAt })));
+    return { status: 'saved', idea: clone(mine.get(idea.id)!) };
+  }
+  async deleteIdea(userId: string, id: string) {
+    this.ideas.get(userId)?.delete(id);
+  }
+
   async listExercises(userId: string, date: string) {
     return (this.exercises.get(`${userId}:${date}`) ?? []).map((r) => clone(r.ex));
   }
@@ -277,5 +326,24 @@ export class MemoryRepo implements Repo {
   async activeJobForSong(songId: string) {
     const j = [...this.jobs.values()].find((j) => j.songId === songId && (j.status === 'queued' || j.status === 'running'));
     return j && clone(j);
+  }
+
+  async listToolRuns(userId: string, limit = 100) {
+    return [...this.toolRuns.values()].filter((r) => r.userId === userId).map(clone).sort(newestFirst).slice(0, limit);
+  }
+  async getToolRun(userId: string, id: string) {
+    const r = this.toolRuns.get(id);
+    return r && r.userId === userId ? clone(r) : undefined;
+  }
+  async createToolRun(run: StoredToolRun) {
+    this.toolRuns.set(run.id, clone(run));
+  }
+  async updateToolRun(run: StoredToolRun) {
+    if (!this.toolRuns.has(run.id)) return false;
+    this.toolRuns.set(run.id, clone(run));
+    return true;
+  }
+  async deleteToolRun(userId: string, id: string) {
+    if (this.toolRuns.get(id)?.userId === userId) this.toolRuns.delete(id);
   }
 }

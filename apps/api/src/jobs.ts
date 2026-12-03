@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Song } from './shared.ts';
+import type { LyricLine, Song } from './shared.ts';
 import type { Repo } from './repo.ts';
 import type { GenerationProgress, GenerationStep, MusicProvider } from './music/provider.ts';
 
@@ -44,6 +44,14 @@ export interface ImportOutcome {
  * Error with a message fit for the user when the song can't be imported.
  */
 export type ImportTask = (onProgress: (p: GenerationProgress) => Promise<void>) => Promise<ImportOutcome>;
+
+/** `lines` with the times and notes of the same lines in `timed` (a line edited meanwhile keeps its own). */
+function withTimes(lines: LyricLine[], timed: LyricLine[] = []): LyricLine[] {
+  return lines.map((l) => {
+    const t = timed.find((x) => x.id === l.id && x.text === l.text);
+    return t ? { ...l, startMs: t.startMs, endMs: t.endMs, notes: t.notes } : l;
+  });
+}
 
 export class JobRunner {
   constructor(
@@ -139,7 +147,7 @@ export class JobRunner {
     try {
       await this.update(job, { status: 'running' });
       const voiceReferenceUrl = song.ownVoice ? (await this.repo.getVoiceProfile(job.userId))?.consentAudioUrl : undefined;
-      const audio = await this.provider.generate(
+      const { audio, lines } = await this.provider.generate(
         song,
         (p) => this.update(job, { step: p.step, progress: Math.round(Math.max(job.progress, Math.min(99, p.progress))) }),
         { voiceReferenceUrl },
@@ -147,7 +155,7 @@ export class JobRunner {
       // Re-read: the song may have been edited while generating; keep the latest fields.
       const latest = await this.repo.getSong(job.userId, song.id);
       if (!latest) return; // deleted while generating (its job row went with it)
-      await this.repo.saveSong(job.userId, { ...latest, status: 'ready', audio });
+      await this.repo.saveSong(job.userId, { ...latest, status: 'ready', audio, lines: withTimes(latest.lines, lines) });
       await this.update(job, { status: 'done', step: 'done', progress: 100 });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

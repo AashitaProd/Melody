@@ -3,5 +3,8 @@ export * from './music.ts';
 export * from './pitch.ts';
 export * from './scoring.ts';
 export * from './words.ts';
+export * from './language.ts';
+export * from './ideas.ts';
 export * from './theme.ts';
+export * from './tools.ts';
 export * from './mock.ts';

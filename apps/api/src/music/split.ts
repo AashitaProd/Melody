@@ -10,7 +10,7 @@ type Fetch = typeof fetch;
 /** A 4-minute stem takes ~20 s with Rubber Band's fast engine; leave room for queueing. */
 const SHIFT_TIMEOUT_MS = 180_000;
 
-export type SplitTrack = 'full' | 'instrumental' | 'vocals' | 'male' | 'female';
+export type SplitTrack = 'full' | 'instrumental' | 'vocals' | 'male' | 'female' | 'drums' | 'bass' | 'other';
 
 export interface SplitResult {
   id: string;
@@ -123,17 +123,29 @@ export class StemSplitClient {
 
   /**
    * Splits uploaded audio (WAV or FLAC made by ffmpeg on this machine; the GPU box has no ffmpeg)
-   * into full / instrumental / vocals. With `f0`, also returns the vocal pitch track.
+   * into full / instrumental / vocals. With `f0`, also returns the vocal pitch track; with `four`,
+   * also drums, bass and other.
    * The vocals stay cached on the service under the returned id for gate() and convert().
    */
-  async splitAudio(audio: Uint8Array, contentType: 'audio/wav' | 'audio/flac', opts: { f0?: boolean } = {}): Promise<SplitAudioResult> {
-    const res = await this.fetch(`${this.baseUrl}/split-audio${opts.f0 ? '?f0=1' : ''}`, {
+  async splitAudio(audio: Uint8Array, contentType: 'audio/wav' | 'audio/flac', opts: { f0?: boolean; four?: boolean } = {}): Promise<SplitAudioResult> {
+    const q = [opts.f0 && 'f0=1', opts.four && 'four=1'].filter(Boolean).join('&');
+    const res = await this.fetch(`${this.baseUrl}/split-audio${q ? `?${q}` : ''}`, {
       method: 'POST',
       headers: { ...this.headers(false), 'content-type': contentType },
       body: audio as Uint8Array<ArrayBuffer>,
       signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS),
     });
     return this.json<SplitAudioResult>(res, 'Stem split', (b) => !!b.id && !!b.tracks);
+  }
+
+  /** True when the service can also split drums, bass and other (`four`). */
+  async canSplitFour(): Promise<boolean> {
+    try {
+      const res = await this.fetch(`${this.baseUrl}/health`, { signal: AbortSignal.timeout(5000) });
+      return ((await res.json()) as { four?: boolean }).four === true;
+    } catch {
+      return false;
+    }
   }
 
   /** Gates the cached vocals of split `id` per duet part, returning male / female vocal tracks. */

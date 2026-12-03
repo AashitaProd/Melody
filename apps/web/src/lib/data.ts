@@ -14,13 +14,16 @@ import {
   type AuthResponse,
   type BillingInfo,
   type MeResponse,
+  type StyleSamples,
 } from "./api";
+import { flushIdeas, ideasSignedIn, ideasSignedOut } from "./ideas";
 import { clearQueries, invalidate, removeQuery, setQueryData, useQuery } from "./query";
 import { localPrefs } from "./store";
 
 export const keys = {
   me: "me",
   songs: "songs",
+  styleSamples: "styleSamples",
   song: (id: string) => `song:${id}`,
   takes: "takes",
   songTakes: (songId: string) => `takes:song:${songId}`,
@@ -39,6 +42,7 @@ setUnauthorizedHandler(() => {
 
 export const useMe = () => useQuery<MeResponse>(keys.me, api.me);
 export const useSongs = () => useQuery<Song[]>(keys.songs, api.listSongs);
+export const useStyleSamples = () => useQuery<StyleSamples>(keys.styleSamples, api.styleSamples);
 export const useSongQuery = (id: string) => useQuery<Song>(keys.song(id), () => api.getSong(id));
 export const useTakes = (songId?: string) => useQuery<Take[]>(songId ? keys.songTakes(songId) : keys.takes, () => api.listTakes(songId));
 export const useTake = (id: string) => useQuery<Take>(keys.take(id), () => api.getTake(id));
@@ -153,17 +157,20 @@ export function useToken(): string | null {
 
 export function signIn(auth: AuthResponse) {
   setToken(auth.token);
+  ideasSignedIn(auth.user.id);
   localPrefs.reset();
   clearQueries();
 }
 
 export async function signOut() {
+  await flushIdeas(); // needs the token
   try {
     await api.logout();
   } catch {
     // Signing out locally is what matters; the server token expires on its own.
   }
   setToken(null);
+  ideasSignedOut();
   localPrefs.reset();
   clearQueries();
 }

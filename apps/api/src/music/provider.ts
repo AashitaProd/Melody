@@ -1,4 +1,4 @@
-import type { Song } from '../shared.ts';
+import type { LyricLine, Song } from '../shared.ts';
 
 /** `downloading` is only used by catalog imports; `converting_voice` only for own-voice songs. */
 export type GenerationStep = 'downloading' | 'composing' | 'recording_voices' | 'splitting_parts' | 'converting_voice' | 'done';
@@ -20,11 +20,17 @@ export interface GenerationProgress {
 /** Same shape as Song['audio']. */
 export type GeneratedAudio = NonNullable<Song['audio']>;
 
+export interface GeneratedSong {
+  audio: GeneratedAudio;
+  /** The song's lines with the times and notes of this audio; unset keeps the ones the song has. */
+  lines?: LyricLine[];
+}
+
 /**
  * A music backend: turns a song (lyrics with part tags + timings) into an
  * instrumental, a full mix, and per-part guide vocals.
  */
 export interface MusicProvider {
   readonly name: string;
-  generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>, opts?: GenerateOptions): Promise<GeneratedAudio>;
+  generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>, opts?: GenerateOptions): Promise<GeneratedSong>;
 }

@@ -1,12 +1,13 @@
 "use client";
 
-import { GENRES, LANGUAGES, MOODS } from "@songmate/shared";
-import { cap, GENRE_LABEL } from "@/lib/songs";
+import { LANGUAGES, MOODS } from "@songmate/shared";
+import { LIMITS } from "@/lib/lyrics";
+import { cap } from "@/lib/songs";
 import { Chip, Field, Segmented } from "@/components/ui";
+import { IdeaInput } from "./IdeaInput";
 import { ChipRow } from "./parts";
-import type { CreateForm } from "./useCreateForm";
-
-const IDEA_MAX = 400;
+import { StylePicker } from "./StylePicker";
+import { withThoughts, type CreateForm } from "./useCreateForm";
 
 const EXAMPLES = [
   "Missing my best friend who moved to another city",
@@ -16,27 +17,29 @@ const EXAMPLES = [
 ];
 
 /** "What's on your mind?" */
-export function IdeaStep({ form, onChange }: { form: CreateForm; onChange: (p: Partial<CreateForm>) => void }) {
+export function IdeaStep({
+  form,
+  onChange,
+  onDictating,
+}: {
+  form: CreateForm;
+  onChange: (p: Partial<CreateForm>) => void;
+  /** The user is speaking their idea, or it is being written down. */
+  onDictating: (on: boolean) => void;
+}) {
   return (
     <div className="space-y-7">
       <div>
-        <textarea
-          value={form.thoughts}
-          onChange={(e) => onChange({ thoughts: e.target.value.slice(0, IDEA_MAX) })}
-          rows={5}
-          aria-label="Your idea"
-          placeholder="e.g. We met on a rainy evening in Mumbai and I can't stop thinking about it…"
-          className="block w-full resize-none rounded-[18px] bg-card p-5 text-lg leading-relaxed placeholder:text-faint"
-        />
-        {form.thoughts.length > IDEA_MAX - 100 && (
+        <IdeaInput value={form.thoughts} onChange={(thoughts) => onChange(withThoughts(form, thoughts))} onDictating={onDictating} />
+        {form.thoughts.length > LIMITS.thoughtsMax - 100 && (
           <p className="mt-1.5 text-right text-[13px] text-muted tabular-nums">
-            {form.thoughts.length}/{IDEA_MAX}
+            {form.thoughts.length}/{LIMITS.thoughtsMax}
           </p>
         )}
         {!form.thoughts.trim() && (
           <div role="group" aria-label="Examples" className="scrollbar-none -mx-4 mt-2 flex gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:flex-wrap sm:px-0">
             {EXAMPLES.map((t) => (
-              <Chip key={t} aria-pressed={undefined} onClick={() => onChange({ thoughts: t })} className="min-h-11 shrink-0 font-normal">
+              <Chip key={t} aria-pressed={undefined} onClick={() => onChange(withThoughts(form, t))} className="min-h-11 shrink-0 font-normal">
                 {t}
               </Chip>
             ))}
@@ -55,14 +58,12 @@ export function IdeaStep({ form, onChange }: { form: CreateForm; onChange: (p: P
         />
       </Field>
       <Field label="Language">
-        <ChipRow label="Language" values={LANGUAGES} value={form.language} text={cap} onChange={(language) => onChange({ language })} />
+        <ChipRow label="Language" values={LANGUAGES} value={form.language} text={cap} onChange={(language) => onChange({ language, languagePicked: true })} />
       </Field>
       <Field label="Mood">
         <ChipRow label="Mood" values={MOODS} value={form.mood} text={cap} onChange={(mood) => onChange({ mood })} />
       </Field>
-      <Field label="Style">
-        <ChipRow label="Style" values={GENRES} value={form.genre} text={(g) => GENRE_LABEL[g]} onChange={(genre) => onChange({ genre })} />
-      </Field>
+      <StylePicker value={form.genre} mood={form.mood} onChange={(genre) => onChange({ genre })} />
     </div>
   );
 }

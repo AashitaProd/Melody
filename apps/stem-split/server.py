@@ -18,6 +18,7 @@ service starts and watches; see README.md.
     POST /split-audio[?f0=1]   body: a WAV or FLAC file (Content-Type audio/wav or audio/flac)
         → the /split result (no gates), plus with f0=1 "f0": {"hopMs": 10, "hz": [number|null...]},
           the pitch of the separated vocals (null where unvoiced), and "f0Ms".
+          With four=1 also the tracks "drums", "bass" and "other" (the instrumental in 3 parts).
     POST /gate/<id>  {"male": [Gate...], "female": [Gate...]}
         → {"tracks": {"male", "female"}}, gated from the cached vocals of split <id> (404 once expired).
     POST /convert  multipart: stemId (a split id), semitones (int, 0 = automatic), reference (a WAV
@@ -97,7 +98,7 @@ MODEL.eval()
 SR: int = MODEL.samplerate
 MODEL_LOCK = threading.Lock()
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
-NAME_RE = re.compile(r"^(full|instrumental|vocals|male|female)\.mp3$")
+NAME_RE = re.compile(r"^(full|instrumental|vocals|male|female|drums|bass|other)\.mp3$")
 F0_HOP = 160  # 10 ms at CREPE's 16 kHz
 
 
@@ -235,8 +236,8 @@ def fetch_acestep(path: str) -> bytes:
         return res.read()
 
 
-def separate(x: np.ndarray, rate: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(channels, n) audio → full, instrumental, vocals as (2, n) at the model's rate."""
+def separate(x: np.ndarray, rate: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """(channels, n) audio → full, instrumental, vocals as (2, n) at the model's rate, and the instrumental's parts."""
     wav = torch.from_numpy(to_stereo(x))
     if rate != SR:
         wav = resample_frac(wav, rate, SR)
@@ -250,12 +251,13 @@ def separate(x: np.ndarray, rate: int) -> tuple[np.ndarray, np.ndarray, np.ndarr
     names = list(MODEL.sources)
     vocals = sources[names.index("vocals")].cpu().numpy()
     instrumental = sum(sources[i] for i, nm in enumerate(names) if nm != "vocals").cpu().numpy()
-    return wav.cpu().numpy(), instrumental, vocals
+    parts = {nm: sources[i].cpu().numpy() for i, nm in enumerate(names) if nm != "vocals"}
+    return wav.cpu().numpy(), instrumental, vocals, parts
 
 
 def split(wav_bytes: bytes, gates: dict | None) -> dict:
     x, rate = read_wav(wav_bytes)
-    full, instrumental, vocals = separate(x, rate)
+    full, instrumental, vocals, _ = separate(x, rate)
     tracks = {"full": full, "instrumental": instrumental, "vocals": vocals}
     if gates:
         n = vocals.shape[1]
@@ -285,17 +287,20 @@ def vocal_f0(vocals: np.ndarray) -> dict:
     return {"hopMs": 10, "hz": [None if not math.isfinite(v) else round(float(v), 1) for v in hz]}
 
 
-def split_audio(body: bytes, want_f0: bool) -> dict:
+def split_audio(body: bytes, want_f0: bool, four: bool = False) -> dict:
     x, rate = read_audio(body)
     started = time.time()
-    full, instrumental, vocals = separate(x, rate)
+    full, instrumental, vocals, parts = separate(x, rate)
     result: dict = {"sampleRate": SR, "durationMs": round(vocals.shape[1] * 1000 / SR)}
     result["splitMs"] = round((time.time() - started) * 1000)
     if want_f0:
         started = time.time()
         result["f0"] = vocal_f0(vocals)
         result["f0Ms"] = round((time.time() - started) * 1000)
-    sid, urls = store({"full": full, "instrumental": instrumental, "vocals": vocals},
+    tracks = {"full": full, "instrumental": instrumental, "vocals": vocals}
+    if four:
+        tracks.update({nm: parts[nm] for nm in ("drums", "bass", "other")})
+    sid, urls = store(tracks,
                       {"vocals": vocals, "instrumental": instrumental})
     return {"id": sid, **result, "tracks": urls}
 
@@ -504,6 +509,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/health":
             return self._json(200, {"status": "ok", "model": MODEL_NAME, "device": DEVICE, "sampleRate": SR,
+                                    "four": {"drums", "bass", "other"} <= set(MODEL.sources),
                                     "seedvc": {"ready": SEEDVC.status == "ready", "status": SEEDVC.status}})
         if not self._authorized():
             return
@@ -553,10 +559,11 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body(MAX_SPLIT_AUDIO_BODY, "a WAV or FLAC body")
         if body is None:
             return
-        want_f0 = urllib.parse.parse_qs(query).get("f0", ["0"])[0] in ("1", "true")
+        params = urllib.parse.parse_qs(query)
+        want_f0, four = (params.get(k, ["0"])[0] in ("1", "true") for k in ("f0", "four"))
         try:
             cleanup()
-            self._json(200, split_audio(body, want_f0))
+            self._json(200, split_audio(body, want_f0, four))
         except (ValueError, sf.LibsndfileError) as e:
             self._json(400, {"error": f"unreadable audio: {e}"})
         except Exception as e:  # report, keep serving

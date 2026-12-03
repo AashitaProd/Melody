@@ -10,7 +10,7 @@ import '../audio/temp_wav_stub.dart' if (dart.library.io) '../audio/temp_wav_io.
 import '../core/core.dart';
 
 export '../api/api_exception.dart';
-export '../api/api_client.dart' show newIdempotencyKey;
+export '../api/api_client.dart' show StyleSamples, newIdempotencyKey;
 export '../api/api_models.dart';
 
 enum LoadState { idle, loading, ready, error }
@@ -270,6 +270,14 @@ class AppStore extends ChangeNotifier {
       );
     }
   }, silent: silent);
+
+  Future<StyleSamples>? _styleSamples;
+
+  /// The samples to listen to while choosing a style, asked for once (again after a failure).
+  Future<StyleSamples> styleSamples() => _styleSamples ??= api.styleSamples().onError((Object e, StackTrace st) {
+    _styleSamples = null;
+    Error.throwWithStackTrace(e, st);
+  });
 
   Future<void> loadSongs({bool silent = false}) => _load(songsRes, (stale) async {
     final list = await api.listSongs();

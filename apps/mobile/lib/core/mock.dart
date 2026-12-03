@@ -362,127 +362,6 @@ final List<ProgressPoint> mockProgress = List.generate(14, (i) {
 
 const tempoBpm = {Tempo.slow: 76, Tempo.medium: 96, Tempo.fast: 118};
 
-const _gradients = [
-  ['#FF4F81', '#9B6BFF'],
-  ['#4F8CFF', '#3DDC97'],
-  ['#FF9A4F', '#FF4F81'],
-  ['#9B6BFF', '#4F8CFF'],
-];
-
-const _stop = {
-  'with',
-  'that',
-  'this',
-  'from',
-  'about',
-  'when',
-  'have',
-  'been',
-  'after',
-  'since',
-  'still',
-  'they',
-  'them',
-  'were',
-  'what',
-  'mein',
-  'hain',
-};
-
-final _nonLetter = RegExp(r'[^\p{L}\s]', unicode: true);
-
-String titleFrom(String thoughts) {
-  final words = thoughts
-      .replaceAll(_nonLetter, '')
-      .split(_ws)
-      .where((w) => w.length > 3 && !_stop.contains(w.toLowerCase()))
-      .take(3)
-      .toList();
-  if (words.isEmpty) return 'Untitled Song';
-  return words
-      .map((w) => w[0].toUpperCase() + w.substring(1).toLowerCase())
-      .join(' ');
-}
-
-/// Four verse lines, then four chorus lines (same text as packages/shared/src/mock.ts).
-List<String> _draftLines(Language language, String topic) => switch (language) {
-    Language.hindi => const [
-      'Dil mein chhupi hai ik kahaani',
-      'Thodi nayi, thodi purani',
-      'Maine bhi sun li woh ankahi',
-      'Jo baat hothon pe thi ruki',
-      'Yeh geet hai apna, gaao zara',
-      'Dil ko dil se milao zara',
-      'Jo bhi ho, main yahin rahun',
-      'Har saal yehi geet kahun',
-    ],
-    Language.hinglish => const [
-      'Dil mein playing hai ek song',
-      'Tere bina sab lage wrong',
-      'Feel mujhe bhi hota hai',
-      'Dil yeh kahan ab sota hai',
-      'This is our song, gaao zara',
-      'Heart se heart milao zara',
-      'Jo bhi ho, I will be here',
-      'Gaate rahenge year after year',
-    ],
-    Language.punjabi => const [
-      'Dil vich lukki ik kahani',
-      'Thodi navi, thodi purani',
-      'Main vi sun layi gall anjaani',
-      'Bullan te jo si ruk jaani',
-      'Eh geet hai saada, gaa lo yaar',
-      'Dil nu dil naal laa lo yaar',
-      'Jo vi hove, main naal rahaan',
-      'Har saal eho geet kahaan',
-    ],
-    Language.english => [
-      'I keep on thinking of $topic',
-      'Every little moment plays again inside my head',
-      'I feel it too, the words we never said',
-      'Holding on to every colour, every thread',
-      'This is our song, sing it out loud',
-      'Hearts on the beat above the crowd',
-      'Whatever comes, I will be here',
-      'And I will sing it year after year',
-    ],
-  };
-
-/// Creates a local draft song from the user's thoughts. The app uses
-/// `POST /api/songs/draft` (see `ApiClient.draftSong`); this offline version is
-/// kept for tests and previews.
-Song draftSong(CreateSongInput input, {DateTime? now}) {
-  final at = now ?? DateTime.now();
-  final id = 'song-${at.millisecondsSinceEpoch}';
-  final first = input.thoughts.trim().split(RegExp(r'[.,!?\n]')).first;
-  final sliced = first.length > 48 ? first.substring(0, 48) : first;
-  final topic = sliced.isEmpty ? 'this feeling' : sliced;
-  final duet = input.isDuet;
-  final m = duet ? Part.male : Part.both;
-  final f = duet ? Part.female : Part.both;
-  final text = _draftLines(input.language, topic.toLowerCase());
-  final parts = [m, m, f, f, _both, _both, m, f];
-  final raw = [for (var i = 0; i < text.length; i++) RawLine(i < 4 ? _v : _c, parts[i], text[i])];
-  final bpm = tempoBpm[input.tempo]!;
-  final lines = buildLines(id, raw, bpm);
-  return Song(
-    id: id,
-    title: titleFrom(input.thoughts),
-    thoughts: input.thoughts,
-    mood: input.mood,
-    genre: input.genre,
-    language: input.language,
-    bpm: bpm,
-    key: 'C major',
-    isDuet: input.isDuet,
-    createdAt: isoNow(at),
-    coverGradient: _gradients[hashString(id) % _gradients.length],
-    lines: lines,
-    durationMs: _durationFor(lines, bpm),
-    status: SongStatus.draft,
-  );
-}
-
 /// Recomputes timings + melody after lyrics are edited.
 Song relayoutSong(Song song) {
   final lines = buildLines(
@@ -494,7 +373,16 @@ Song relayoutSong(Song song) {
 }
 
 const moods = Mood.values;
-const genres = Genre.values;
+/// The styles a song can have, grouped by music type in the order the pickers show them (as in shared GENRE_GROUPS).
+const genreGroups = <(String, List<Genre>)>[
+  ('Pop and dance', [Genre.pop, Genre.dancePop, Genre.edm, Genre.house, Genre.disco]),
+  ('Bollywood', [Genre.bollywood, Genre.bollywoodRomantic, Genre.bollywoodDance, Genre.bollywood90s, Genre.retroBollywood]),
+  ('Ghazal and Sufi', [Genre.ghazal, Genre.filmiGhazal, Genre.modernGhazal, Genre.sufiGhazal, Genre.qawwali, Genre.sufiRock]),
+  ('Folk and regional', [Genre.bhangra, Genre.punjabiPop, Genre.garba, Genre.rajasthaniFolk, Genre.baul, Genre.indieFolk]),
+  ('Classical and devotional', [Genre.hindustani, Genre.thumri, Genre.bhajan, Genre.indianFusion]),
+  ('Rock and acoustic', [Genre.rock, Genre.softRock, Genre.acoustic, Genre.country, Genre.blues]),
+  ('Chill and urban', [Genre.lofi, Genre.rnb, Genre.hipHop, Genre.jazz, Genre.reggae]),
+];
 const languages = Language.values;
 
 const moodEmoji = {

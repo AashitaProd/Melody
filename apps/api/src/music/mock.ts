@@ -1,6 +1,6 @@
 import type { Song } from '../shared.ts';
 import { computePartGates } from '../duet.ts';
-import type { GeneratedAudio, GenerationProgress, MusicProvider } from './provider.ts';
+import type { GeneratedAudio, GeneratedSong, GenerationProgress, MusicProvider } from './provider.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -28,7 +28,7 @@ export class MockMusicProvider implements MusicProvider {
     private totalMs = 6000,
   ) {}
 
-  async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<GeneratedAudio> {
+  async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<GeneratedSong> {
     const plan: [GenerationProgress['step'], number, number][] = [
       // step, progress at end of step, share of total time
       ['composing', 45, 0.45],
@@ -47,6 +47,6 @@ export class MockMusicProvider implements MusicProvider {
     }
     // Exercise the real split logic so the mock fails the same way the real pipeline would.
     computePartGates(song.lines, song.durationMs);
-    return mockAudioUrls(this.baseUrl, song);
+    return { audio: mockAudioUrls(this.baseUrl, song) };
   }
 }

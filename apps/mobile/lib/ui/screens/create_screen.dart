@@ -9,6 +9,7 @@ import '../../state/create_song_form.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/create_flow_widgets.dart';
+import '../widgets/style_picker.dart';
 import 'generating_screen.dart';
 import 'voice_test_screen.dart';
 
@@ -362,9 +363,11 @@ class _CreateScreenState extends State<CreateScreen> {
                 controller: _thoughts,
                 focusNode: _focus,
                 minLines: 3,
-                maxLines: 6,
-                maxLength: 400,
-                buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                maxLines: 10,
+                maxLength: LyricLimits.thoughtsMax,
+                // Only near the limit, so a long story is never cut without the person seeing why.
+                buildCounter: (_, {required currentLength, required isFocused, maxLength}) =>
+                    currentLength > LyricLimits.thoughtsMax - 100 ? Text('$currentLength/$maxLength') : null,
                 textCapitalization: TextCapitalization.sentences,
                 style: displayStyle(fontSize: 19, fontWeight: FontWeight.w500, color: c.text, height: 1.4),
                 decoration: InputDecoration(
@@ -424,11 +427,9 @@ class _CreateScreenState extends State<CreateScreen> {
           onChanged: (m) => setState(() => _form.mood = m),
         ),
         const SizedBox(height: AppSpacing.xl),
-        const FieldLabel('Style'),
-        PillRow<Genre>(
-          values: genres,
-          label: (g) => genreLabel[g]!,
+        StylePicker(
           selected: _form.genre,
+          mood: _form.mood,
           onChanged: (g) => setState(() => _form.genre = g),
         ),
         const SizedBox(height: AppSpacing.lg),
@@ -612,11 +613,9 @@ class _CreateScreenState extends State<CreateScreen> {
           ),
           const SizedBox(height: AppSpacing.xl),
         ],
-        const FieldLabel('Style'),
-        PillRow<Genre>(
-          values: genres,
-          label: (g) => genreLabel[g]!,
+        StylePicker(
           selected: _form.genre,
+          mood: _form.mood,
           onChanged: (g) => setState(() => _form.genre = g),
         ),
         const SizedBox(height: AppSpacing.xl),

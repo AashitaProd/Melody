@@ -70,7 +70,7 @@ export class PythonAligner implements LyricsAligner {
     try {
       const audio = join(dir, 'vocals.mp3');
       await writeFile(audio, vocals);
-      const stdout = await this.run([this.opts.script, audio, '--ffmpeg', this.opts.ffmpeg], JSON.stringify({ candidates }));
+      const stdout = await runPython(this.opts.python, [this.opts.script, audio, '--ffmpeg', this.opts.ffmpeg], JSON.stringify({ candidates }), this.opts.timeoutMs ?? 900_000);
       const results = (JSON.parse(stdout) as { results?: (AlignResult | null)[] }).results;
       if (!Array.isArray(results) || results.length !== candidates.length) throw new Error('unexpected answer');
       return results;
@@ -78,32 +78,33 @@ export class PythonAligner implements LyricsAligner {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
   }
+}
 
-  private run(args: string[], input: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const child = spawn(this.opts.python, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false });
-      let stdout = '';
-      let stderr = '';
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill('SIGKILL');
-      }, this.opts.timeoutMs ?? 900_000);
-      child.stdout.setEncoding('utf8').on('data', (c: string) => (stdout += c));
-      child.stderr.setEncoding('utf8').on('data', (c: string) => (stderr = (stderr + c).slice(-20_000)));
-      child.on('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        if (timedOut) reject(new Error('it took too long'));
-        else if (code !== 0) reject(new Error(lastErrorLine(stderr) || `the aligner exited with ${code}`));
-        else resolve(stdout);
-      });
-      // A process that dies early closes its stdin; the exit code reports that.
-      child.stdin.on('error', () => {});
-      child.stdin.end(input);
+/** Runs a Python script with `input` on stdin and answers its stdout; the last error line on failure. */
+export function runPython(python: string, args: string[], input: string, timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(python, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    child.stdout.setEncoding('utf8').on('data', (c: string) => (stdout += c));
+    child.stderr.setEncoding('utf8').on('data', (c: string) => (stderr = (stderr + c).slice(-20_000)));
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
     });
-  }
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new Error('it took too long'));
+      else if (code !== 0) reject(new Error(lastErrorLine(stderr) || `the aligner exited with ${code}`));
+      else resolve(stdout);
+    });
+    // A process that dies early closes its stdin; the exit code reports that.
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
 }

@@ -1,13 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { draftSong } from '../shared.ts';
 import type { CreateSongInput, Exercise, LyricLine, Part, SectionKind, Song, SongLyrics, SuggestLyricsInput, Take, TakeScore, VoiceProfile } from '../shared.ts';
 import { HttpError } from '../errors.ts';
 import { PartSchema, SectionKindSchema } from '../schemas.ts';
 import { notesFor, rulePlan } from '../coach.ts';
 import { callStructured, type StructuredCall } from './claude.ts';
 import * as P from './prompts.ts';
-import { SAMPLE_LYRICS } from './sample-lyrics.ts';
 import type { TrickySpotInfo } from './prompts.ts';
 
 export interface RawLine {
@@ -29,9 +27,10 @@ export type AiProvider = 'anthropic' | 'openai';
 export type StructuredCaller = <S extends z.ZodType>(call: StructuredCall<S>) => Promise<z.infer<S>>;
 
 export interface AiService {
-  readonly mode: 'mock' | 'live';
+  /** `mock` is the test double in test/mock-ai.ts. */
+  readonly mode: 'off' | 'live' | 'mock';
   writeSong(input: CreateSongInput, profile?: VoiceProfile): Promise<LyricsDraft>;
-  /** `input.count` (4–5) different lyric takes on the user's thought, for POST /api/songs/suggest. */
+  /** `input.count` (2–5) different lyric takes on the user's thought, for POST /api/songs/suggest. */
   suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]>;
   /** New lines for the first block of `section` in the song. */
   rewriteSection(song: Song, section: SectionKind, instruction?: string): Promise<Omit<RawLine, 'section'>[]>;
@@ -40,40 +39,27 @@ export interface AiService {
   dailyPlan(profile: VoiceProfile, takes: Take[], spots: TrickySpotInfo[], songs: Map<string, Song>): Promise<Exercise[]>;
 }
 
-// ---------------- mock ----------------
+// ---------------- off (no AI key) ----------------
 
-export class MockAi implements AiService {
-  readonly mode = 'mock' as const;
+/** Lyrics are only ever written by the AI from the user's thoughts; without one, say so. */
+function aiNotConfigured(): HttpError {
+  return new HttpError(503, 'ai_not_configured', 'Song writing is not set up on this server yet: it needs an AI key. Your idea is safe; you can also write your own lyrics.');
+}
 
-  async writeSong(input: CreateSongInput): Promise<LyricsDraft> {
-    const base = draftSong(input);
-    return { title: base.title, key: null, lines: base.lines.map(({ section, text, part }) => ({ section, text, part })) };
+/** No AI key: lyric calls fail with a clear error, coaching uses its rules (computed from the singer's own data). */
+export class OffAi implements AiService {
+  readonly mode = 'off' as const;
+
+  async writeSong(): Promise<LyricsDraft> {
+    throw aiNotConfigured();
   }
 
-  async suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]> {
-    const topic = (input.thoughts.trim().split(/[.,!?\n]/)[0].slice(0, 40) || 'this feeling').toLowerCase();
-    const base = draftSong({ ...input, tempo: 'medium' }).title;
-    const [m, f]: [Part, Part] = input.isDuet ? ['male', 'female'] : ['both', 'both'];
-    // One template per angle: own title, own hook, own verses, so the takes read as different songs.
-    return SAMPLE_LYRICS[input.language].takes.slice(0, input.count).map((t) => ({
-      title: t.title(base),
-      lines: [
-        ...t.verse1(topic).map((text, i) => ({ section: 'verse' as const, part: i < 2 ? m : f, text })),
-        ...t.chorus.map((text, i) => ({ section: 'chorus' as const, part: i < 2 ? ('both' as const) : i === 2 ? m : f, text })),
-        ...t.verse2.map((text, i) => ({ section: 'verse' as const, part: i < 2 ? f : m, text })),
-        ...t.chorus.map((text) => ({ section: 'chorus' as const, part: 'both' as const, text })),
-      ],
-    }));
+  async suggestLyrics(): Promise<SongLyrics[]> {
+    throw aiNotConfigured();
   }
 
-  async rewriteSection(song: Song, section: SectionKind): Promise<Omit<RawLine, 'section'>[]> {
-    const block = firstBlock(song.lines, section);
-    const bank = SAMPLE_LYRICS[song.language].bank[section];
-    const current = new Set(song.lines.map((l) => l.text));
-    // Rotate through the bank, skipping lines already in the song, so repeated calls give new text.
-    const fresh = bank.filter((t) => !current.has(t));
-    const pool = fresh.length >= block.length ? fresh : bank;
-    return block.map((l, i) => ({ part: l.part, text: pool[i % pool.length] }));
+  async rewriteSection(): Promise<Omit<RawLine, 'section'>[]> {
+    throw aiNotConfigured();
   }
 
   async takeTips(): Promise<string[] | null> {
@@ -104,9 +90,9 @@ const SuggestionsSchema = z.object({
   ),
 });
 
-/** Comparison key: lowercase letters/digits only. */
+/** Comparison key: lowercase letters/digits only. Vowel signs count, or "दिल" and "दल" would be the same. */
 function norm(t: string): string {
-  return t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  return t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
 
 const SectionSchema = z.object({

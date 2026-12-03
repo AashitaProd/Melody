@@ -44,8 +44,27 @@ export const SuggestLyricsBodySchema = z.object({
   genre: z.enum(GENRES),
   language: z.enum(LANGUAGES),
   isDuet: z.boolean(),
-  count: z.number().int().min(4).max(5).default(4),
+  count: z.number().int().min(2).max(5).default(4),
 }) satisfies z.ZodType<SuggestLyricsInput>;
+
+/** An idea's id, made by the client. Lower case, as Postgres returns it. */
+export const IdeaIdSchema = z.uuid().transform((id) => id.toLowerCase());
+
+/** A time in the one format the server sends back (UTC, milliseconds), so times compare as text. */
+const instant = z.iso.datetime({ offset: true }).transform((t) => new Date(t).toISOString());
+
+/** PUT /api/ideas/:id */
+export const SaveIdeaBodySchema = z
+  .object({
+    form: z.record(z.string(), z.unknown()),
+    songId: z.string().regex(/^[\w-]{1,100}$/).nullable(),
+    createdAt: instant,
+    updatedAt: instant,
+    /** The `updatedAt` this client last synced; null when the server has never had the idea. */
+    baseUpdatedAt: instant.nullable(),
+  })
+  // Each version needs its own time, or another device could not tell that the idea changed.
+  .refine((b) => b.baseUpdatedAt === null || b.updatedAt > b.baseUpdatedAt, { path: ['updatedAt'], message: 'Must be later than baseUpdatedAt.' });
 
 /** GET /api/catalog/search?q= */
 export const CatalogSearchQuerySchema = z.object({ q: z.string().trim().min(2).max(120) });

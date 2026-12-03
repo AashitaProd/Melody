@@ -6,9 +6,12 @@ import Link from "next/link";
 import { Loader2, Music } from "lucide-react";
 import { api, errorMessage, isApiError, isOutOfCredits } from "@/lib/api";
 import { createDraft, creditsResetLabel, keys, useAccount, useHasVoiceRecording } from "@/lib/data";
+import { newId } from "@/lib/ideas";
 import { lyricsProblem } from "@/lib/lyrics";
 import { invalidate } from "@/lib/query";
 import { ErrorState, InlineError } from "@/components/ApiState";
+import { EarlierLyrics } from "@/components/create/EarlierLyrics";
+import { IdeaBar, SaveNote } from "@/components/create/IdeaBar";
 import { IdeaStep } from "@/components/create/IdeaStep";
 import { LyricLinesEditor } from "@/components/create/LyricLinesEditor";
 import { ActionBar, StepHeader } from "@/components/create/parts";
@@ -16,10 +19,10 @@ import { StyleStep } from "@/components/create/StyleStep";
 import { SuggestionPicker } from "@/components/create/SuggestionPicker";
 import {
   canSuggest,
-  EMPTY_FORM,
-  forgetForm,
   keyFor,
   lyricsOf,
+  markSong,
+  newIdea,
   settled,
   suggestInput,
   suggestKey,
@@ -33,7 +36,29 @@ import {
 import { EqBars } from "@/components/brand";
 import { Button, EmptyState, Notice } from "@/components/ui";
 
-const SUGGESTIONS = 4;
+const SUGGESTIONS = 2;
+
+/** Shown while the AI writes: how long it usually takes, and a running clock so it doesn't look stuck. */
+function Writing() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div className="flex flex-col items-center gap-5 py-24 text-center text-muted">
+      <EqBars className="h-8" />
+      <div role="status">
+        <p className="text-fg">Writing {SUGGESTIONS} songs for you…</p>
+        <p className="mt-1.5 text-[13px]">This can take about a minute. Please stay on this page.</p>
+      </div>
+      <p className="text-[13px] tabular-nums" aria-hidden>
+        {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+      </p>
+    </div>
+  );
+}
 
 /** Idea, pick, edit, style (port of apps/mobile/lib/screens/create_screen.dart). */
 export function CreateScreen() {
@@ -44,9 +69,10 @@ export function CreateScreen() {
   const hasRecording = useHasVoiceRecording();
   const accountLoading = !account.data && !account.error;
 
-  const [form, setForm] = useCreateForm();
+  const [form, setForm, ideaId] = useCreateForm();
   const patch = (p: Partial<CreateForm>) => setForm((f) => ({ ...f, ...p }));
 
+  const [dictating, setDictating] = useState(false);
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -79,7 +105,7 @@ export function CreateScreen() {
       if (done.current) {
         done.current = false;
         setBusy(false);
-        setForm(EMPTY_FORM);
+        newIdea();
       } else setForm(settled);
     };
   }, [setForm]);
@@ -110,11 +136,12 @@ export function CreateScreen() {
     try {
       const list = await api.suggestLyrics({ ...suggestInput(form), count: SUGGESTIONS }, ctrl.signal);
       if (ask.current !== ctrl) return;
-      const fresh: Suggestion[] = list.map((lyrics) => ({ id: crypto.randomUUID(), lyrics, edited: false }));
+      const fresh: Suggestion[] = list.map((lyrics) => ({ id: newId(), lyrics, edited: false }));
       setForm((f) => {
         const suggestions = [...fresh, ...(f.suggestions?.filter((s) => s.edited) ?? [])];
         const gone = f.picked !== null && f.picked !== "own" && !suggestions.some((s) => s.id === f.picked);
-        return { ...f, suggestions, askedFor, shown: suggestions[0]?.id ?? null, picked: gone ? null : f.picked };
+        const older = [...(f.suggestions?.filter((s) => !s.edited) ?? []), ...f.older];
+        return { ...f, suggestions, older, askedFor, shown: suggestions[0]?.id ?? null, picked: gone ? null : f.picked };
       });
     } catch (err) {
       if (ask.current === ctrl) setAskError(err);
@@ -148,6 +175,21 @@ export function CreateScreen() {
     });
   }
 
+  function startNew() {
+    stopAsking();
+    setAskError(null);
+    setError(null);
+    newIdea();
+    window.scrollTo({ top: 0, behavior: "instant" });
+    title.current?.focus({ preventScroll: true });
+  }
+
+  /** Earlier lyrics go back among the suggestions. */
+  function bringBack(s: Suggestion) {
+    setForm((f) => ({ ...f, suggestions: [s, ...(f.suggestions ?? [])], older: f.older.filter((o) => o.id !== s.id), shown: s.id }));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   const lyrics = lyricsOf(form, form.picked);
 
   async function create() {
@@ -157,7 +199,7 @@ export function CreateScreen() {
     const input = { ...toInput(form, lyrics, hasRecording), ...(profile ? { voiceProfile: profile } : {}) };
     try {
       const song = await createDraft(input, { idempotencyKey: keyFor(JSON.stringify(input)) });
-      forgetForm();
+      markSong(song.id);
       done.current = true;
       // The lyrics are already agreed on, so start the music. If that fails, the next page has a button for it.
       const jobId = await api.generate(song.id).then(
@@ -169,7 +211,7 @@ export function CreateScreen() {
       else {
         done.current = false;
         setBusy(false);
-        setForm(EMPTY_FORM);
+        newIdea();
       }
     } catch (err) {
       setError(err);
@@ -220,14 +262,12 @@ export function CreateScreen() {
           onBack={back}
         />
         {asking ? (
-          <div role="status" className="flex flex-col items-center gap-5 py-24 text-muted">
-            <EqBars className="h-8" />
-            Writing a few ideas for you…
-          </div>
+          <Writing />
         ) : ready ? (
           <>
             {askError != null && <InlineError className="mb-4" error={askError} onRetry={refused ? undefined : suggest} />}
             <SuggestionPicker list={list} value={shown} isDuet={form.isDuet} onChange={(id) => patch({ shown: id })} />
+            <EarlierLyrics list={form.older} isDuet={form.isDuet} onPick={bringBack} />
             <ActionBar>
               <Button size="lg" className="w-full" onClick={() => patch({ picked: shown, step: "style" })}>
                 Use these lyrics
@@ -287,6 +327,7 @@ export function CreateScreen() {
           sub={form.isDuet ? "Change any line. Tap Male / Female / Both to choose who sings it." : "Change any line, add more, or start from scratch."}
           onBack={back}
         />
+        <SaveNote id={ideaId} className="mb-4" />
         <LyricLinesEditor value={editing} isDuet={form.isDuet} onChange={(l) => setForm((f) => withLyrics(f, source, l))} />
         <ActionBar>
           {problem && (
@@ -347,13 +388,14 @@ export function CreateScreen() {
         }
       />
       {creditsNotice && <div className="mb-6">{creditsNotice}</div>}
-      <IdeaStep form={form} onChange={patch} />
+      <IdeaBar id={ideaId} canStartNew={!dictating} onNew={startNew} />
+      <IdeaStep form={form} onChange={patch} onDictating={setDictating} />
       <ActionBar>
         {thin && <p className="text-center text-[13px] text-muted">Tell us a little more (3+ characters).</p>}
-        <Button size="lg" className="w-full" disabled={!canSuggest(form)} onClick={writeForMe}>
+        <Button size="lg" className="w-full" disabled={!canSuggest(form) || dictating} onClick={writeForMe}>
           Write lyrics for me
         </Button>
-        <Button variant="ghost" className="w-full" onClick={() => edit("own")}>
+        <Button variant="ghost" className="w-full" disabled={dictating} onClick={() => edit("own")}>
           I&apos;ll write my own lyrics
         </Button>
       </ActionBar>

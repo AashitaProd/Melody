@@ -13,6 +13,9 @@ import 'kv_store.dart';
 export 'api_exception.dart';
 export 'api_models.dart';
 
+/// Style → mood → the URL of a short sung sample; styles and moods without one are left out.
+typedef StyleSamples = Map<Genre, Map<Mood, String>>;
+
 /// Typed client for the SongMate API (see apps/api/README.md).
 ///
 /// * JSON in, JSON out; every failure becomes an [ApiException].
@@ -25,7 +28,7 @@ class ApiClient {
     http.Client? httpClient,
     KeyValueStore? storage,
     this.timeout = const Duration(seconds: 20),
-    this.aiTimeout = const Duration(seconds: 90),
+    this.aiTimeout = const Duration(seconds: 150),
     this.uploadTimeout = const Duration(minutes: 3),
   }) : baseUrl = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl,
        _http = httpClient ?? http.Client(),
@@ -236,6 +239,19 @@ class ApiClient {
   // ---------------------------------------------------------------- songs
 
   Future<List<Song>> listSongs() async => _parse(await _send('GET', '/api/songs'), (j) => _list(j, Song.fromJson));
+
+  /// `GET /api/style-samples`: short sung samples to listen to while choosing
+  /// a style. Styles and moods this app doesn't know are left out.
+  Future<StyleSamples> styleSamples() async => _parse(await _send('GET', '/api/style-samples'), (j) {
+    final genres = Genre.values.asNameMap();
+    final moods = Mood.values.asNameMap();
+    return {
+      for (final g in _map(_map(j)['samples']).entries)
+        ?genres[g.key]: {
+          for (final m in _map(g.value).entries) ?moods[m.key]: resolveMediaUrl(m.value as String),
+        },
+    };
+  });
 
   Future<Song> getSong(String id) async =>
       _parse(await _send('GET', '/api/songs/${Uri.encodeComponent(id)}'), (j) => Song.fromJson(_map(j)));

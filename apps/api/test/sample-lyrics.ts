@@ -1,11 +1,11 @@
 /**
- * Sample lyrics for when no AI key is set (MockAi), one set per language.
+ * Sample lyrics for the tests (MockAi), one set per language. The server never uses them.
  * Hindi and Punjabi are written in English letters, like the live AI's lyrics.
  *
  * Only English puts the user's thought into the first line: thoughts are usually
  * typed in English, and English words do not fit inside a Hindi or Punjabi line.
  */
-import type { Language, SectionKind } from '../shared.ts';
+import type { Language, SectionKind } from '../src/shared.ts';
 
 export interface SampleTake {
   title: (base: string) => string;

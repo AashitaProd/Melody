@@ -10,6 +10,9 @@ import type {
   CatalogImportResult,
   CreateSongInput,
   Exercise,
+  Genre,
+  Idea,
+  Mood,
   PitchSample,
   ProgressPoint,
   SectionKind,
@@ -296,9 +299,15 @@ export interface CreateTakeInput {
   audioUrl?: string;
 }
 
+/** Style → mood → the URL of a short sung sample. Styles and moods without one are left out. */
+export type StyleSamples = Partial<Record<Genre, Partial<Record<Mood, string>>>>;
+
 export type SongUpdate = Partial<Pick<Song, "title" | "key" | "bpm" | "mood" | "genre" | "language" | "isDuet" | "coverGradient">> & {
   lines?: { section: SectionKind; text: string; part: Song["lines"][number]["part"] }[];
 };
+
+/** PUT /api/ideas/:id. `baseUpdatedAt`: the version last synced, null when the server never had the idea. */
+export type SaveIdeaInput = Omit<Idea, "id"> & { baseUpdatedAt: string | null };
 
 export type VoiceProfileInput = Omit<VoiceProfile, "userId" | "updatedAt"> & Partial<Pick<VoiceProfile, "userId" | "updatedAt">>;
 
@@ -320,9 +329,20 @@ export const api = {
   importCatalogSong: (videoId: string) => request<CatalogImportResult>("POST", "/api/catalog/songs", { videoId }),
 
   // songs
-  /** 4–5 lyric suggestions for a thought (free: only creating the song costs a credit). */
+  /** 2–5 lyric suggestions for a thought (free: only creating the song costs a credit). */
   suggestLyrics: (input: SuggestLyricsInput, signal?: AbortSignal): Promise<SongLyrics[]> =>
     request<SuggestLyricsResult>("POST", "/api/songs/suggest", input, { signal }).then((r) => r.suggestions),
+  /** Speech (raw audio body) to text, in the language that was spoken. Nothing is stored. */
+  transcribe: (audio: Blob, signal?: AbortSignal): Promise<string> =>
+    request<{ text: string }>("POST", "/api/transcribe", audio, { signal }).then((r) => r.text),
+  /** Samples to listen to while choosing a style. The server sends paths on itself. */
+  styleSamples: () =>
+    request<{ samples: StyleSamples }>("GET", "/api/style-samples").then((r) => {
+      const out: StyleSamples = {};
+      for (const [genre, moods] of Object.entries(r.samples) as [Genre, Partial<Record<Mood, string>>][])
+        out[genre] = Object.fromEntries(Object.entries(moods).map(([mood, path]) => [mood, new URL(path, `${API_URL}/`).href]));
+      return out;
+    }),
   listSongs: () => request<Song[]>("GET", "/api/songs"),
   getSong: (id: string) => request<Song>("GET", `/api/songs/${enc(id)}`),
   /**
@@ -349,6 +369,12 @@ export const api = {
   audioVariant: (id: string, transpose: number, tempo: number, signal?: AbortSignal) =>
     request<AudioVariant>("POST", `/api/songs/${enc(id)}/audio/variant`, { transpose, tempo }, { signal }),
   getJob: (jobId: string, signal?: AbortSignal) => request<JobView>("GET", `/api/jobs/${enc(jobId)}`, undefined, { signal }),
+
+  // ideas (signed-in users only: 403 `sign_in_required`)
+  listIdeas: () => request<Idea[]>("GET", "/api/ideas"),
+  /** 409 `idea_changed` when the server has another version than `baseUpdatedAt`. */
+  saveIdea: (id: string, input: SaveIdeaInput) => request<Idea>("PUT", `/api/ideas/${enc(id)}`, input),
+  deleteIdea: (id: string) => request<void>("DELETE", `/api/ideas/${enc(id)}`),
 
   // voice
   analyzeVoice: (samples: PitchSample[]) => request<VoiceAnalysis>("POST", "/api/voice/analyze", { samples }),

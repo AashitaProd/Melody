@@ -1,8 +1,9 @@
 import { createApp } from '../src/app.ts';
 import { MemoryRepo } from '../src/repo.ts';
 import { JobRunner } from '../src/jobs.ts';
-import { MockAi } from '../src/ai/service.ts';
+import { MockAi } from './mock-ai.ts';
 import type { AiService } from '../src/ai/service.ts';
+import type { Transcriber } from '../src/ai/transcribe.ts';
 import { MockMusicProvider } from '../src/music/mock.ts';
 import type { MusicProvider } from '../src/music/provider.ts';
 import type { Song } from '../src/shared.ts';
@@ -13,7 +14,7 @@ import type { AudioShifter } from '../src/music/variants.ts';
 export const BASE = 'http://test.local';
 
 export function makeApp(
-  opts: { ai?: AiService; provider?: MusicProvider; songs?: Song[]; maxAudioBytes?: number; now?: () => Date; shifter?: AudioShifter } = {},
+  opts: { ai?: AiService; transcribe?: Transcriber; provider?: MusicProvider; songs?: Song[]; maxAudioBytes?: number; now?: () => Date; shifter?: AudioShifter } = {},
 ) {
   const repo = new MemoryRepo({ songs: opts.songs ?? [] }, opts.now);
   const provider = opts.provider ?? new MockMusicProvider(BASE, 120);
@@ -21,7 +22,7 @@ export function makeApp(
   const ai = opts.ai ?? new MockAi();
   const storage = new MemoryStorage(`${BASE}/api/media`);
   const stemVariants = opts.shifter ? new StemVariants(storage, opts.shifter) : undefined;
-  const app = createApp({ repo, ai, jobs, config: { aiMode: ai.mode, musicProvider: 'mock' }, storage, maxAudioBytes: opts.maxAudioBytes, now: opts.now, stemVariants });
+  const app = createApp({ repo, ai, transcribe: opts.transcribe, jobs, config: { aiMode: ai.mode === 'live' ? 'live' : 'off', musicProvider: 'mock' }, storage, maxAudioBytes: opts.maxAudioBytes, now: opts.now, stemVariants });
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await app.request(path, {
       method,

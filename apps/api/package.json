@@ -8,7 +8,9 @@
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
-    "db:migrate": "tsx src/db/migrate-cli.ts"
+    "db:migrate": "tsx src/db/migrate-cli.ts",
+    "samples": "tsx src/music/samples-cli.ts",
+    "voices": "tsx src/tools/voices-cli.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

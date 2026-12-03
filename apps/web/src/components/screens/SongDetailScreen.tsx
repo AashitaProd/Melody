@@ -3,17 +3,19 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Bot, Loader2, Mic, Pencil, Trash2 } from "lucide-react";
-import { isUserLine, type Song } from "@songmate/shared";
+import { ArrowLeft, Loader2, Mic, Pencil, Trash2 } from "lucide-react";
+import type { Song } from "@songmate/shared";
 import { deleteSong, useTakes, useVoiceProfile } from "@/lib/data";
 import { InlineError } from "@/components/ApiState";
-import { cap, groupSections, INSTRUMENT_LABEL, isCatalog, keyAfter, SECTION_LABEL, singHref, songDuration, songHref, songSubtitle, suggestedTranspose } from "@/lib/songs";
+import { cap, INSTRUMENT_LABEL, isCatalog, keyAfter, singHref, songDuration, songHref, songSubtitle, suggestedTranspose } from "@/lib/songs";
 import { defaultVersion, singVersions, type SingVersion } from "@/lib/versions";
 import { WithSong } from "@/components/WithSong";
 import { SongArt } from "@/components/songs/SongArt";
 import { ListGroup, OwnVoiceBadge, StatusBadge, TakeRow } from "@/components/songs/SongRows";
+import { LyricPicture } from "@/components/songs/LyricPicture";
+import { SongLyrics } from "@/components/songs/SongLyrics";
 import { VersionList } from "@/components/songs/VersionList";
-import { Badge, Button, Card, LinkButton, Notice, PartDot, SectionTitle, cx } from "@/components/ui";
+import { Badge, Button, Card, LinkButton, Notice, SectionTitle } from "@/components/ui";
 import { partColor } from "@/lib/theme";
 
 export function SongDetailScreen({ id }: { id: string }) {
@@ -31,6 +33,7 @@ function Detail({ song }: { song: Song }) {
   const takesQ = useTakes(song.id);
   const [picked, setPicked] = useState<SingVersion["id"] | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [audio, setAudio] = useState<HTMLAudioElement | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<unknown>(null);
 
@@ -114,13 +117,6 @@ function Detail({ song }: { song: Song }) {
             </LinkButton>
           )}
 
-          {ready && song.audio?.full && (
-            <section>
-              <SectionTitle title="Listen" />
-              <audio controls preload="none" src={song.audio.full} className="h-11 w-full" aria-label={`${song.title}, full song`} />
-            </section>
-          )}
-
           {takesQ.error != null && <InlineError error={takesQ.error} onRetry={takesQ.reload} />}
           {songTakes.length > 0 && (
             <section>
@@ -132,40 +128,32 @@ function Detail({ song }: { song: Song }) {
               </ListGroup>
             </section>
           )}
+
+          {/* Last, and kept in view on wide screens: the lyrics follow it. */}
+          {ready && song.audio?.full && (
+            <section className="bg-bg lg:sticky lg:top-6 lg:py-2">
+              <SectionTitle title="Listen" />
+              <audio ref={setAudio} controls preload="none" src={song.audio.full} className="h-11 w-full" aria-label={`${song.title}, full song`} />
+            </section>
+          )}
         </div>
 
         <section className="min-w-0 lg:order-1">
           <SectionTitle
             title="Lyrics"
             action={
-              !catalog && (
-                <LinkButton href={`/app/songs/${song.id}/edit`} variant="ghost" className="-my-2.5 -mr-3 !px-3">
-                  <Pencil className="size-4" aria-hidden /> Edit
-                </LinkButton>
-              )
+              <div className="-my-2.5 -mr-3 flex">
+                {song.lines.length > 0 && <LyricPicture song={song} />}
+                {!catalog && (
+                  <LinkButton href={`/app/songs/${song.id}/edit`} variant="ghost" className="!px-3">
+                    <Pencil className="size-4" aria-hidden /> Edit
+                  </LinkButton>
+                )}
+              </div>
             }
           />
           {song.lines.length === 0 && <p className="text-muted">No lyrics yet.</p>}
-          <div className="space-y-7">
-            {groupSections(song.lines).map((g) => (
-              <div key={g.items[0].line.id}>
-                <p className="mb-2 text-[13px] font-semibold text-muted">{SECTION_LABEL[g.section]}</p>
-                <ul className="space-y-2">
-                  {g.items.map(({ line }) => {
-                    // The found song's version is chosen on its own page, so nothing is dimmed here.
-                    const mine = catalog || isUserLine(line.part, choice);
-                    return (
-                      <li key={line.id} className="flex items-start gap-3">
-                        {song.isDuet && <PartDot part={line.part} className="mt-2.5 size-2 shrink-0" />}
-                        <span className={cx("min-w-0 text-lg leading-relaxed transition-colors", mine ? "font-medium" : "text-muted")}>{line.text}</span>
-                        {song.isDuet && !mine && <Bot className="mt-2 size-4 shrink-0 text-faint" aria-label="Your partner sings this line" />}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ))}
-          </div>
+          <SongLyrics song={song} choice={choice} audio={audio} />
 
           <div className="mt-12">
             {confirming ? (

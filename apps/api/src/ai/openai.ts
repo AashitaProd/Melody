@@ -53,7 +53,7 @@ export function openAiCaller(opts: OpenAiOptions) {
       throw new HttpError(503, 'ai_unavailable', "Couldn't reach the AI service. Please try again.");
     }
 
-    if (!res.ok) throw await statusError(res, call.label);
+    if (!res.ok) throw await statusError(res, call.label, model);
 
     const body = (await res.json()) as ResponsesReply;
     if (body.model && !body.model.startsWith(model)) console.info(`[ai] ${call.label}: served by ${body.model}`);
@@ -86,13 +86,18 @@ export function openAiCaller(opts: OpenAiOptions) {
   };
 }
 
-async function statusError(res: Response, label: string): Promise<HttpError> {
+export async function statusError(res: Response, label: string, model: string): Promise<HttpError> {
   const detail = await res.text().catch(() => '');
   const status = res.status;
   console.error(`[ai] ${label}: OpenAI error ${status} (request ${res.headers.get('x-request-id') ?? '?'}): ${detail.slice(0, 300)}`);
   if (status === 429) {
     const retryAfter = res.headers.get('retry-after') ?? undefined;
     return new HttpError(503, 'ai_busy', 'The AI is busy right now. Please try again in a moment.', undefined, retryAfter ? { 'Retry-After': retryAfter } : undefined);
+  }
+  // The key works but may not use this model (403), or there is no such model (404).
+  if (detail.includes('model_not_found')) {
+    console.error(`[ai] ${label}: the key may not use model "${model}". Allow it in the OpenAI project (Limits > Model usage) or change OPENAI_MODEL.`);
+    return new HttpError(502, 'ai_model', `The AI model set on this server (${model}) is not available to its key. Allow it in the AI account or choose another model.`);
   }
   if (status === 401 || status === 403) return new HttpError(502, 'ai_auth', 'The AI service is not configured correctly on the server.');
   if (status >= 500) return new HttpError(503, 'ai_unavailable', 'The AI service is having trouble. Please try again.');

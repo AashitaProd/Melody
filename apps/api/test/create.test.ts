@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { draftInput, makeApp, profile, sleep } from './helpers.ts';
-import { LiveAi, MockAi, type StructuredCaller } from '../src/ai/service.ts';
-import { lyricsUserPrompt, suggestUserPrompt, SUGGEST_SYSTEM, LYRICS_SYSTEM } from '../src/ai/prompts.ts';
+import { LiveAi, OffAi, type StructuredCaller } from '../src/ai/service.ts';
+import { lyricsUserPrompt, suggestUserPrompt, SUGGEST_SYSTEM, LYRICS_SYSTEM, SECTION_SYSTEM } from '../src/ai/prompts.ts';
 import { caption } from '../src/music/acestep.ts';
 import { CreateSongInputSchema } from '../src/schemas.ts';
-import { draftSong } from '../src/shared.ts';
+import { draftSong, MockAi } from './mock-ai.ts';
 import type { Song, SongLyrics } from '../src/shared.ts';
 import type { GenerateOptions, MusicProvider } from '../src/music/provider.ts';
 
@@ -14,11 +14,15 @@ const suggestBody = { thoughts: 'Late night drives with you, city lights', mood:
 
 // ---------- POST /api/songs/suggest ----------
 
-test('suggest: defaults to 4 takes, gives 5 when asked, each a different song', async () => {
+test('suggest: defaults to 4 takes, gives 2 or 5 when asked, each a different song', async () => {
   const { call } = makeApp();
   const four = await call('POST', '/api/songs/suggest', suggestBody);
   assert.equal(four.status, 200, JSON.stringify(four.json));
   assert.equal(four.json.suggestions.length, 4);
+
+  const two = await call('POST', '/api/songs/suggest', { ...suggestBody, count: 2 });
+  assert.equal(two.status, 200, JSON.stringify(two.json));
+  assert.equal(two.json.suggestions.length, 2);
 
   const five = await call('POST', '/api/songs/suggest', { ...suggestBody, count: 5 });
   assert.equal(five.status, 200);
@@ -43,7 +47,7 @@ test('suggest: solo takes are all "both"', async () => {
 test('suggest: validation errors', async () => {
   const { call } = makeApp();
   for (const bad of [
-    { ...suggestBody, count: 3 },
+    { ...suggestBody, count: 1 },
     { ...suggestBody, count: 6 },
     { ...suggestBody, count: 4.5 },
     { ...suggestBody, thoughts: 'hi' },
@@ -124,11 +128,10 @@ test('LiveAi.suggestLyrics through the endpoint', async () => {
   );
 });
 
-test('suggest prompt: angles, language, duet format and the ghazal form', () => {
+test('suggest prompt: language, duet format and the ghazal form', () => {
   const pop = suggestUserPrompt({ ...suggestBody, language: 'hinglish', count: 4 });
   assert.match(pop, /Write exactly 4 different songs/);
-  assert.match(pop, /1\. a memory.*\n2\. a direct letter.*\n3\. a promise.*\n4\. this exact moment/);
-  assert.doesNotMatch(pop, /\n5\. /);
+  assert.match(pop, /wishes for the songs\. Put all of it into every song/);
   assert.match(pop, /Hinglish/);
   assert.match(pop, /duet \(male \+ female\)/);
   assert.doesNotMatch(pop, /radif/);
@@ -143,6 +146,41 @@ test('suggest prompt: angles, language, duet format and the ghazal form', () => 
   for (const rule of ['Every line is one breath', 'Duet parts (every line gets a part)', 'For a solo song, every line is "both".']) {
     assert.ok(SUGGEST_SYSTEM.includes(rule) && LYRICS_SYSTEM.includes(rule), rule);
   }
+});
+
+test('lyric prompts: the whole story, and what the person asks of the song', () => {
+  for (const system of [SUGGEST_SYSTEM, LYRICS_SYSTEM]) {
+    for (const rule of ['Every important point of the story must be in the song', 'Their wish beats every default below', 'mukhda = "chorus", antara = "verse"', 'not about the song']) {
+      assert.ok(system.includes(rule), rule);
+    }
+  }
+  assert.match(SECTION_SYSTEM, /the person's own story/);
+  // A long Hindi story reaches the prompt complete, to the last word.
+  const story = 'हम साथ पढ़ते थे, साथ खाते थे। '.repeat(55) + 'पैंतीस साल बाद एक मुखड़ा और दो अंतरे';
+  for (const prompt of [
+    suggestUserPrompt({ ...suggestBody, thoughts: story, count: 4 }),
+    lyricsUserPrompt(CreateSongInputSchema.parse({ ...draftInput, thoughts: story })),
+  ]) {
+    assert.ok(prompt.includes(story));
+  }
+});
+
+test('without an AI key nothing is made up: lyric calls answer 503 ai_not_configured', async () => {
+  const { call, repo } = makeApp({ ai: new OffAi() });
+  for (const path of ['/api/songs/suggest', '/api/songs/draft']) {
+    const r = await call('POST', path, { ...draftInput, thoughts: 'My friend from school, 35 years later' });
+    assert.equal(r.status, 503, path);
+    assert.equal(r.json.error.code, 'ai_not_configured');
+  }
+  assert.deepEqual((await call('GET', '/api/songs')).json, []);
+  // The user's own lyrics still work, and rewriting them by AI says what is missing.
+  const own = await call('POST', '/api/songs/draft', { ...draftInput, lyrics: myLyrics });
+  assert.equal(own.status, 201, JSON.stringify(own.json));
+  assert.deepEqual(own.json.lines.map((l: { text: string }) => l.text), myLyrics.lines.map((l) => l.text));
+  const rewrite = await call('POST', `/api/songs/${own.json.id}/regenerate-section`, { section: 'chorus' });
+  assert.equal(rewrite.json.error.code, 'ai_not_configured');
+  assert.equal((await repo.getSongById(own.json.id))!.title, myLyrics.title);
+  assert.equal((await call('GET', '/health')).json.aiMode, 'off');
 });
 
 test('MockAi suggestions use the thought and differ in title, hook and verses', async () => {
@@ -244,7 +282,7 @@ test('generate passes the consent recording to the provider for own-voice songs 
       seen.push(opts);
       await onProgress({ step: 'converting_voice', progress: 90 });
       if (opts?.voiceReferenceUrl) throw new Error("Couldn't sing it in your voice: the voice service failed (HTTP 500).");
-      return { full: 'http://x/full.mp3', instrumental: 'http://x/i.mp3', maleVocal: 'http://x/v.mp3' };
+      return { audio: { full: 'http://x/full.mp3', instrumental: 'http://x/i.mp3', maleVocal: 'http://x/v.mp3' } };
     },
   };
   const { call, app } = makeApp({ provider });

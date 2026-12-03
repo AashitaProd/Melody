@@ -21,7 +21,32 @@ export type Genre =
   | 'ghazal'
   | 'filmiGhazal'
   | 'modernGhazal'
-  | 'sufiGhazal';
+  | 'sufiGhazal'
+  | 'dancePop'
+  | 'house'
+  | 'disco'
+  | 'bollywoodRomantic'
+  | 'bollywoodDance'
+  | 'bollywood90s'
+  | 'retroBollywood'
+  | 'qawwali'
+  | 'sufiRock'
+  | 'bhangra'
+  | 'punjabiPop'
+  | 'garba'
+  | 'rajasthaniFolk'
+  | 'baul'
+  | 'indieFolk'
+  | 'hindustani'
+  | 'thumri'
+  | 'bhajan'
+  | 'indianFusion'
+  | 'softRock'
+  | 'country'
+  | 'blues'
+  | 'hipHop'
+  | 'jazz'
+  | 'reggae';
 /**
  * The groove the music is played in: Hindustani taals (keherwa 8, dadra 6, rupak 7, teentaal 16
  * beats) or a western feel. `auto` lets the genre decide.
@@ -101,7 +126,7 @@ export interface SuggestLyricsInput {
 }
 
 export interface SuggestLyricsResult {
-  /** 4–5 different takes on the thought. */
+  /** 2–5 different takes on the thought. */
   suggestions: SongLyrics[];
 }
 

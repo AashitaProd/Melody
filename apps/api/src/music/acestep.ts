@@ -11,12 +11,14 @@
  *  - Every response is wrapped as { data, code, error, timestamp, extra }.
  *  - Optional auth: `Authorization: Bearer <ACESTEP_API_KEY>`.
  */
+import { relayoutSong } from '../shared.ts';
 import type { Genre, Instrument, Language, Rhythm, Song } from '../shared.ts';
 import type { AudioStorage } from '../storage/storage.ts';
-import type { GenerateOptions, GeneratedAudio, GenerationProgress, MusicProvider } from './provider.ts';
+import type { GenerateOptions, GeneratedAudio, GeneratedSong, GenerationProgress, MusicProvider } from './provider.ts';
 import { computePartGates } from '../duet.ts';
 import { OwnVoiceConverter } from './own-voice.ts';
-import type { StemSplitClient, SplitTrack } from './split.ts';
+import type { SplitResult, StemSplitClient, SplitTrack } from './split.ts';
+import type { LineTimer } from './timing.ts';
 import type { StemVariants } from './variants.ts';
 
 type Fetch = typeof fetch;
@@ -203,6 +205,31 @@ const GENRE_CAPTION: Record<Song['genre'], { style: string; instruments?: string
   filmiGhazal: { style: 'Bollywood film ghazal', instruments: 'lush strings, bansuri flute, santoor, tabla', rest: 'tender romantic vocal' },
   modernGhazal: { style: 'modern ghazal', instruments: 'piano, soft synth pads, acoustic guitar, light tabla', rest: 'smooth vocal' },
   sufiGhazal: { style: 'sufi ghazal', instruments: 'harmonium, dholak, tabla, hand claps', rest: 'soulful devotional vocal' },
+  dancePop: { style: 'dance pop, bright and upbeat', instruments: 'synths, punchy drums' },
+  house: { style: 'house music', instruments: 'deep bass, piano stabs', rest: 'four-on-the-floor beat, soulful lead vocal singing throughout' },
+  disco: { style: 'disco, funky groove', instruments: 'rhythm guitar, strings, slap bass', rest: 'four-on-the-floor beat' },
+  bollywoodRomantic: { style: 'romantic Bollywood ballad', instruments: 'strings, piano, acoustic guitar, soft tabla', rest: 'tender heartfelt vocal' },
+  bollywoodDance: { style: 'Bollywood dance number, festive', instruments: 'dhol, synths, brass, claps', rest: 'energetic vocal' },
+  bollywood90s: { style: '1990s Bollywood film song', instruments: 'violins, dholak, flute, keyboards', rest: 'melodious playback vocal' },
+  retroBollywood: { style: 'retro 1960s Bollywood film song', instruments: 'vintage strings, accordion, bongos, tabla', rest: 'classic playback vocal' },
+  qawwali: { style: 'qawwali', instruments: 'harmonium, dholak, tabla, group hand claps', rest: 'powerful devotional lead vocal with chorus responses' },
+  sufiRock: { style: 'sufi rock', instruments: 'electric guitars, live drums, harmonium', rest: 'soaring soulful vocal' },
+  bhangra: { style: 'Punjabi bhangra', instruments: 'dhol, tumbi, hand claps', rest: 'high-energy folk vocal' },
+  punjabiPop: { style: 'Punjabi pop', instruments: 'tumbi hook, 808 bass, crisp drums', rest: 'catchy vocal' },
+  garba: { style: 'Gujarati garba folk dance', instruments: 'dhol, dholak, hand claps, shehnai', rest: 'festive group vocal' },
+  rajasthaniFolk: { style: 'Rajasthani folk', instruments: 'sarangi, dholak, khartal, morchang', rest: 'earthy folk vocal' },
+  baul: { style: 'Bengali baul folk', instruments: 'ektara, dotara, khol, flute', rest: 'free heartfelt folk vocal' },
+  indieFolk: { style: 'indie folk', instruments: 'acoustic guitar, banjo, soft drums', rest: 'warm intimate vocal' },
+  hindustani: { style: 'Hindustani classical', instruments: 'tanpura, tabla, harmonium, sarangi', rest: 'raga-based vocal with ornaments' },
+  thumri: { style: 'thumri, semi-classical', instruments: 'harmonium, tabla, sarangi', rest: 'expressive romantic vocal with graceful ornaments' },
+  bhajan: { style: 'bhajan, Hindu devotional song', instruments: 'harmonium, tabla, manjira, flute', rest: 'peaceful devotional vocal' },
+  indianFusion: { style: 'Indian classical fusion', instruments: 'sitar, tabla, electric bass, synth pads' },
+  softRock: { style: 'soft rock', instruments: 'clean electric guitar, piano, gentle drums', rest: 'warm vocal' },
+  country: { style: 'country', instruments: 'acoustic guitar, steel guitar, fiddle', rest: 'storytelling vocal' },
+  blues: { style: 'blues', instruments: 'electric guitar, harmonica, organ', rest: 'raw soulful vocal' },
+  hipHop: { style: 'hip-hop, rap vocal', instruments: '808 bass, crisp drums' },
+  jazz: { style: 'jazz, smooth swing feel', instruments: 'piano, double bass, brushed drums, saxophone', rest: 'smooth vocal' },
+  reggae: { style: 'reggae', instruments: 'offbeat guitar, deep bass, organ', rest: 'laid-back vocal' },
 };
 
 /** Caption words for instruments whose name alone is ambiguous to the model. */
@@ -241,6 +268,11 @@ const AUTO_RHYTHM: Partial<Record<Genre, Exclude<Rhythm, 'auto'>>> = {
   filmiGhazal: 'dadra',
   modernGhazal: 'keherwa',
   sufiGhazal: 'keherwa',
+  qawwali: 'keherwa',
+  thumri: 'dadra',
+  hindustani: 'teentaal',
+  bhajan: 'keherwa',
+  jazz: 'swing',
 };
 
 const LIGHT_CAPTION = 'light and soft arrangement, gentle intimate vocal, sparse instrumentation, minimal percussion';
@@ -340,8 +372,11 @@ export const songAudioPrefix = (songId: string) => `songs/${songId.replace(/[^A-
  * Self-hosted pipeline: ACE-Step text2music (full song with vocals, WAV) → stem-split service
  * (Demucs: backing + vocals, vocal gated per part for duets, MP3s) → AudioStorage.
  *
- * Duets: maleVocal/femaleVocal are the vocal stem gated by our planned line timings. ACE-Step
- * does not follow those timings exactly, so lines can be cut early/late (known limitation).
+ * ACE-Step does not follow our planned line times, so with a `timer` the lines are timed from the
+ * finished vocal (timing.ts) before anything depends on them; without one, or when the singing can't
+ * be matched, the planned times stay.
+ *
+ * Duets: maleVocal/femaleVocal are the vocal stem gated by those line times.
  * Solo songs: the whole vocal is in maleVocal and femaleVocal is left unset.
  *
  * Own voice (`opts.voiceReferenceUrl`): after the split, the vocals are converted to the user's
@@ -359,11 +394,13 @@ export class AceStepMusicProvider implements MusicProvider {
     /** Key / tempo variants of the previous generation get deleted with it. */
     private variants?: Pick<StemVariants, 'deleteAll'>,
     ownVoice?: OwnVoiceConverter,
+    /** Times the lines from the finished vocal; unset keeps the planned times. */
+    private timer?: LineTimer,
   ) {
     this.ownVoice = ownVoice ?? new OwnVoiceConverter(splitter, storage);
   }
 
-  async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>, opts: GenerateOptions = {}): Promise<GeneratedAudio> {
+  async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>, opts: GenerateOptions = {}): Promise<GeneratedSong> {
     await onProgress({ step: 'composing', progress: 3 });
     // Read and clean the voice recording first, so a bad one fails before any GPU work.
     const reference = opts.voiceReferenceUrl ? await this.ownVoice.prepareReference(opts.voiceReferenceUrl) : undefined;
@@ -380,8 +417,22 @@ export class AceStepMusicProvider implements MusicProvider {
     await onProgress({ step: 'splitting_parts', progress: 65 });
     const metaSeconds = Number(result.metas?.duration);
     const audioMs = Number.isFinite(metaSeconds) && metaSeconds > 0 ? metaSeconds * 1000 : seconds * 1000;
-    const gates = song.isDuet ? computePartGates(song.lines, audioMs, { timelineDurationMs: song.durationMs }) : undefined;
+    // The times a song already has belong to its previous audio.
+    const planned = song.audio ? relayoutSong(song).lines : song.lines;
+    let gates = song.isDuet ? computePartGates(planned, audioMs, { timelineDurationMs: song.durationMs }) : undefined;
     const split = await this.splitter.split(aceStepAudioPath(result.file), gates);
+
+    const timed = await this.timeLines({ ...song, lines: planned }, split, onProgress);
+    if (timed && gates) {
+      try {
+        // These times are the audio's own, so nothing is scaled.
+        const exact = computePartGates(timed, audioMs);
+        Object.assign(split.tracks, (await this.splitter.gate(split.id, exact)).tracks);
+        gates = exact;
+      } catch (err) {
+        console.warn('[acestep] duet parts stay cut at the planned times:', err instanceof Error ? err.message : err);
+      }
+    }
 
     // With own voice only the instrumental is kept from the split; the rest comes from the conversion.
     const wanted: [keyof GeneratedAudio, SplitTrack][] = reference
@@ -406,19 +457,19 @@ export class AceStepMusicProvider implements MusicProvider {
       newKeys.add(key);
       return url;
     };
-    const splitSpan = reference ? 10 : 29;
+    const splitSpan = reference ? 4 : 11;
     try {
       for (const [i, [field, track]] of wanted.entries()) {
         const url = split.tracks[track];
         if (!url) throw new Error(`Stem split returned no ${track} track.`);
         audio[field] = await put(track, await this.splitter.download(url));
-        await onProgress({ step: 'splitting_parts', progress: 70 + (splitSpan * (i + 1)) / wanted.length });
+        await onProgress({ step: 'splitting_parts', progress: 88 + (splitSpan * (i + 1)) / wanted.length });
       }
 
       if (reference) {
-        await onProgress({ step: 'converting_voice', progress: 82 });
+        await onProgress({ step: 'converting_voice', progress: 93 });
         const voice = await this.ownVoice.convert(split.id, reference);
-        await onProgress({ step: 'converting_voice', progress: 92 });
+        await onProgress({ step: 'converting_voice', progress: 97 });
         audio.full = await put('voice-full', voice.full);
         if (song.isDuet) {
           const parts = await this.ownVoice.gateParts(voice.vocals, gates ?? { male: [], female: [] });
@@ -442,6 +493,25 @@ export class AceStepMusicProvider implements MusicProvider {
       await this.storage.delete(key).catch((err) => console.warn(`[acestep] could not delete ${key}:`, err instanceof Error ? err.message : err));
     }
     await this.variants?.deleteAll(song.id);
-    return audio;
+    const lines = timed ?? (song.audio ? planned : undefined);
+    return lines ? { audio, lines } : { audio };
+  }
+
+  /** Progress 68 → 88. Undefined without a timer or when there is too little singing. */
+  private async timeLines(song: Song, split: SplitResult, onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<Song['lines'] | undefined> {
+    if (!this.timer || !split.tracks.vocals) return undefined;
+    const started = Date.now();
+    const ticker = setInterval(() => {
+      const progress = 68 + 20 * (1 - Math.exp(-(Date.now() - started) / (song.durationMs * 0.6)));
+      void Promise.resolve(onProgress({ step: 'splitting_parts', progress })).catch(() => {});
+    }, 3000);
+    try {
+      return await this.timer.time(song, await this.splitter.download(split.tracks.vocals), ACESTEP_LANGUAGE[song.language]);
+    } catch (err) {
+      console.warn('[acestep] keeping the planned line times:', err instanceof Error ? err.message : err);
+      return undefined;
+    } finally {
+      clearInterval(ticker);
+    }
   }
 }

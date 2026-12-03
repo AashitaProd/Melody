@@ -9,7 +9,7 @@ import { GUEST_USER_ID, MemoryRepo } from '../src/repo.ts';
 import type { Repo } from '../src/repo.ts';
 import type { Job } from '../src/jobs.ts';
 import { JobRunner } from '../src/jobs.ts';
-import { MockAi } from '../src/ai/service.ts';
+import { MockAi } from './mock-ai.ts';
 import { MockMusicProvider } from '../src/music/mock.ts';
 import { MemoryStorage } from '../src/storage/storage.ts';
 import type { SplitAudioResult, VocalF0 } from '../src/music/split.ts';
@@ -153,7 +153,7 @@ function setup(fakes: Fakes = {}, opts: { catalog?: boolean; repo?: Repo } = {})
   };
   const importer = new CatalogImporter({ fetcher, splitter, lyrics, aligner, storage });
   const catalog = opts.catalog === false ? undefined : new YtCatalogService({ ytdlp, repo, jobs, importer });
-  const app = createApp({ repo, ai: new MockAi(), jobs, config: { aiMode: 'mock', musicProvider: 'mock' }, storage, catalog });
+  const app = createApp({ repo, ai: new MockAi(), jobs, config: { aiMode: 'off', musicProvider: 'mock' }, storage, catalog });
 
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await app.request(path, {

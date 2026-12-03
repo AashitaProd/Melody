@@ -64,7 +64,7 @@ test('openai draft: sends a strict json_schema Responses request and builds the 
   assert.equal(req.body.model, 'gpt-test');
   assert.equal(req.body.reasoning.effort, 'medium');
   assert.equal(req.body.store, false);
-  assert.match(req.body.instructions, /6–10 syllables/);
+  assert.match(req.body.instructions, /mukhda = "chorus", antara = "verse"/);
   const fmt = req.body.text.format;
   assert.equal(fmt.type, 'json_schema');
   assert.equal(fmt.strict, true);
@@ -92,14 +92,34 @@ test('openai: HTTP errors map to the same codes as Claude', async () => {
   assert.equal(r.status, 503);
 
   const auth = stubOpenAi([{ status: 401, json: { error: { message: 'bad key' } } }]);
-  assert.equal((await makeApp({ ai: auth.ai }).call('POST', '/api/songs/draft', draftInput)).status, 502);
+  const r2 = await makeApp({ ai: auth.ai }).call('POST', '/api/songs/draft', draftInput);
+  assert.equal(r2.status, 502);
+  assert.equal((r2.json as any).error.code, 'ai_auth');
+});
+
+test('openai: a model the key may not use is named in the error', async () => {
+  for (const status of [403, 404]) {
+    const { ai } = stubOpenAi([{ status, json: { error: { message: 'no access to model', code: 'model_not_found' } } }]);
+    const r = await makeApp({ ai }).call('POST', '/api/songs/draft', draftInput);
+    assert.equal(r.status, 502);
+    assert.equal((r.json as any).error.code, 'ai_model');
+    assert.match((r.json as any).error.message, /gpt-test/);
+  }
+});
+
+test('hindi lyrics are asked for in Devanagari, and takes that differ only in vowel signs are kept', async () => {
+  const take = (title: string, first: string) => ({ angle: 'a', title, lines: [first, 'दो', 'तीन', 'चार'].map((text) => ({ section: 'verse', part: 'both', text })) });
+  const { ai, requests } = stubOpenAi([reply({ suggestions: [take('दिल', 'दिन'), take('दल', 'दान')] })]);
+  const out = await ai.suggestLyrics({ thoughts: 'बचपन का दोस्त', mood: 'nostalgic', genre: 'bollywood', language: 'hindi', isDuet: false, count: 2 });
+  assert.deepEqual(out.map((s) => s.title), ['दिल', 'दल']);
+  assert.match(requests[0].body.input, /Devanagari/);
 });
 
 test('config: AI_PROVIDER=openai needs OPENAI_API_KEY for live mode', () => {
   const quiet = console.warn;
   console.warn = () => {};
   try {
-    assert.equal(loadConfig({ AI_MODE: 'live', AI_PROVIDER: 'openai' }).aiMode, 'mock');
+    assert.equal(loadConfig({ AI_MODE: 'live', AI_PROVIDER: 'openai' }).aiMode, 'off');
     const cfg = loadConfig({ AI_MODE: 'live', AI_PROVIDER: 'openai', OPENAI_API_KEY: 'sk', OPENAI_MODEL: 'gpt-x' });
     assert.equal(cfg.aiMode, 'live');
     assert.equal(cfg.aiProvider, 'openai');

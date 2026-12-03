@@ -1,8 +1,8 @@
 import pg from 'pg';
-import type { Exercise, LyricLine, Song, TakeScore, VoiceProfile } from '../shared.ts';
+import type { Exercise, Idea, LyricLine, Song, TakeScore, VoiceProfile } from '../shared.ts';
 import type { Job } from '../jobs.ts';
-import { EmailTakenError } from '../repo.ts';
-import type { DraftSongResult, Repo, StoredTake, User, UserWithSecret } from '../repo.ts';
+import { checkIdeaSave, EmailTakenError } from '../repo.ts';
+import type { DraftSongResult, Repo, SaveIdeaResult, StoredTake, StoredToolRun, User, UserWithSecret } from '../repo.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from '../billing.ts';
 
 // Return `date` columns as 'YYYY-MM-DD' strings instead of local-midnight Date objects.
@@ -84,6 +84,10 @@ function toTake(r: Row): StoredTake {
   return t;
 }
 
+function toIdea(r: Row): Idea {
+  return { id: r.id, form: r.form, songId: r.song_id, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) };
+}
+
 function toExercise(r: Row): Exercise {
   const e: Exercise = { id: r.id, kind: r.kind, title: r.title, description: r.description, minutes: r.minutes, done: r.done };
   if (r.notes) e.notes = r.notes;
@@ -106,6 +110,26 @@ function toJob(r: Row): Job {
   };
   if (r.error) j.error = r.error;
   return j;
+}
+
+function toToolRun(r: Row): StoredToolRun {
+  const run: StoredToolRun = {
+    id: r.id,
+    userId: r.user_id,
+    tool: r.tool,
+    source: r.source,
+    params: r.params,
+    status: r.status,
+    progress: r.progress,
+    step: r.step,
+    outputs: r.outputs,
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+  };
+  if (r.error) run.error = r.error;
+  if (r.info) run.info = r.info;
+  if (r.song_id) run.songId = r.song_id;
+  return run;
 }
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(n)));
@@ -384,6 +408,41 @@ export class PgRepo implements Repo {
     return toTake(rows[0]);
   }
 
+  // ---------- ideas ----------
+
+  async listIdeas(userId: string) {
+    const { rows } = await this.pool.query('select * from ideas where user_id = $1 order by updated_at desc', [userId]);
+    return rows.map(toIdea);
+  }
+
+  saveIdea(userId: string, idea: Idea, base: string | null): Promise<SaveIdeaResult> {
+    return this.tx(async (c) => {
+      const values = [userId, idea.id, JSON.stringify(idea.form), idea.songId, idea.updatedAt];
+      if (base === null) {
+        const { rows } = await c.query(
+          `insert into ideas (user_id, id, form, song_id, updated_at, created_at) values ($1, $2, $3, $4, $5, $6)
+           on conflict do nothing returning *`,
+          [...values, idea.createdAt],
+        );
+        if (rows[0]) return { status: 'saved', idea: toIdea(rows[0]) };
+      }
+      // Locked, so two devices saving at once are checked one after the other.
+      const { rows } = await c.query('select * from ideas where user_id = $1 and id = $2 for update', [userId, idea.id]);
+      const stored = rows[0] ? toIdea(rows[0]) : null;
+      // Deleted between the insert and the select: refuse, like any other change made elsewhere.
+      if (!stored) return { status: 'conflict', current: null };
+      const check = checkIdeaSave(stored, idea, base);
+      if (check === 'conflict') return { status: 'conflict', current: stored };
+      if (check === 'repeat') return { status: 'saved', idea: stored };
+      const saved = await c.query('update ideas set form = $3, song_id = $4, updated_at = $5 where user_id = $1 and id = $2 returning *', values);
+      return { status: 'saved', idea: toIdea(saved.rows[0]) };
+    });
+  }
+
+  async deleteIdea(userId: string, id: string) {
+    await this.pool.query('delete from ideas where user_id = $1 and id = $2', [userId, id]);
+  }
+
   // ---------- exercises ----------
 
   async listExercises(userId: string, date: string) {
@@ -444,5 +503,52 @@ export class PgRepo implements Repo {
   async activeJobForSong(songId: string) {
     const { rows } = await this.pool.query(`select * from jobs where song_id = $1 and status in ('queued', 'running') limit 1`, [songId]);
     return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  // ---------- tool runs ----------
+
+  async listToolRuns(userId: string, limit = 100) {
+    const { rows } = await this.pool.query('select * from tool_runs where user_id = $1 order by created_at desc limit $2', [userId, limit]);
+    return rows.map(toToolRun);
+  }
+
+  async getToolRun(userId: string, id: string) {
+    const { rows } = await this.pool.query('select * from tool_runs where user_id = $1 and id = $2', [userId, id]);
+    return rows[0] ? toToolRun(rows[0]) : undefined;
+  }
+
+  async createToolRun(r: StoredToolRun) {
+    await this.pool.query(
+      `insert into tool_runs (id, user_id, tool, source, params, status, progress, step, error, outputs, info, song_id, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [
+        r.id,
+        r.userId,
+        r.tool,
+        JSON.stringify(r.source),
+        JSON.stringify(r.params),
+        r.status,
+        clamp(r.progress, 0, 100),
+        r.step,
+        r.error ?? null,
+        JSON.stringify(r.outputs),
+        r.info ? JSON.stringify(r.info) : null,
+        r.songId ?? null,
+        r.createdAt,
+        r.updatedAt,
+      ],
+    );
+  }
+
+  async updateToolRun(r: StoredToolRun) {
+    const { rowCount } = await this.pool.query(
+      `update tool_runs set status = $2, progress = $3, step = $4, error = $5, outputs = $6, info = $7, song_id = $8, updated_at = $9, params = $10 where id = $1`,
+      [r.id, r.status, clamp(r.progress, 0, 100), r.step, r.error ?? null, JSON.stringify(r.outputs), r.info ? JSON.stringify(r.info) : null, r.songId ?? null, r.updatedAt, JSON.stringify(r.params)],
+    );
+    return rowCount === 1;
+  }
+
+  async deleteToolRun(userId: string, id: string) {
+    await this.pool.query('delete from tool_runs where user_id = $1 and id = $2', [userId, id]);
   }
 }

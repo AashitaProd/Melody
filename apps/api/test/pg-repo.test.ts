@@ -71,6 +71,35 @@ test('songs round-trip exactly, are scoped by user, and cascade on delete', opts
   assert.equal(await repo.getTake(u.id, 'take-1'), undefined);
 });
 
+test('ideas: kept exactly as sent, guarded by version, scoped by user', opts, async () => {
+  const u = await repo.createUser({ email: 'i@example.test', passwordHash: 'h', displayName: 'I' });
+  const id = '6f1c1c1e-3c55-4b0e-9d3a-0a2f3b4c5d6e';
+  const at = (ms: number) => new Date(Date.UTC(2026, 11, 3) + ms).toISOString();
+  // Half an emoji and a NUL: jsonb would refuse both.
+  const idea = { id, form: { z: 'बारिश \ud83d \u0000', a: [1, { b: null }] }, songId: null, createdAt: at(0), updatedAt: at(1) };
+  assert.deepEqual(await repo.saveIdea(u.id, idea, null), { status: 'saved', idea });
+  assert.deepEqual(await repo.listIdeas(u.id), [idea]);
+  assert.deepEqual(await repo.listIdeas(GUEST_USER_ID), []);
+
+  // A repeat changes nothing; an unseen version is refused; the first createdAt stays.
+  assert.deepEqual(await repo.saveIdea(u.id, idea, null), { status: 'saved', idea });
+  assert.deepEqual(await repo.saveIdea(u.id, { ...idea, form: {}, updatedAt: at(2) }, null), { status: 'conflict', current: idea });
+  const next = { ...idea, form: { a: 2 }, songId: 'song-x', updatedAt: at(2) };
+  assert.deepEqual(await repo.saveIdea(u.id, { ...next, createdAt: at(9) }, at(1)), { status: 'saved', idea: next });
+
+  // Two devices save from the same version at once: one wins. The same for a first save.
+  const race = async (ideaId: string, base: string | null) =>
+    (await Promise.all([3, 4, 5, 6].map((n) => repo.saveIdea(u.id, { ...next, id: ideaId, form: { n }, updatedAt: at(n) }, base)))).filter((r) => r.status === 'saved').length;
+  assert.equal(await race(id, at(2)), 1);
+  assert.equal(await race(id.replace('6f', '7f'), null), 1);
+
+  await repo.deleteIdea(GUEST_USER_ID, id);
+  assert.equal((await repo.listIdeas(u.id)).length, 2);
+  await repo.deleteIdea(u.id, id);
+  assert.deepEqual(await repo.saveIdea(u.id, { ...next, updatedAt: at(9) }, at(2)), { status: 'conflict', current: null });
+  assert.equal((await repo.listIdeas(u.id)).length, 1);
+});
+
 test('voice profile upsert and exercises', opts, async () => {
   const u = await repo.createUser({ email: 'v@example.test', passwordHash: 'h', displayName: 'V' });
   await repo.saveVoiceProfile(u.id, { ...profile, userId: 'ignored' });
@@ -143,4 +172,25 @@ test('createDraftSong: spends atomically, tops up daily, replays idempotency key
   assert.equal((await repo.getUser(u.id))?.songCredits, 2);
   const { rows } = await pool.query('select delta from credit_events where user_id = $1 order by id', [u.id]);
   assert.deepEqual(rows.map((r) => r.delta), [-1, -1, -1, -1, 0]);
+});
+
+test('tool runs round-trip, are scoped by user, and survive their song', opts, async () => {
+  const u = await repo.createUser({ email: 'tools@example.test', passwordHash: 'h', displayName: 'T' });
+  const song: Song = { ...structuredClone(mockSongs[0]), id: 'song-tools' };
+  await repo.saveSong(u.id, song);
+  const at = '2026-12-03T10:00:00.000Z';
+  const run = { id: 'run-1', userId: u.id, tool: 'master' as const, source: { kind: 'song' as const, songId: song.id, name: 'half \ud83d emoji' }, params: { preset: 'warm' }, status: 'running' as const, progress: 10, step: 'Measuring', outputs: [], createdAt: at, updatedAt: at };
+  await repo.createToolRun(run);
+  assert.deepEqual(await repo.getToolRun(u.id, 'run-1'), run);
+  assert.equal(await repo.getToolRun(GUEST_USER_ID, 'run-1'), undefined);
+  const done = { ...run, status: 'done' as const, progress: 100, outputs: [{ id: 'master', label: 'Mastered', kind: 'audio' as const, url: 'http://x/a.flac' }], info: { after: { lufs: -14 } }, songId: song.id, updatedAt: '2026-12-03T10:01:00.000Z' };
+  assert.equal(await repo.updateToolRun(done), true);
+  assert.deepEqual(await repo.listToolRuns(u.id), [done]);
+  await repo.deleteSong(u.id, song.id);
+  assert.equal((await repo.getToolRun(u.id, 'run-1'))!.songId, undefined);
+  await repo.deleteToolRun(GUEST_USER_ID, 'run-1');
+  assert.equal((await repo.listToolRuns(u.id)).length, 1);
+  await repo.deleteToolRun(u.id, 'run-1');
+  assert.equal(await repo.updateToolRun(done), false);
+  assert.deepEqual(await repo.listToolRuns(u.id), []);
 });

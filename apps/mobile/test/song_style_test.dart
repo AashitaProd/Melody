@@ -35,7 +35,7 @@ void main() {
     expect(old.rhythm, Rhythm.auto);
     expect(old.light, isFalse);
     expect(styleLabel(old), 'Classical ghazal');
-    final newer = Song.fromJson(_songJson({'genre': 'qawwali', 'rhythm': 'jhaptaal'}));
+    final newer = Song.fromJson(_songJson({'genre': 'futureStyle', 'rhythm': 'jhaptaal'}));
     expect(newer.genre, Genre.pop);
     expect(newer.rhythm, Rhythm.auto);
   });

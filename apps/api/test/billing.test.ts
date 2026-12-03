@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { draftInput, makeApp, sleep } from './helpers.ts';
-import { MockAi } from '../src/ai/service.ts';
+import { MockAi } from './mock-ai.ts';
 import type { Song } from '../src/shared.ts';
 import { setBillingEnabled } from '../src/billing.ts';
 

@@ -2,44 +2,12 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { Repeat } from "lucide-react";
-import { isUserLine, partLabel, wordProgress, wordTimings, type LyricLine, type SingChoice, type Song, type WordTiming } from "@songmate/shared";
+import { isUserLine, partLabel, wordTimings, type LyricLine, type SingChoice, type Song } from "@songmate/shared";
 import { isCatalog, SECTION_LABEL } from "@/lib/songs";
 import { c, partColor } from "@/lib/theme";
 import { cx } from "@/components/ui";
 import { isTimed } from "./key";
-
-/**
- * Typed in time: sung words are in colour, the word being sung fills letter by letter over an
- * underline, and the words to come stay readable in white.
- */
-function TypedLine({ words, pos, color }: { words: WordTiming[]; pos: number; color: string }) {
-  const { index, frac } = wordProgress(words, pos);
-  return words.map((w, i) => {
-    const letters = Array.from(w.text);
-    const n = i < index ? letters.length : i > index ? 0 : Math.ceil(frac * letters.length);
-    const now = i === index && frac < 1;
-    // Cut by width, not into two elements: Hindi letters join up and must stay in one run of text.
-    const pct = (n / letters.length) * 100;
-    return (
-      <span key={i}>
-        {i > 0 && " "}
-        <span
-          data-word={now ? "now" : i < index || (i === index && frac >= 1) ? "sung" : "next"}
-          className="rounded-sm box-decoration-clone"
-          style={{
-            backgroundImage: `linear-gradient(90deg, ${color} ${pct}%, ${c.text} ${pct}%)`,
-            WebkitBackgroundClip: "text",
-            backgroundClip: "text",
-            color: "transparent",
-            ...(now && { textDecoration: "underline", textDecorationColor: color, textDecorationThickness: 3, textUnderlineOffset: 6 }),
-          }}
-        >
-          {w.text}
-        </span>
-      </span>
-    );
-  });
-}
+import { TypedLine } from "./TypedLine";
 
 /** The lyrics: the line to sing is large and types itself out word by word. Tap a line to jump to it. */
 export function StudioLyrics({

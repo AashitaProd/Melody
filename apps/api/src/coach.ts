@@ -1,4 +1,4 @@
-/** Rule-based coaching: daily plans and exercise notes. Used in mock mode and to enrich live plans. */
+/** Rule-based coaching: daily plans and exercise notes. Used when AI is off and to enrich live plans. */
 import { randomUUID } from 'node:crypto';
 import { midiToName } from './shared.ts';
 import type { Exercise, ExerciseKind, LineScore, MelodyNote, Song, Take, VoiceProfile } from './shared.ts';
@@ -83,7 +83,7 @@ function spotAdvice(s: TrickySpotInfo): string {
   }
 }
 
-/** Deterministic daily plan (mock mode). */
+/** Deterministic daily plan (AI off). */
 export function rulePlan(profile: VoiceProfile, takes: Take[], spots: TrickySpotInfo[], songs: Map<string, Song>): Exercise[] {
   const lo = midiToName(profile.comfortLowMidi);
   const hi = midiToName(profile.comfortHighMidi);
