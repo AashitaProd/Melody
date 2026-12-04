@@ -7,7 +7,7 @@ import { Card, cx } from "@/components/ui";
 export function Group({ title, note, children, className }: { title?: string; note?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={className}>
-      {title && <h2 className="mb-3 text-xl font-bold tracking-tight">{title}</h2>}
+      {title && <h2 className="mb-3 text-xl font-bold tracking-[-0.02em]">{title}</h2>}
       <Card className="divide-y divide-line overflow-hidden">{children}</Card>
       {note && <p className="mt-2.5 px-4 text-[13px] text-muted">{note}</p>}
     </section>
@@ -37,7 +37,7 @@ function RowBody({ icon: Icon, title, sub, trailing, tone }: RowProps) {
 }
 
 const rowClass = "flex min-h-14 w-full items-center gap-3.5 px-4 py-3 text-left";
-const tapClass = "transition-colors duration-150 hover:bg-card-hover disabled:opacity-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent first:rounded-t-[18px] last:rounded-b-[18px]";
+const tapClass = "transition-colors duration-150 hover:bg-card-hover disabled:opacity-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent first:rounded-t-[24px] last:rounded-b-[24px]";
 
 export function Row(p: RowProps) {
   return (

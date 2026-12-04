@@ -13,7 +13,9 @@ import { useMicPitch } from "@/lib/audio/useMicPitch";
 import type { PitchFrame } from "@/lib/audio/mic";
 import { PitchMeter } from "@/components/PitchMeter";
 import { ListGroup, ListSkeleton } from "@/components/songs/SongRows";
-import { Button, Card, EmptyState, LinkButton, Notice, PageHeader, SectionTitle, Skeleton, cx } from "@/components/ui";
+import { PitchLaneArt } from "@/components/site/art";
+import { Button, Card, LinkButton, Notice, PageHeader, SectionTitle, Skeleton, cx } from "@/components/ui";
+import { VoiceTestCard } from "@/components/voice/VoiceTestCard";
 
 const KIND: Record<ExerciseKind, { label: string; icon: typeof Mic }> = {
   warmup: { label: "Warm-up", icon: Flame },
@@ -100,7 +102,6 @@ export function CoachScreen() {
   const header = (
     <PageHeader
       title="Daily practice"
-      sub={planQ.data && plan.length ? `${plan.length} exercises · about ${minutes} minutes, built for your voice` : undefined}
       action={
         planQ.data && (
           <Button variant="secondary" className="self-start sm:self-auto" onClick={() => void refresh()} disabled={refreshing || planLoading}>
@@ -115,12 +116,7 @@ export function CoachScreen() {
     return (
       <div className="animate-fade-up mx-auto max-w-3xl">
         {header}
-        <EmptyState
-          icon={<Mic className="size-6" />}
-          title="Find your voice first"
-          body="Take the voice test so exercises fit your range."
-          action={<LinkButton href="/app/voice-test">Take the voice test</LinkButton>}
-        />
+        <VoiceTestCard title="Find your voice first" />
       </div>
     );
   }
@@ -138,14 +134,20 @@ export function CoachScreen() {
       <div>
         {header}
         {plan.length > 0 && (
-          <div className="mb-5">
-            <div className="h-1.5 overflow-hidden rounded-full bg-line">
+          <Card className="mb-5 overflow-hidden p-5 sm:p-6">
+            <div className="motion-always" aria-hidden>
+              <PitchLaneArt />
+            </div>
+            <div className="mt-4 flex items-baseline justify-between gap-4">
+              <p className="text-2xl font-bold tracking-[-0.03em] tabular-nums sm:text-[1.75rem]">
+                {done} of {plan.length} done
+              </p>
+              <p className="shrink-0 text-sm text-muted tabular-nums">{minutes} min</p>
+            </div>
+            <div className="mt-3 h-2 overflow-hidden rounded-full bg-line">
               <div className="h-full rounded-full bg-success transition-[width] duration-500" style={{ width: `${(done / plan.length) * 100}%` }} />
             </div>
-            <p className="mt-2 text-sm text-muted tabular-nums">
-              {done} of {plan.length} done
-            </p>
-          </div>
+          </Card>
         )}
         {actionError != null && <InlineError error={actionError} className="mb-5" />}
         {planLoading ? (
@@ -175,13 +177,13 @@ export function CoachScreen() {
       />
 
       <section>
-        <SectionTitle title="Tricky spots" sub="From your recent takes" />
+        <SectionTitle title="Tricky spots" />
         {takesQ.error != null || songsQ.error != null ? (
           <InlineError error={takesQ.error ?? songsQ.error} onRetry={() => Promise.all([takesQ.reload(), songsQ.reload()])} />
         ) : takesQ.loading || songsQ.loading ? (
           <Skeleton className="h-32 rounded-[24px]" />
         ) : tricky.length === 0 ? (
-          <p className="text-muted">No tricky spots yet. Sing a song and we&apos;ll find the lines worth practising.</p>
+          <p className="text-muted">No tricky spots yet.</p>
         ) : (
           <ListGroup>
             {tricky.map((t) => (
@@ -209,7 +211,7 @@ function ExerciseRow({ ex, onToggle }: { ex: Exercise; onToggle: () => void }) {
     <li className="flex items-start gap-4 py-4 pr-2 pl-4">
       <Icon className={cx("mt-0.5 size-5 shrink-0", ex.done ? "text-faint" : "text-accent")} aria-hidden />
       <div className="min-w-0 flex-1">
-        <p className={cx("font-semibold", ex.done && "text-muted line-through decoration-faint")}>{ex.title}</p>
+        <p className={cx("text-base font-bold tracking-[-0.01em]", ex.done && "text-muted line-through decoration-faint")}>{ex.title}</p>
         <p className="text-sm text-muted tabular-nums">
           {k.label} · {ex.minutes} min
         </p>
@@ -297,14 +299,14 @@ function PitchMatch({ comfortLow, comfortHigh, onPass }: { comfortLow: number; c
   return (
     <Card className="p-5 sm:p-6">
       <div className="mb-1 flex items-center justify-between">
-        <h2 className="text-xl font-semibold tracking-tight">Match the note</h2>
+        <h2 className="text-xl font-bold tracking-[-0.02em]">Match the note</h2>
         {passed > 0 && (
           <span className="flex items-center gap-1 text-xs font-medium text-success">
             <Check className="size-3.5" /> <span className="tabular-nums">{passed}</span> matched
           </span>
         )}
       </div>
-      <p className="text-muted">Listen, then sing the note and hold it steady for 2 seconds. Any octave counts.</p>
+      <p className="text-muted">Hear it, then hold it for 2 seconds. Any octave.</p>
 
       {mic.error && (
         <Notice tone="error" className="mt-4">
@@ -354,9 +356,6 @@ function PitchMatch({ comfortLow, comfortHigh, onPass }: { comfortLow: number; c
           </>
         )}
       </div>
-      <p className="mt-3 text-center text-sm text-muted tabular-nums">
-        Notes from your comfortable range, {midiToName(comfortLow)}–{midiToName(comfortHigh)}
-      </p>
     </Card>
   );
 }

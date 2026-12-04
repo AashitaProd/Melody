@@ -12,6 +12,8 @@ import type { PitchFrame } from "@/lib/audio/mic";
 import { InlineError } from "@/components/ApiState";
 import { PianoRange } from "@/components/PianoRange";
 import { PitchMeter } from "@/components/PitchMeter";
+import { MicStage } from "@/components/voice/MicStage";
+import { VoiceKeyboard } from "@/components/voice/VoiceKeyboard";
 import { Button, Card, LinkButton, Notice, Segmented, cx } from "@/components/ui";
 import { consentUpload } from "@/components/voice/consentUpload";
 import { SITE_WITHOUT_OWN_VOICE } from "@/components/catalog/available";
@@ -233,7 +235,7 @@ export function VoiceTestScreen() {
   const live = mic.frame.midi;
   const starting = mic.status === "starting";
   const tooNarrow = range.low == null || range.high == null || range.high - range.low < MIN_SPREAD;
-  const title = "text-[1.75rem] leading-[1.15] font-bold tracking-[-0.03em] outline-none sm:text-[2.125rem]";
+  const title = "text-[2.25rem] leading-[1.08] font-bold tracking-[-0.04em] outline-none sm:text-5xl";
 
   return (
     <div className="animate-fade-up mx-auto max-w-2xl">
@@ -257,11 +259,10 @@ export function VoiceTestScreen() {
 
       {step === "consent" && (
         <>
-          <p className="text-sm text-muted">Step 1 of 2: consent</p>
-          <h1 ref={heading} tabIndex={-1} className={cx("mt-1", title)}>
-            First, say hi to your coach
+          <h1 ref={heading} tabIndex={-1} className={title}>
+            Say hi to your coach
           </h1>
-          <p className="mt-2 text-muted">Read the line below out loud, then sing it on any note.</p>
+          <p className="mt-2 text-muted">Read the line out loud, then sing it.</p>
 
           <div className="mt-6">
             <Segmented
@@ -275,24 +276,28 @@ export function VoiceTestScreen() {
             />
           </div>
 
-          <Card className="mt-3 flex flex-col items-center px-6 py-8 text-center">
-            <p lang={phrase.lang} className="text-xl leading-snug font-semibold tracking-tight sm:text-2xl">
+          <Card className="mt-3 flex flex-col items-center overflow-hidden px-5 pt-8 pb-7 text-center sm:px-8">
+            <p lang={phrase.lang} className="text-2xl leading-snug font-bold tracking-[-0.02em] sm:text-[1.75rem]">
               “{phrase.text}”
             </p>
             {phrase.reading && <p className="mt-2 text-sm text-muted">{phrase.reading}</p>}
-            <button
-              type="button"
-              onClick={() => void (mic.listening ? endPhrase() : recordPhrase())}
-              disabled={starting}
-              className={cx(
-                "mt-7 grid size-18 place-items-center rounded-full text-accent-ink transition-colors duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent disabled:opacity-60",
-                mic.listening ? "animate-pulse-ring bg-danger" : "bg-accent hover:bg-accent/90",
-              )}
-              aria-label={mic.listening ? "Stop recording" : clip ? "Record the line again" : "Record the line"}
-            >
-              {starting ? <Loader2 className="size-7 animate-spin" /> : mic.listening ? <Square className="size-6 fill-current" /> : <Mic className="size-7" />}
-            </button>
-            <p className="mt-4 text-sm font-medium" role="status">
+            <div className="-mx-5 mt-2 self-stretch sm:-mx-8">
+              <MicStage listening={mic.listening}>
+                <button
+                  type="button"
+                  onClick={() => void (mic.listening ? endPhrase() : recordPhrase())}
+                  disabled={starting}
+                  className={cx(
+                    "grid size-18 place-items-center rounded-full text-accent-ink shadow-[0_8px_30px_color-mix(in_oklab,var(--sm-accent)_35%,transparent)] transition-[colors,transform] duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent disabled:opacity-60",
+                    mic.listening ? "bg-danger" : "bg-accent",
+                  )}
+                  aria-label={mic.listening ? "Stop recording" : clip ? "Record the line again" : "Record the line"}
+                >
+                  {starting ? <Loader2 className="size-7 animate-spin" /> : mic.listening ? <Square className="size-6 fill-current" /> : <Mic className="size-8" />}
+                </button>
+              </MicStage>
+            </div>
+            <p className="mt-1 text-sm font-semibold" role="status">
               {mic.listening
                 ? heard
                   ? "Got it. Tap to stop"
@@ -307,7 +312,7 @@ export function VoiceTestScreen() {
                       ? "Too short. Tap and read the line, then sing it"
                       : "Tap the mic and read the line"}
             </p>
-            <div className="mt-3 h-1.5 w-full max-w-60 overflow-hidden rounded-full bg-line" aria-hidden>
+            <div className="mt-3 h-1.5 w-full max-w-48 overflow-hidden rounded-full bg-line" aria-hidden>
               <div className="h-full rounded-full bg-success transition-[width]" style={{ width: `${(voicedMs / PHRASE_NEEDED_MS) * 100}%` }} />
             </div>
           </Card>
@@ -343,13 +348,12 @@ export function VoiceTestScreen() {
 
       {step === "range" && (
         <>
-          <p className="text-sm text-muted">Step 2 of 2: range</p>
-          <h1 ref={heading} tabIndex={-1} className={cx("mt-1", title)}>
-            Slide from your lowest to your highest note
+          <h1 ref={heading} tabIndex={-1} className={title}>
+            Slide low to high
           </h1>
-          <p className="mt-2 text-muted">Sing “ah” and glide slowly down as low as feels easy, then all the way up. Hold each end for a moment.</p>
+          <p className="mt-2 text-muted">Sing “ah” from your lowest easy note up to your highest. Never strain.</p>
 
-          <Card className="mt-5 p-4 sm:p-8">
+          <Card className="mt-6 p-4 sm:p-8">
             <div className="grid place-items-center">
               <PitchMeter
                 size={220}
@@ -379,9 +383,7 @@ export function VoiceTestScreen() {
               {analyzing ? <Loader2 className="size-5 animate-spin" /> : <Check className="size-5" />} {analyzing ? "Analysing…" : "I'm done"}
             </Button>
           </div>
-          <p className="mt-3 text-center text-[13px] text-muted">
-            {range.low != null && tooNarrow ? "Keep sliding: we need a few more notes." : "Find a quiet spot. Sing comfortably, never push into strain."}
-          </p>
+          {range.low != null && tooNarrow && <p className="mt-3 text-center text-[13px] text-muted">Keep sliding: we need a few more notes.</p>}
           <div className="mt-2 flex justify-center">
             <Button variant="ghost" onClick={backToConsent}>
               <ArrowLeft className="size-4" /> Back
@@ -394,22 +396,19 @@ export function VoiceTestScreen() {
         <>
           <h1 ref={heading} tabIndex={-1} className="outline-none">
             <span className="block text-lg text-muted">You&apos;re a</span>
-            <span className="block text-5xl leading-[1.1] font-bold tracking-[-0.03em]">{VOICE_TYPE_RANGES[result.voiceType].label}</span>
+            <span className="block text-[3.25rem] leading-[1.05] font-bold tracking-[-0.04em] sm:text-6xl">{VOICE_TYPE_RANGES[result.voiceType].label}</span>
           </h1>
 
           <Card className="mt-6 p-5 sm:p-8">
-            <dl className="grid grid-cols-3 gap-3">
+            <VoiceKeyboard low={result.lowestMidi} high={result.highestMidi} comfortLow={result.comfortLowMidi} comfortHigh={result.comfortHighMidi} />
+            <dl className="mt-6 grid grid-cols-3 gap-3">
               <Fact label="Comfort zone" value={`${midiToName(result.comfortLowMidi)}–${midiToName(result.comfortHighMidi)}`} />
               <Fact label="Full range" value={`${midiToName(result.lowestMidi)}–${midiToName(result.highestMidi)}`} />
               <Fact label="Stability" value={`${result.stability}%`} />
             </dl>
-            <div className="mt-6">
-              <PianoRange low={result.lowestMidi} high={result.highestMidi} comfortLow={result.comfortLowMidi} comfortHigh={result.comfortHighMidi} />
-            </div>
           </Card>
 
-          <p className="mt-4 text-sm text-muted">
-            We&apos;ll pick song keys inside your comfort zone.{" "}
+          <p className="mt-4 text-sm text-muted empty:hidden">
             {clip && consentVerified
               ? SITE_WITHOUT_OWN_VOICE ? "Your voice recording is saved too." : "Your voice recording is saved too, so songs can be sung in your voice."
               : profile?.consentAudioUrl
@@ -444,7 +443,7 @@ function RangeEnd({ label, midi }: { label: string; midi: number | null }) {
   return (
     <div>
       <p className="text-[13px] text-muted">{label}</p>
-      <p className="text-2xl font-bold tracking-tight tabular-nums">{midi != null ? midiToName(midi) : "–"}</p>
+      <p className="text-[1.75rem] leading-tight font-bold tracking-[-0.03em] tabular-nums">{midi != null ? midiToName(midi) : "–"}</p>
     </div>
   );
 }
@@ -453,7 +452,7 @@ function Fact({ label, value }: { label: string; value: string }) {
   return (
     <div>
       <dt className="text-[13px] text-muted">{label}</dt>
-      <dd className="mt-0.5 text-lg font-bold tracking-tight tabular-nums sm:text-xl">{value}</dd>
+      <dd className="mt-0.5 text-lg font-bold tracking-[-0.02em] tabular-nums sm:text-2xl">{value}</dd>
     </div>
   );
 }
