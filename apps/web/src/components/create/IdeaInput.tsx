@@ -51,8 +51,8 @@ export function IdeaInput({ value, onChange, onDictating }: { value: string; onC
           }}
           rows={6}
           aria-label="Your idea"
-          placeholder="e.g. We met on a rainy evening in Mumbai and I can't stop thinking about it…"
-          className="block w-full resize-y rounded-[24px] bg-transparent p-5 pb-2 text-lg leading-relaxed placeholder:text-faint"
+          placeholder="A rainy evening in Mumbai, the day we met…"
+          className="block w-full resize-y rounded-[24px] bg-transparent p-5 pb-2 text-lg leading-relaxed placeholder:text-faint sm:p-6 sm:pb-2 sm:text-xl"
         />
         <div className="flex min-h-15 items-center justify-end gap-3 px-3 pb-3">
           {status === "idle" && (
@@ -96,7 +96,7 @@ export function IdeaInput({ value, onChange, onDictating }: { value: string; onC
         </div>
       </div>
       {error != null && <InlineError className="mt-2" error={error} onRetry={retry} />}
-      {full && <p className="mt-1.5 text-[13px] text-muted">That was longer than the box holds, so the end was left out.</p>}
+      {full && <p className="mt-1.5 text-[13px] text-muted">Too long for the box, so the end was cut.</p>}
     </div>
   );
 }

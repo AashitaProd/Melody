@@ -2,21 +2,21 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Loader2, RefreshCw } from "lucide-react";
+import { Check, RefreshCw } from "lucide-react";
 import type { Song } from "@songmate/shared";
 import { api, ApiError, errorMessage, type JobView } from "@/lib/api";
 import { cacheSong, keys } from "@/lib/data";
 import { invalidate } from "@/lib/query";
 import { isCatalog, songHref, songSubtitle } from "@/lib/songs";
 import { WithSong } from "@/components/WithSong";
-import { SongCover, EqBars } from "@/components/brand";
-import { Button, Card, LinkButton, Notice, cx } from "@/components/ui";
+import { SongCover } from "@/components/brand";
+import { MusicScene } from "@/components/site/MusicScene";
+import { Button, LinkButton, Notice, cx } from "@/components/ui";
 import { NotifyWhenReady } from "@/components/pwa/Notifications";
 
 interface Step {
   id: string;
   label: string;
-  sub: string;
 }
 
 /** Every job step in the order the server runs them. `converting_voice` is sent for own-voice songs. */
@@ -26,17 +26,15 @@ const JOB_ORDER: readonly string[] = ["downloading", "composing", "recording_voi
 function stepsFor(song: Song): Step[] {
   if (isCatalog(song))
     return [
-      { id: "downloading", label: "Downloading the song", sub: "Fetching the original track" },
-      { id: "splitting_parts", label: "Splitting parts", sub: "Vocals and music on their own tracks" },
+      { id: "downloading", label: "Downloading the song" },
+      { id: "splitting_parts", label: "Splitting parts" },
     ];
   const steps = [
-    { id: "composing", label: "Composing music", sub: "Instrumental in your key" },
-    song.isDuet
-      ? { id: "recording_voices", label: "Recording AI voices", sub: "Male + female guide vocals" }
-      : { id: "recording_voices", label: "Recording AI voice", sub: "A guide vocal to sing along with" },
-    { id: "splitting_parts", label: "Splitting parts", sub: song.isDuet ? "One vocal track per part" : "Vocals and music on their own tracks" },
+    { id: "composing", label: "Composing music" },
+    { id: "recording_voices", label: song.isDuet ? "Recording AI voices" : "Recording AI voice" },
+    { id: "splitting_parts", label: "Splitting parts" },
   ];
-  if (song.ownVoice) steps.push({ id: "converting_voice", label: "Singing it in your voice", sub: "Using your voice recording" });
+  if (song.ownVoice) steps.push({ id: "converting_voice", label: "Singing it in your voice" });
   return steps;
 }
 
@@ -176,100 +174,98 @@ function Generating({ song, initialJobId }: { song: Song; initialJobId?: string 
   const idle = phase.kind === "idle" && !catalog;
   const status = done ? "Your song is ready" : stopped ? "We couldn't finish your song" : idle ? "Your lyrics are ready" : "Making your song";
 
-  return (
-    <div className="mx-auto flex min-h-[65vh] max-w-md animate-fade-up flex-col justify-center">
-      <SongCover song={song} size="lg" className="mx-auto mb-6 size-32! sm:size-40!" />
-      <div className="text-center">
-        <p role="status" className="inline-flex items-center gap-2 text-[15px] text-muted">
-          {!done && !stopped && !idle && <EqBars className="text-accent" />}
-          {status}
-        </p>
-        <h1 className="mt-1 text-[2.125rem] leading-[1.12] font-bold tracking-[-0.03em] text-balance">{song.title}</h1>
-        <p className="mt-2 text-muted">{catalog ? songSubtitle(song) : `${song.key} · ${song.bpm} bpm`}</p>
-      </div>
+  const running = !done && !stopped && !idle;
+  const step = steps[Math.min(stepIndex, steps.length - 1)];
 
-      {idle ? (
-        <div className="mt-8 space-y-2">
-          <Button size="lg" className="w-full" onClick={() => setPhase({ kind: "starting" })}>
-            Create music
-          </Button>
-          <LinkButton href={`/app/songs/${song.id}/edit`} variant="ghost" className="w-full">
-            Back to lyrics
-          </LinkButton>
-        </div>
-      ) : stopped ? (
-        <div className="mt-8 space-y-2">
-          <Notice tone="error" className="mb-4">
-            {phase.kind === "failed" ? phase.message : phase.kind === "error" ? errorMessage(phase.error) : "The song could not be downloaded."}
-          </Notice>
-          {catalog ? (
-            <LinkButton href={home} size="lg" className="w-full">
-              Go back
-            </LinkButton>
-          ) : (
-            <>
-              <Button
-                size="lg"
-                className="w-full"
-                onClick={() => {
-                  setJob(null);
-                  setPhase({ kind: "starting" });
-                }}
-              >
-                <RefreshCw className="size-5" /> Try again
-              </Button>
-              <LinkButton href={`/app/songs/${song.id}/edit`} variant="ghost" className="w-full">
-                Back to lyrics
-              </LinkButton>
-            </>
-          )}
-        </div>
+  return (
+    <div className="mx-auto flex min-h-[65vh] max-w-2xl animate-fade-up flex-col justify-center">
+      {/* The music moment: waves through a bouncing disc while the song is made; the cover once it has stopped. */}
+      {stopped ? (
+        <SongCover song={song} size="lg" className="mx-auto mb-6 size-32! sm:size-40!" />
       ) : (
-        <>
-          <div
-            className="mt-8 h-1.5 overflow-hidden rounded-full bg-line"
-            role="progressbar"
-            aria-label="Progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(progress * 100)}
-          >
-            <div className="h-full rounded-full bg-accent transition-[width] duration-700" style={{ width: `${Math.max(3, progress * 100)}%` }} />
-          </div>
-          <Card className="mt-6">
-            <ol className="divide-y divide-line px-4">
-              {steps.map((s, i) => {
-                const state = i < stepIndex ? "done" : i === stepIndex ? "active" : "todo";
-                return (
-                  <li key={s.id} aria-current={state === "active" ? "step" : undefined} className="flex items-center gap-3.5 py-3.5">
-                    <span className={cx("grid size-5 shrink-0 place-items-center", state === "done" ? "text-success" : "text-accent")}>
-                      {state === "done" ? (
-                        <Check className="size-5" />
-                      ) : state === "active" ? (
-                        <Loader2 className="size-5 animate-spin" />
-                      ) : (
-                        <span className="size-2 rounded-full bg-line-strong" />
-                      )}
-                    </span>
-                    <div>
-                      <p className={cx("text-[15px] font-semibold", state === "todo" && "text-muted")}>{s.label}</p>
-                      <p className="text-[13px] text-muted">{s.sub}</p>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          </Card>
-          {netError != null ? (
-            <Notice tone="warn" className="mt-4">
-              {errorMessage(netError)} Still trying…
-            </Notice>
-          ) : (
-            <p className="mt-4 text-center text-[13px] text-muted">This usually takes under a minute.</p>
-          )}
-          {!done && <NotifyWhenReady className="mt-4" />}
-        </>
+        <MusicScene height={280} notes={running} className="sm:-mx-6 sm:w-auto" />
       )}
+      <div className="mx-auto w-full max-w-md">
+        <div className="text-center">
+          <p role="status" className="text-[15px] font-medium text-muted">
+            {status}
+          </p>
+          <h1 className="mt-1 text-[2.25rem] leading-[1.08] font-bold tracking-[-0.04em] text-balance break-words sm:text-5xl">{song.title}</h1>
+          {catalog && <p className="mt-2 text-muted">{songSubtitle(song)}</p>}
+        </div>
+
+        {idle ? (
+          <div className="mt-8 space-y-2">
+            <Button size="lg" className="w-full" onClick={() => setPhase({ kind: "starting" })}>
+              Create music
+            </Button>
+            <LinkButton href={`/app/songs/${song.id}/edit`} variant="ghost" className="w-full">
+              Back to lyrics
+            </LinkButton>
+          </div>
+        ) : stopped ? (
+          <div className="mt-8 space-y-2">
+            <Notice tone="error" className="mb-4">
+              {phase.kind === "failed" ? phase.message : phase.kind === "error" ? errorMessage(phase.error) : "The song could not be downloaded."}
+            </Notice>
+            {catalog ? (
+              <LinkButton href={home} size="lg" className="w-full">
+                Go back
+              </LinkButton>
+            ) : (
+              <>
+                <Button
+                  size="lg"
+                  className="w-full"
+                  onClick={() => {
+                    setJob(null);
+                    setPhase({ kind: "starting" });
+                  }}
+                >
+                  <RefreshCw className="size-5" /> Try again
+                </Button>
+                <LinkButton href={`/app/songs/${song.id}/edit`} variant="ghost" className="w-full">
+                  Back to lyrics
+                </LinkButton>
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="mt-8 flex items-baseline justify-between gap-3 text-[15px]">
+              <span className={cx("flex min-w-0 items-center gap-2 font-semibold", done && "text-success")}>
+                {done && <Check className="size-4 shrink-0" aria-hidden />}
+                <span className="truncate">{done ? "Done" : step.label}</span>
+              </span>
+              <span className="shrink-0 text-muted tabular-nums">
+                {steps.length > 1 && !done && (
+                  <span className="mr-2">
+                    {stepIndex + 1}/{steps.length}
+                  </span>
+                )}
+                {Math.round(progress * 100)}%
+              </span>
+            </div>
+            <div
+              className="mt-2.5 h-2 overflow-hidden rounded-full bg-line"
+              role="progressbar"
+              aria-label="Progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(progress * 100)}
+              aria-valuetext={`${done ? "Done" : step.label}, ${Math.round(progress * 100)}%`}
+            >
+              <div className="h-full rounded-full bg-accent transition-[width] duration-700" style={{ width: `${Math.max(3, progress * 100)}%` }} />
+            </div>
+            {netError != null && (
+              <Notice tone="warn" className="mt-4">
+                {errorMessage(netError)} Still trying…
+              </Notice>
+            )}
+            {!done && <NotifyWhenReady className="mt-6" />}
+          </>
+        )}
+      </div>
     </div>
   );
 }
