@@ -35,7 +35,8 @@ interface Deps {
 function fit(lines: LyricLine[], durationMs: number): LyricLine[] {
   const last = lines.at(-1)?.endMs ?? 0;
   const scale = last > durationMs ? (durationMs * 0.97) / last : 1;
-  return lines.map((l) => ({
+  // Word times are measured on one audio; these lines are for new audio.
+  return lines.map(({ words: _measured, ...l }) => ({
     ...l,
     startMs: Math.round(l.startMs * scale),
     endMs: Math.round(l.endMs * scale),

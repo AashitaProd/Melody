@@ -76,7 +76,7 @@ function toSong(r: Row, lines: Row[]): Song {
     coverGradient: [r.cover_gradient[0], r.cover_gradient[1]],
     status: r.status,
     lines: lines.map(
-      (l): LyricLine => ({ id: l.id, section: l.section, text: l.text, part: l.part, startMs: l.start_ms, endMs: l.end_ms, notes: l.notes }),
+      (l): LyricLine => ({ id: l.id, section: l.section, text: l.text, part: l.part, startMs: l.start_ms, endMs: l.end_ms, notes: l.notes, ...(l.words ? { words: l.words } : {}) }),
     ),
   };
   if (r.catalog) song.catalog = r.catalog;
@@ -403,8 +403,8 @@ export class PgRepo implements Repo {
     await c.query('delete from song_lines where song_id = $1', [song.id]);
     if (song.lines.length) {
       await c.query(
-        `insert into song_lines (id, song_id, position, section, text, part, start_ms, end_ms, notes)
-         select * from unnest($1::text[], $2::text[], $3::smallint[], $4::text[], $5::text[], $6::text[], $7::int[], $8::int[], $9::jsonb[])`,
+        `insert into song_lines (id, song_id, position, section, text, part, start_ms, end_ms, notes, words)
+         select * from unnest($1::text[], $2::text[], $3::smallint[], $4::text[], $5::text[], $6::text[], $7::int[], $8::int[], $9::jsonb[], $10::jsonb[])`,
         [
           song.lines.map((l) => l.id),
           song.lines.map(() => song.id),
@@ -415,6 +415,7 @@ export class PgRepo implements Repo {
           song.lines.map((l) => Math.round(l.startMs)),
           song.lines.map((l) => Math.round(l.endMs)),
           song.lines.map((l) => JSON.stringify(l.notes)),
+          song.lines.map((l) => (l.words ? JSON.stringify(l.words) : null)),
         ],
       );
     }

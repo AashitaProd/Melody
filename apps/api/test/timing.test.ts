@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PitchTrack } from '../src/catalog/analysis.ts';
-import { placeLines, SongTimer, sungPhrases, withWords, type HeardLine, type Listener } from '../src/music/timing.ts';
+import { placeLines, placeWords, SongTimer, sungPhrases, syllablePace, withWords, type AlignedWord, type HeardLine, type Listener } from '../src/music/timing.ts';
 import { consonants, matchWords, type HeardWord } from '../src/music/heard-words.ts';
 import type { LyricLine } from '../src/shared.ts';
 
@@ -164,4 +164,77 @@ test('timer: never throws', async () => {
   assert.equal(await makeTimer(async () => Promise.reject(new Error('it took too long'))).time(song, new Uint8Array(), 'pa'), undefined);
   assert.equal(await makeTimer(async () => PUNJABI.heard, null).time(song, new Uint8Array(), 'pa'), undefined);
   assert.equal(await makeTimer(async () => heard([[0, 1, 0]])).time(song, new Uint8Array(), 'pa'), undefined);
+});
+
+// ---------- words ----------
+
+const sure = (startMs: number, endMs: number, p = 0.9): AlignedWord => ({ startMs, endMs, p });
+const onset = (startMs: number, durMs = 300) => ({ midi: 60, startMs, durMs });
+
+test('words: sure words stay where Whisper heard them, then move onto a note start nearby', () => {
+  const out = placeWords('ek do teen', { startMs: 1000, endMs: 4000 }, [onset(1000), onset(1900), onset(2400)], [sure(1000, 1500), sure(1800, 2200), sure(2500, 3600)], 250)!;
+  assert.deepEqual(out.map((w) => w.startMs), [1000, 1900, 2400]);
+  // A word ends when Whisper hears it end, or when the next begins.
+  assert.deepEqual(out.map((w) => w.endMs), [1500, 2200, 3600]);
+});
+
+test('words: a note further away than a sure word may move is left alone', () => {
+  const out = placeWords('ek do', { startMs: 0, endMs: 3000 }, [onset(0), onset(1400)], [sure(0, 900), sure(1000, 2000)], 250)!;
+  assert.equal(out[1].startMs, 1000);
+});
+
+test('words: unsure words between sure ones share the time by syllables', () => {
+  const out = placeWords('ek hazaaron do teen', { startMs: 0, endMs: 5000 }, [], [sure(0, 400), sure(900, 1000, 0.05), sure(3000, 3100, 0.0), sure(4000, 4800)], 250)!;
+  // 'ek' (1 syllable) then 'hazaaron' (3) then 'do' (1): 4000 ms over 5 syllables.
+  assert.deepEqual(out.map((w) => w.startMs), [0, 800, 3200, 4000]);
+});
+
+test('words: unsure words before the first sure one go at the pace, not over the silence', () => {
+  // The line starts at 1000, but singing only starts near 4000: the repeated line before it is not these words.
+  const out = placeWords('aur teri yaad', { startMs: 1000, endMs: 6000 }, [], [sure(1000, 1200, 0.03), sure(4300, 4700), sure(4800, 5500)], 250)!;
+  assert.deepEqual(out.map((w) => w.startMs), [4050, 4300, 4800]);
+});
+
+test('words: the first word starts with the line when the line starts just before', () => {
+  const out = placeWords('and the night', { startMs: 1000, endMs: 4000 }, [], [sure(0, 100, 0.0), sure(1400, 1600), sure(1700, 3000)], 250)!;
+  assert.equal(out[0].startMs, 1000);
+  assert.ok(out[1].startMs === 1400 && out[2].startMs === 1700);
+});
+
+test('words: unsure words after the last sure one are squeezed into the line', () => {
+  const out = placeWords('ek do teen char', { startMs: 0, endMs: 1500 }, [], [sure(0, 200), sure(0, 0, 0), sure(0, 0, 0), sure(0, 0, 0)], 500)!;
+  assert.equal(out[0].startMs, 0);
+  for (let i = 1; i < 4; i++) assert.ok(out[i].startMs > out[i - 1].startMs && out[i].startMs <= 1500 - 80);
+});
+
+test('words: kept inside the line and in order, whatever Whisper says', () => {
+  const out = placeWords('ek do teen', { startMs: 1000, endMs: 2000 }, [], [sure(900, 1100), sure(800, 1000), sure(5000, 6000)], 250)!;
+  // 'do' heard before 'ek' and 'teen' after the line are not sure where they are.
+  assert.equal(out[0].startMs, 1000);
+  assert.ok(out[1].startMs >= out[0].startMs + 80 && out[2].startMs >= out[1].startMs + 80 && out[2].startMs <= 1920);
+  assert.ok(out.every((w) => w.endMs > w.startMs && w.endMs <= 2000));
+});
+
+test('words: nothing when Whisper is sure of no word, its words do not fit the text, or the line takes no time', () => {
+  assert.equal(placeWords('ek do', { startMs: 0, endMs: 2000 }, [], [sure(0, 500, 0.1), sure(600, 900, 0.2)], 250), undefined);
+  assert.equal(placeWords('ek do', { startMs: 0, endMs: 2000 }, [], [sure(0, 500)], 250), undefined);
+  assert.equal(placeWords('ek do', { startMs: 0, endMs: 2000 }, [], undefined, 250), undefined);
+  assert.equal(placeWords('ek do', { startMs: 3000, endMs: 3000 }, [], [sure(3000, 3000), sure(3000, 3000)], 250), undefined);
+});
+
+test('pace: from sure words one after the other, else a default', () => {
+  const texts = ['ek do teen char paanch chhe'];
+  const words = [sure(0, 0), sure(300, 0), sure(600, 0), sure(900, 0), sure(1200, 0), sure(1500, 0)];
+  assert.equal(syllablePace(texts, [{ startMs: 0, endMs: 0, score: 1, words }]), 300);
+  assert.equal(syllablePace(texts, [{ startMs: 0, endMs: 0, score: 1 }]), 250);
+});
+
+test('timer: words of each line where Whisper heard them, and old word times dropped', async () => {
+  // Whisper is sure of the words of line 2 (7 words), from where it starts.
+  const words = [0, 1, 2, 3, 4, 5, 6].map((k) => sure(10150 + k * 400, 10150 + k * 400 + 300));
+  const withOld = lines.map((l) => ({ ...l, words: [{ startMs: 1, endMs: 2 }] }));
+  const timer = makeTimer(async () => PUNJABI.heard.map((h, i) => (i === 2 ? { ...h, words } : h)));
+  const out = (await timer.time({ lines: withOld, durationMs: 41_000 }, new Uint8Array([1]), 'pa'))!;
+  assert.deepEqual(out[2].words?.map((w) => w.startMs), [10150, 10550, 10950, 11350, 11750, 12150, 12550]);
+  assert.equal(out[1].words, undefined);
 });

@@ -52,6 +52,9 @@ test('users and sessions', opts, async () => {
 test('songs round-trip exactly, are scoped by user, and cascade on delete', opts, async () => {
   const u = await repo.createUser({ email: 's@example.test', passwordHash: 'h', displayName: 'S' });
   const song: Song = { ...structuredClone(mockSongs[0]), audio: { full: 'http://x/full.wav', maleVocal: 'http://x/m.wav' } };
+  // Word times on one line, none on the others.
+  const first = song.lines[0];
+  first.words = first.text.split(/\s+/).map((_, i) => ({ startMs: first.startMs + i * 300, endMs: first.startMs + i * 300 + 250 }));
   const saved = await repo.saveSong(u.id, song);
   assert.deepEqual(saved, { ...song, createdAt: new Date(song.createdAt).toISOString() });
   assert.equal(await repo.getSong(GUEST_USER_ID, song.id), undefined);

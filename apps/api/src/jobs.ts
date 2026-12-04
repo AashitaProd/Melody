@@ -48,11 +48,14 @@ export interface ImportOutcome {
  */
 export type ImportTask = (onProgress: (p: GenerationProgress) => Promise<void>) => Promise<ImportOutcome>;
 
-/** `lines` with the times and notes of the same lines in `timed` (a line edited meanwhile keeps its own). */
+/** `lines` with the times, notes and word times of the same lines in `timed` (a line edited meanwhile keeps its own). */
 function withTimes(lines: LyricLine[], timed: LyricLine[] = []): LyricLine[] {
-  return lines.map((l) => {
-    const t = timed.find((x) => x.id === l.id && x.text === l.text);
-    return t ? { ...l, startMs: t.startMs, endMs: t.endMs, notes: t.notes } : l;
+  return lines.map((line) => {
+    const t = timed.find((x) => x.id === line.id && x.text === line.text);
+    if (!t) return line;
+    // Word times belong to the audio they were measured on: none from the new audio means none at all.
+    const { words: _old, ...l } = line;
+    return { ...l, startMs: t.startMs, endMs: t.endMs, notes: t.notes, ...(t.words ? { words: t.words } : {}) };
   });
 }
 const STUCK_MESSAGE = 'Making the music took too long. Please try again.';

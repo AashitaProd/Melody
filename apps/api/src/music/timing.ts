@@ -8,6 +8,7 @@
  *  2. The vocal pitch (f0 from the stem splitter) shows where singing starts and stops. Each line is
  *     moved to a phrase start nearby, the less sure Whisper is the further (placeLines).
  *  3. The melody notes of each line come from the same pitch.
+ *  4. The words of each line: where Whisper heard them, inside the line and onto its notes (placeWords).
  *
  * Timing never fails a generation: whatever goes wrong, SongTimer answers undefined and the song
  * keeps its planned times.
@@ -18,7 +19,7 @@ import { join } from 'node:path';
 import { MAX_LINE_MS, PitchTrack, segmentNotes } from '../catalog/analysis.ts';
 import { runPython } from '../catalog/align.ts';
 import { syllableCount } from '../shared.ts';
-import type { LyricLine, Song } from '../shared.ts';
+import type { LineWord, LyricLine, MelodyNote, Song } from '../shared.ts';
 import { matchWords, type HeardWord } from './heard-words.ts';
 import { ffmpegRunner, type FfmpegRunner } from './own-voice.ts';
 import type { StemSplitClient } from './split.ts';
@@ -30,6 +31,15 @@ export interface HeardLine {
   score: number;
   /** Its words are not in what Whisper wrote down: the line may be skipped. */
   unsung?: boolean;
+  /** Where Whisper places each of the line's words (split on spaces), when it could tell. */
+  words?: AlignedWord[];
+}
+
+/** One word of a line as Whisper places it; `p` (0..1) is how sure it is. */
+export interface AlignedWord {
+  startMs: number;
+  endMs: number;
+  p: number;
 }
 
 export interface LineTime {
@@ -93,7 +103,7 @@ export function withWords(texts: string[], aligned: HeardLine[], words: HeardWor
   if (read < Math.max(2, texts.length * READ_SHARE)) return aligned;
   return aligned.map((line, i) => {
     const m = matches[i];
-    if (m && m.share >= HEARD_SHARE) return { startMs: m.startMs, endMs: m.endMs, score: Math.min(1, m.share) };
+    if (m && m.share >= HEARD_SHARE) return { startMs: m.startMs, endMs: m.endMs, score: Math.min(1, m.share), words: line.words };
     // Aligned between the lines around it, it may be right; elsewhere it is not.
     const before = Math.max(0, ...matches.slice(0, i).map((x) => (x && x.share >= HEARD_SHARE ? x.endMs : 0)));
     const after = Math.min(Infinity, ...matches.slice(i + 1).map((x) => (x && x.share >= HEARD_SHARE ? x.startMs : Infinity)));
@@ -269,6 +279,102 @@ export function placeLines(texts: string[], heard: HeardLine[], track: PitchTrac
   });
 }
 
+// ---------- words (pure) ----------
+
+/** A word Whisper places this surely is sung there (measured: sung words 0.3 to 1.0, unsung ones under 0.1). */
+const SURE_WORD = 0.3;
+/** A word may start this much before its line's start (Whisper runs early on a soft first consonant). */
+const EARLY_WORD_MS = 250;
+/** Shortest time a word is shown. */
+const MIN_WORD_MS = 80;
+/** A note start this close to a word's start is where it really starts: the pitch is sharper in time than Whisper. */
+const SNAP_SURE_MS = 150;
+const SNAP_GUESS_MS = 300;
+/** An unsure first word this close after its line's start starts with the line. */
+const LINE_START_PULL_MS = 500;
+/** Singing pace when a song gives nothing to measure it by. */
+const DEFAULT_SYLLABLE_MS = 250;
+
+/** Typical time per syllable in this song: between surely placed words one after the other. */
+export function syllablePace(texts: string[], heard: HeardLine[]): number {
+  const gaps: number[] = [];
+  texts.forEach((text, i) => {
+    const words = text.split(/\s+/).filter(Boolean);
+    const aligned = heard[i]?.words;
+    if (aligned?.length !== words.length) return;
+    for (let k = 0; k + 1 < words.length; k++) {
+      const [a, b] = [aligned[k], aligned[k + 1]];
+      if (a.p >= SURE_WORD && b.p >= SURE_WORD && b.startMs > a.startMs) gaps.push((b.startMs - a.startMs) / syllableCount(words[k]));
+    }
+  });
+  return gaps.length >= 5 ? Math.min(600, Math.max(120, median(gaps))) : DEFAULT_SYLLABLE_MS;
+}
+
+/**
+ * When each word of a line is sung, inside the line's final time. Words Whisper is sure of stay where
+ * it heard them; the others share out the time between them by syllables, or go at the song's pace
+ * before the first and after the last sure word, so an unsung stretch is not read as theirs. Each
+ * start then moves to a note start nearby. Undefined when Whisper was sure of no word of the line:
+ * the app's own estimate (from the notes) is as good then.
+ */
+export function placeWords(text: string, line: LineTime, notes: MelodyNote[], aligned: AlignedWord[] | undefined, msPerSyllable: number): LineWord[] | undefined {
+  const words = text.split(/\s+/).filter(Boolean);
+  const n = words.length;
+  if (!n || aligned?.length !== n || line.endMs - line.startMs < n * MIN_WORD_MS) return undefined;
+  const counts = words.map(syllableCount);
+  const latest = line.endMs - MIN_WORD_MS;
+  // Sure words inside the line, in order: one placed before an earlier sure word is dropped.
+  const sure: (number | undefined)[] = new Array(n).fill(undefined);
+  let last = -Infinity;
+  aligned.forEach((w, i) => {
+    if (w.p < SURE_WORD || w.startMs < line.startMs - EARLY_WORD_MS || w.startMs > latest) return;
+    const at = Math.max(line.startMs, w.startMs);
+    if (at <= last) return;
+    sure[i] = last = at;
+  });
+  const anchors = sure.flatMap((at, i) => (at === undefined ? [] : [i]));
+  if (!anchors.length) return undefined;
+
+  const syl = (a: number, b: number) => counts.slice(a, b).reduce((x, y) => x + y, 0);
+  const starts: number[] = new Array(n);
+  for (const i of anchors) starts[i] = sure[i]!;
+  // Before the first sure word: at the song's pace, back from it; never before the line.
+  const first = anchors[0];
+  for (let i = first - 1; i >= 0; i--) starts[i] = Math.max(line.startMs, starts[first] - syl(i, first) * msPerSyllable);
+  // The line starts where singing does: a first word that would start just after it starts with it.
+  if (first > 0 && starts[0] - line.startMs <= LINE_START_PULL_MS) starts[0] = line.startMs;
+  // Between sure words: by syllables.
+  for (let k = 0; k + 1 < anchors.length; k++) {
+    const [a, b] = [anchors[k], anchors[k + 1]];
+    for (let i = a + 1; i < b; i++) starts[i] = starts[a] + ((starts[b] - starts[a]) * syl(a, i)) / syl(a, b);
+  }
+  // After the last: at the song's pace, squeezed in when the line ends first.
+  const end = anchors.at(-1)!;
+  if (end < n - 1) {
+    const room = latest - starts[end];
+    const want = syl(end, n - 1) * msPerSyllable;
+    const scale = want > room ? room / want : 1;
+    for (let i = end + 1; i < n; i++) starts[i] = starts[end] + syl(end, i) * msPerSyllable * scale;
+  }
+
+  // Onto the notes, keeping the order and the shortest word.
+  const onsets = notes.map((x) => x.startMs).filter((ms) => ms >= line.startMs && ms <= latest);
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const reach = sure[i] === undefined ? SNAP_GUESS_MS : SNAP_SURE_MS;
+    const lo = i ? out[i - 1] + MIN_WORD_MS : line.startMs;
+    const hi = latest - (n - 1 - i) * MIN_WORD_MS;
+    const near = onsets.filter((ms) => Math.abs(ms - starts[i]) <= reach && ms >= lo && ms <= hi);
+    const at = near.length ? near.reduce((x, y) => (Math.abs(y - starts[i]) < Math.abs(x - starts[i]) ? y : x)) : starts[i];
+    out.push(Math.round(Math.min(hi, Math.max(lo, at))));
+  }
+  return out.map((startMs, i) => {
+    const next = i + 1 < n ? out[i + 1] : line.endMs;
+    const own = sure[i] !== undefined ? aligned[i].endMs : next;
+    return { startMs, endMs: Math.round(Math.max(startMs + MIN_WORD_MS, Math.min(next, own))) };
+  });
+}
+
 // ---------- running it ----------
 
 /** Times the lines of a song's vocal. Answers undefined, never throws, when it can't. */
@@ -320,10 +426,13 @@ export class SongTimer implements LineTimer {
         console.warn('[timing] too little singing for these words; keeping the planned times.');
         return undefined;
       }
-      return song.lines.map((l, i) => {
+      const pace = syllablePace(texts, heard.value);
+      return song.lines.map(({ words: _old, ...l }, i) => {
         const startMs = Math.min(times[i].startMs, song.durationMs);
         const endMs = Math.min(times[i].endMs, song.durationMs);
-        return { ...l, startMs, endMs, notes: segmentNotes(track.value, startMs, endMs) };
+        const notes = segmentNotes(track.value, startMs, endMs);
+        const words = placeWords(l.text, { startMs, endMs }, notes, heard.value[i].words, pace);
+        return { ...l, startMs, endMs, notes, ...(words ? { words } : {}) };
       });
     } catch (err) {
       console.warn('[timing] keeping the planned times:', err instanceof Error ? err.message : err);

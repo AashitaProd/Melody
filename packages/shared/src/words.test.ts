@@ -83,3 +83,24 @@ test('progress through a line', () => {
   assert.deepEqual(wordProgress(w, 1500), { index: 1, frac: 0 });
   assert.deepEqual(wordProgress(w, 9999), { index: 1, frac: 1 });
 });
+
+test('measured word times are used as they are', () => {
+  const w = wordTimings({ ...line('ek do teen', 1000, 4000, [note(60, 1000, 900), note(64, 2100, 1500)]), words: [{ startMs: 1000, endMs: 1600 }, { startMs: 2100, endMs: 2600 }, { startMs: 2700, endMs: 3500 }] });
+  assert.deepEqual(w.map((x) => [x.startMs, x.endMs]), [[1000, 1600], [2100, 2600], [2700, 3500]]);
+  // The pitch is still the note being sung as the word starts.
+  assert.deepEqual(w.map((x) => x.midi), [60, 64, 64]);
+});
+
+test('measured word times stay inside the line, in order', () => {
+  const w = wordTimings({ ...line('ek do teen', 1000, 2000), words: [{ startMs: 500, endMs: 1200 }, { startMs: 900, endMs: 5000 }, { startMs: 4000, endMs: 4500 }] });
+  assert.equal(w[0].startMs, 1000);
+  assert.ok(w[1].startMs >= w[0].startMs + 80 && w[2].startMs >= w[1].startMs + 80);
+  assert.ok(w.every((x) => x.endMs > x.startMs && x.endMs <= 2000));
+});
+
+test('measured word times that do not fit the words are not used', () => {
+  // The line was edited after it was timed: the estimate from the notes is used.
+  const plain = wordTimings(line('ek do teen', 1000, 2500, [note(60, 1000, 500), note(62, 1500, 500), note(64, 2000, 500)]));
+  const stale = wordTimings({ ...line('ek do teen', 1000, 2500, [note(60, 1000, 500), note(62, 1500, 500), note(64, 2000, 500)]), words: [{ startMs: 1000, endMs: 1100 }] });
+  assert.deepEqual(stale, plain);
+});
