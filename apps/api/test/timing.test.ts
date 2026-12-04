@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PitchTrack } from '../src/catalog/analysis.ts';
-import { heardShare, placeLines, placeWords, SongTimer, sungPhrases, syllablePace, withWords, WELL_SUNG_SHARE, type AlignedWord, type HeardLine, type Listener } from '../src/music/timing.ts';
+import { describeLines, describeWords, heardShare, placeLines, placeWords, SongTimer, sungPhrases, syllablePace, withWords, WELL_SUNG_SHARE, type AlignedWord, type HeardLine, type Listener } from '../src/music/timing.ts';
 import { consonants, matchWords, type HeardWord } from '../src/music/heard-words.ts';
 import type { LyricLine } from '../src/shared.ts';
 
@@ -143,7 +143,28 @@ test('words that hardly match any line are not used', () => {
 });
 
 const lines: LyricLine[] = PUNJABI.texts.map((text, i) => ({ id: `s-l${i}`, section: 'verse', text, part: 'both', startMs: 0, endMs: 0, notes: [] }));
-const makeTimer = (listen: Listener, f0: unknown = PUNJABI.f0) => new SongTimer(listen, { splitAudio: async () => ({ f0 }) as never }, async (args) => (await import('node:fs/promises')).writeFile(args.at(-1)!, 'flac'));
+const makeTimer = (listen: Listener, f0: unknown = PUNJABI.f0, log: (m: string) => void = () => {}) =>
+  new SongTimer(listen, { splitAudio: async () => ({ f0 }) as never }, async (args) => (await import('node:fs/promises')).writeFile(args.at(-1)!, 'flac'), log);
+
+test('timer: logs what Whisper heard of each line and where it was placed', async () => {
+  const logged: string[] = [];
+  const out = (await makeTimer(async () => PUNJABI.heard, PUNJABI.f0, (m) => logged.push(m)).time({ lines, durationMs: 41_000 }, new Uint8Array([1]), 'pa'))!;
+  assert.equal(logged.length, 1);
+  const rows = logged[0].split('\n');
+  assert.match(rows[0], /^\[timing\] s-l0, 8 lines, 41\.00 s, pa: 63% heard/);
+  assert.equal(rows.length, 9);
+  const h = PUNJABI.heard[2];
+  assert.ok(rows[3].startsWith(`  2 ${JSON.stringify(PUNJABI.texts[2])} heard ${(h.startMs / 1000).toFixed(2)}-${(h.endMs / 1000).toFixed(2)} score ${h.score.toFixed(2)}`));
+  assert.ok(rows[3].endsWith(` -> placed ${(out[2].startMs / 1000).toFixed(2)}-${(out[2].endMs / 1000).toFixed(2)}`));
+});
+
+test('log lines: word starts with how sure, lines that may be left out, and the words heard', () => {
+  const row = describeLines(['ek do'], [{ startMs: 71_500, endMs: 72_900, score: 0.4, unsung: true, words: [{ startMs: 71_500, endMs: 72_000, p: 0.9 }, { startMs: 72_100, endMs: 72_900, p: 0.25 }] }], [{ startMs: 84_100, endMs: 86_000 }]);
+  assert.equal(row, '  0 "ek do" heard 71.50-72.90 score 0.40 unsung words 71.50/0.90 72.10/0.25 -> placed 84.10-86.00');
+  assert.equal(describeLines(['ek', 'do'], [{ startMs: 0, endMs: 500, score: 0 }]), '  0 "ek" heard 0.00-0.50 score 0.00 words -\n  1 "do" not heard');
+  assert.equal(describeWords([{ text: 'ek', startMs: 1200, endMs: 1500 }, { text: 'do', startMs: 1600, endMs: 1900 }]), 'ek@1.20 do@1.60');
+  assert.equal(describeWords(undefined), 'nothing');
+});
 
 test('timer: times, notes and everything else of each line; nothing past the end of the song', async () => {
   const asked: unknown[] = [];

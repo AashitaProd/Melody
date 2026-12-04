@@ -436,7 +436,34 @@ export interface LineTimer {
 /** Places lines on an audio file; `language` is a Whisper code ("hi"). */
 export type Listener = (audioPath: string, texts: string[], language: string, timeoutMs: number) => Promise<HeardLine[]>;
 
-export function whisperListener(python: string, script: string): Listener {
+/** Where log lines go; the server's log by default. */
+export type TimingLog = (message: string) => void;
+const toConsole: TimingLog = (message) => console.info(message);
+
+const sec = (ms: number) => (ms / 1000).toFixed(2);
+
+/**
+ * One line per lyric line: where Whisper put it, how sure it was, its word starts (s/p) and, when
+ * given, where it was placed. For checking a song's timing from the server's log.
+ */
+export function describeLines(texts: string[], heard: HeardLine[], placed?: LineTime[]): string {
+  return texts
+    .map((text, i) => {
+      const h = heard[i];
+      if (!h) return `  ${i} ${JSON.stringify(text)} not heard`;
+      const words = h.words?.length ? h.words.map((w) => `${sec(w.startMs)}/${w.p.toFixed(2)}`).join(' ') : '-';
+      const at = placed?.[i] ? ` -> placed ${sec(placed[i].startMs)}-${sec(placed[i].endMs)}` : '';
+      return `  ${i} ${JSON.stringify(text)} heard ${sec(h.startMs)}-${sec(h.endMs)} score ${h.score.toFixed(2)}${h.unsung ? ' unsung' : ''} words ${words}${at}`;
+    })
+    .join('\n');
+}
+
+/** What Whisper wrote down unprompted: each word and its start (s). */
+export function describeWords(words: HeardWord[] | undefined): string {
+  return words?.length ? words.map((w) => `${w.text}@${sec(w.startMs)}`).join(' ') : 'nothing';
+}
+
+export function whisperListener(python: string, script: string, log: TimingLog = toConsole): Listener {
   // One at a time: a run takes several CPU cores and 2 GB.
   let queue: Promise<unknown> = Promise.resolve();
   return (audioPath, texts, language, timeoutMs) => {
@@ -444,6 +471,7 @@ export function whisperListener(python: string, script: string): Listener {
       const stdout = await runPython(python, [script, audioPath, '--language', language], JSON.stringify({ lines: texts }), timeoutMs);
       const { lines, words } = JSON.parse(stdout) as { lines?: HeardLine[]; words?: HeardWord[] };
       if (!Array.isArray(lines) || lines.length !== texts.length) throw new Error('unexpected answer');
+      log(`[timing] Whisper aligned the lines:\n${describeLines(texts, lines)}\n[timing] Whisper heard: ${describeWords(words)}`);
       return words?.length ? withWords(texts, lines, words) : lines;
     });
     queue = run.catch(() => {});
@@ -459,6 +487,7 @@ export class SongTimer implements LineTimer {
     private listen: Listener,
     private splitter: Pick<StemSplitClient, 'splitAudio'>,
     private ffmpeg: FfmpegRunner = ffmpegRunner(),
+    private log: TimingLog = toConsole,
   ) {}
 
   async time(song: Pick<Song, 'lines' | 'durationMs'>, vocals: Uint8Array, language: string): Promise<LyricLine[] | undefined> {
@@ -479,7 +508,9 @@ export class SongTimer implements LineTimer {
       if (track.status === 'rejected') throw track.reason;
       heardOf = heardShare(heard.value);
       const times = placeLines(texts, heard.value, track.value);
+      const about = `[timing] ${song.lines[0]?.id ?? 'song'}, ${texts.length} lines, ${sec(song.durationMs)} s, ${language}: ${Math.round(heardOf * 100)}% heard`;
       if (!times) {
+        this.log(`${about}; not placed:\n${describeLines(texts, heard.value)}`);
         console.warn('[timing] too little singing for these words; keeping the planned times.');
         return { heard: heardOf };
       }
@@ -491,6 +522,7 @@ export class SongTimer implements LineTimer {
         const words = placeWords(l.text, { startMs, endMs }, notes, heard.value[i].words, pace);
         return { ...l, startMs, endMs, notes, ...(words ? { words } : {}) };
       });
+      this.log(`${about}; lines with the words heard, then placed:\n${describeLines(texts, heard.value, lines)}`);
       return { lines, heard: heardOf };
     } catch (err) {
       console.warn('[timing] keeping the planned times:', err instanceof Error ? err.message : err);
