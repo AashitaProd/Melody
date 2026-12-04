@@ -146,6 +146,13 @@ test('suggest prompt: language, duet format and the ghazal form', () => {
   for (const rule of ['Every line is one breath', 'Duet parts (every line gets a part)', 'For a solo song, every line is "both".']) {
     assert.ok(SUGGEST_SYSTEM.includes(rule) && LYRICS_SYSTEM.includes(rule), rule);
   }
+  // Short, even lines: the AI singer sings them as written.
+  for (const system of [SUGGEST_SYSTEM, LYRICS_SYSTEM, SECTION_SYSTEM]) {
+    assert.match(system, /6–10 syllables/);
+    assert.match(system, /within 1–2 syllables/);
+    assert.match(system, /at most 55 characters/i);
+    assert.doesNotMatch(system, /7–14|70 characters/);
+  }
 });
 
 test('lyric prompts: the whole story, and what the person asks of the song', () => {
