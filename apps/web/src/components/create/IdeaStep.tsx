@@ -28,7 +28,7 @@ export function IdeaStep({
   onDictating: (on: boolean) => void;
 }) {
   return (
-    <div className="space-y-7">
+    <div className="space-y-8">
       <div>
         <IdeaInput value={form.thoughts} onChange={(thoughts) => onChange(withThoughts(form, thoughts))} onDictating={onDictating} />
         {form.thoughts.length > LIMITS.thoughtsMax - 100 && (
@@ -52,8 +52,8 @@ export function IdeaStep({
           value={form.isDuet}
           onChange={(isDuet) => onChange({ isDuet })}
           options={[
-            { value: true, label: "Duet", caption: "male + female" },
-            { value: false, label: "Solo", caption: "one voice" },
+            { value: true, label: "Duet" },
+            { value: false, label: "Solo" },
           ]}
         />
       </Field>

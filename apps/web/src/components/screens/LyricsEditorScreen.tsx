@@ -38,7 +38,7 @@ export function LyricsEditorScreen({ id }: { id: string }) {
 function NotEditable({ song }: { song: Song }) {
   return (
     <div className="mx-auto max-w-3xl animate-fade-up">
-      <PageHeader title={song.title} sub="The lyrics and timing of an existing song can't be edited." action={<LinkButton href={songHref(song)}>Open song</LinkButton>} />
+      <PageHeader title={song.title} sub="Existing songs can't be edited." action={<LinkButton href={songHref(song)}>Open song</LinkButton>} />
     </div>
   );
 }
@@ -200,7 +200,7 @@ function Editor({ song }: { song: Song }) {
           onChange={(e) => update((d) => ({ ...d, title: e.target.value }))}
           aria-label="Song title"
           placeholder="Song title"
-          className="-mx-2 w-[calc(100%+1rem)] rounded-xl bg-transparent px-2 text-[2.125rem] leading-[1.25] font-bold tracking-[-0.03em] transition-colors placeholder:text-faint hover:bg-fg/[0.03] focus-visible:bg-fg/[0.04] focus-visible:outline-offset-0"
+          className="-mx-2 w-[calc(100%+1rem)] rounded-xl bg-transparent px-2 text-[2.25rem] leading-[1.2] font-bold tracking-[-0.04em] sm:text-5xl transition-colors placeholder:text-faint hover:bg-fg/[0.03] focus-visible:bg-fg/[0.04] focus-visible:outline-offset-0"
         />
         <p className="mt-1 text-muted">
           {styleLabel(song)} · {song.isDuet ? "Duet" : "Solo"} · {cap(song.language)} · {song.bpm} bpm
@@ -212,7 +212,7 @@ function Editor({ song }: { song: Song }) {
         <div className="space-y-4">
           {generating && (
             <Notice tone="warn">
-              Music is being generated for this song, so the lyrics are locked for now.{" "}
+              Music is being made, so the lyrics are locked.{" "}
               <Link href={`/app/songs/${song.id}/generating`} className="font-semibold text-accent hover:underline">
                 View progress
               </Link>
@@ -220,7 +220,7 @@ function Editor({ song }: { song: Song }) {
           )}
           {notEditable && (
             <Notice tone="warn">
-              The lyrics and timing of an existing song can&apos;t be edited.{" "}
+              Existing songs can&apos;t be edited.{" "}
               <Link href={songHref(song)} className="font-semibold text-accent hover:underline">
                 Open song
               </Link>
@@ -234,14 +234,14 @@ function Editor({ song }: { song: Song }) {
               </button>
             </Notice>
           )}
-          {song.isDuet && !notEditable && <p className="text-[15px] text-muted">Tap Male / Female / Both to choose who sings a line.</p>}
+          {song.isDuet && !notEditable && <p className="text-[15px] text-muted">Tap Male / Female / Both to choose who sings.</p>}
 
           {groups.map((g, gi) => {
             const busy = regen === g.section && firstOfKind.has(gi);
             return (
-              <Card key={`${g.section}-${g.items[0].index}`} className="px-4 pt-1 pb-1">
+              <Card key={`${g.section}-${g.items[0].index}`} className="px-5 pt-1 pb-1">
                 <div className="flex min-h-12 items-center justify-between gap-3">
-                  <h2 className="text-[15px] font-semibold">{SECTION_LABEL[g.section]}</h2>
+                  <h2 className="text-[15px] font-bold tracking-[-0.01em]">{SECTION_LABEL[g.section]}</h2>
                   {firstOfKind.has(gi) && (
                     // The API rewrites the first block of a section kind, so later repeats get no button.
                     <Button variant="ghost" className="-mr-3 px-3! text-sm" disabled={locked} aria-label={`Rewrite ${SECTION_LABEL[g.section]}`} onClick={() => void regenerate(g.section)}>
@@ -318,8 +318,8 @@ function Editor({ song }: { song: Song }) {
         </div>
 
         <aside className="space-y-4 lg:sticky lg:top-10 lg:self-start">
-          <Card className="p-4">
-            <h2 className="text-[15px] font-semibold">Key for your voice</h2>
+          <Card className="p-5">
+            <h2 className="text-[15px] font-bold">Key for your voice</h2>
             {profile ? (
               <>
                 <p className="mt-0.5 text-[13px] text-muted">
@@ -346,21 +346,21 @@ function Editor({ song }: { song: Song }) {
                     );
                   })}
                 </ul>
-                <p className="mt-1 text-[13px] text-muted">Original key {song.key}. You can change it in the studio.</p>
+                <p className="mt-1 text-[13px] text-muted">Original key {song.key}</p>
               </>
             ) : (
               <p className="mt-0.5 text-[13px] text-muted">
                 <Link href="/app/voice-test" className="font-semibold text-accent hover:underline">
                   Take the voice test
                 </Link>{" "}
-                to get a key suggestion.
+                for a key that fits you.
               </p>
             )}
           </Card>
 
           {emptyLines > 0 && (
             <Notice tone="warn">
-              {emptyLines} empty line{emptyLines > 1 ? "s" : ""}: fill or remove before creating music.
+              Fill or remove {emptyLines} empty line{emptyLines > 1 ? "s" : ""}
             </Notice>
           )}
           {!draft.title.trim() && <Notice tone="warn">Give your song a title</Notice>}
@@ -368,7 +368,7 @@ function Editor({ song }: { song: Song }) {
           <Button size="lg" className="w-full" disabled={!isValid(draft) || locked || generating} onClick={() => void createMusic()}>
             {starting && <Loader2 className="size-5 animate-spin" />} {song.status === "ready" ? "Create music again" : "Create music"}
           </Button>
-          {song.status === "ready" && status !== "saved" && !notEditable && <p className="text-center text-[13px] text-muted">Changing the lyrics means the music needs to be created again.</p>}
+          {song.status === "ready" && status !== "saved" && !notEditable && <p className="text-center text-[13px] text-muted">New lyrics need new music.</p>}
           <p className="text-center text-[13px] text-muted">
             {lines.length} {lines.length === 1 ? "line" : "lines"} · about {Math.round(song.durationMs / 1000)} s
           </p>

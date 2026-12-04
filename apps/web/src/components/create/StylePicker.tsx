@@ -90,7 +90,7 @@ export function StylePicker({ value, mood, onChange }: { value: Genre; mood: Moo
       </div>
       {failedHere && (
         <p role="status" className="mt-2 text-[13px] text-muted">
-          That sample couldn&apos;t be played. Try again in a moment.
+          That sample couldn&apos;t play. Try again soon.
         </p>
       )}
     </Field>

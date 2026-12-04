@@ -17,6 +17,7 @@ import { LyricLinesEditor } from "@/components/create/LyricLinesEditor";
 import { ActionBar, StepHeader } from "@/components/create/parts";
 import { StyleStep } from "@/components/create/StyleStep";
 import { SuggestionPicker } from "@/components/create/SuggestionPicker";
+import { WritingArt } from "@/components/create/WritingArt";
 import {
   canSuggest,
   keyFor,
@@ -33,13 +34,12 @@ import {
   type LyricsSource,
   type Suggestion,
 } from "@/components/create/useCreateForm";
-import { EqBars } from "@/components/brand";
 import { Button, EmptyState, Notice } from "@/components/ui";
 
 const SUGGESTIONS = 2;
 
-/** Shown while the AI writes: how long it usually takes, and a running clock so it doesn't look stuck. */
-function Writing() {
+/** Shown while the AI writes: lines appearing under the idea, how long it takes, and a running clock so it doesn't look stuck. */
+function Writing({ idea }: { idea: string }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const start = Date.now();
@@ -47,13 +47,13 @@ function Writing() {
     return () => clearInterval(timer);
   }, []);
   return (
-    <div className="flex flex-col items-center gap-5 py-24 text-center text-muted">
-      <EqBars className="h-8" />
+    <div className="flex flex-col items-center gap-8 py-12 text-center sm:py-16">
+      <WritingArt idea={idea.trim().slice(0, 60)} />
       <div role="status">
-        <p className="text-fg">Writing {SUGGESTIONS} songs for you…</p>
-        <p className="mt-1.5 text-[13px]">This can take about a minute. Please stay on this page.</p>
+        <p className="text-2xl leading-tight font-bold tracking-[-0.03em]">Writing {SUGGESTIONS} songs for you…</p>
+        <p className="mt-2 text-[15px] text-muted">About a minute. Please stay on this page.</p>
       </div>
-      <p className="text-[13px] tabular-nums" aria-hidden>
+      <p className="-mt-4 text-[13px] text-muted tabular-nums" aria-hidden>
         {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
       </p>
     </div>
@@ -251,18 +251,11 @@ export function CreateScreen() {
           titleRef={title}
           step={2}
           title="Pick your lyrics"
-          sub={
-            ready && list.length > 1 ? (
-              <>
-                <span className="sm:hidden">Swipe through {list.length} takes on your idea.</span>
-                <span className="max-sm:hidden">{list.length} takes on your idea.</span>
-              </>
-            ) : undefined
-          }
+          sub={ready && list.length > 1 ? <span className="sm:hidden">Swipe to see all {list.length}.</span> : undefined}
           onBack={back}
         />
         {asking ? (
-          <Writing />
+          <Writing idea={form.thoughts} />
         ) : ready ? (
           <>
             {askError != null && <InlineError className="mb-4" error={askError} onRetry={refused ? undefined : suggest} />}
@@ -324,7 +317,7 @@ export function CreateScreen() {
           titleRef={title}
           step={2}
           title="Your lyrics"
-          sub={form.isDuet ? "Change any line. Tap Male / Female / Both to choose who sings it." : "Change any line, add more, or start from scratch."}
+          sub={form.isDuet ? "Tap Male / Female / Both to choose who sings." : undefined}
           onBack={back}
         />
         <SaveNote id={ideaId} className="mb-4" />
@@ -378,7 +371,7 @@ export function CreateScreen() {
         titleRef={title}
         step={1}
         title="What's on your mind?"
-        sub="A feeling, a memory, a story. Tell it like you'd tell a friend."
+        sub="A feeling, a memory, a story."
         badge={
           billingEnabled && billing && !outOfCredits ? (
             <p className="text-[13px] text-muted">
@@ -391,7 +384,7 @@ export function CreateScreen() {
       <IdeaBar id={ideaId} canStartNew={!dictating} onNew={startNew} />
       <IdeaStep form={form} onChange={patch} onDictating={setDictating} />
       <ActionBar>
-        {thin && <p className="text-center text-[13px] text-muted">Tell us a little more (3+ characters).</p>}
+        {thin && <p className="text-center text-[13px] text-muted">A little more, please (3+ characters).</p>}
         <Button size="lg" className="w-full" disabled={!canSuggest(form) || dictating} onClick={writeForMe}>
           Write lyrics for me
         </Button>
@@ -413,7 +406,7 @@ function CreateError({ error, onRetry }: { error: unknown; onRetry: () => unknow
     return (
       <Notice tone="warn">
         <p className="font-semibold">Your voice is needed first</p>
-        <p className="text-muted">Take the voice test so the song can be sung in your voice. Or create it without.</p>
+        <p className="text-muted">Take the voice test, or create it without.</p>
         <Link href="/app/voice-test" className="inline-flex min-h-11 items-center font-semibold text-accent hover:underline">
           Take the voice test
         </Link>

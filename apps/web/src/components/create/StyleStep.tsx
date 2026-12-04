@@ -10,9 +10,9 @@ import { StylePicker } from "./StylePicker";
 import { isGhazal, type CreateForm } from "./useCreateForm";
 
 const TEMPOS = [
-  { value: "slow", label: "Slow", caption: "~76 bpm" },
-  { value: "medium", label: "Medium", caption: "~96 bpm" },
-  { value: "fast", label: "Fast", caption: "~118 bpm" },
+  { value: "slow", label: "Slow" },
+  { value: "medium", label: "Medium" },
+  { value: "fast", label: "Fast" },
 ] as const;
 
 /** "How should it sound?" */
@@ -35,10 +35,10 @@ export function StyleStep({
   const toggle = (i: Instrument) => onChange({ instruments: picked.includes(i) ? picked.filter((x) => x !== i) : full ? picked : [...picked, i] });
 
   return (
-    <div className="space-y-7">
-      <Card className="flex items-center gap-3 py-2 pr-2 pl-4">
+    <div className="space-y-8">
+      <Card className="flex items-center gap-3 py-2.5 pr-2.5 pl-5">
         <div className="min-w-0 flex-1 py-1.5">
-          <p className="truncate font-semibold">{lyrics.title.trim() || "Untitled"}</p>
+          <p className="truncate text-lg font-bold tracking-[-0.02em]">{lyrics.title.trim() || "Untitled"}</p>
           <p className="text-[13px] text-muted">
             {count} {count === 1 ? "line" : "lines"} · {form.isDuet ? "Duet" : "Solo"} · {cap(form.language)}
           </p>
@@ -58,8 +58,8 @@ export function StyleStep({
             value={form.light}
             onChange={(light) => onChange({ light })}
             options={[
-              { value: false, label: "Full", caption: "the whole band" },
-              { value: true, label: "Light & soft", caption: "gentle, few instruments" },
+              { value: false, label: "Full band" },
+              { value: true, label: "Light & soft" },
             ]}
           />
         </Field>
@@ -67,7 +67,7 @@ export function StyleStep({
           <Segmented label="Tempo" value={form.tempo} onChange={(tempo) => onChange({ tempo })} options={[...TEMPOS]} />
         </Field>
       </div>
-      <Field label="Instruments" hint={full ? `Up to ${LIMITS.instrumentsMax} instruments` : picked.length ? `${picked.length} picked` : "Optional: the style decides"}>
+      <Field label="Instruments" hint={full ? `Up to ${LIMITS.instrumentsMax}` : picked.length ? `${picked.length} picked` : "Optional"}>
         <div role="group" aria-label="Instruments" className="flex flex-wrap gap-2">
           {INSTRUMENTS.map((i) => {
             const on = picked.includes(i);
