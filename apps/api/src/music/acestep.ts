@@ -11,14 +11,15 @@
  *  - Every response is wrapped as { data, code, error, timestamp, extra }.
  *  - Optional auth: `Authorization: Bearer <ACESTEP_API_KEY>`.
  */
+import { randomInt } from 'node:crypto';
 import { relayoutSong } from '../shared.ts';
 import type { Genre, Instrument, Language, Rhythm, Song } from '../shared.ts';
 import type { AudioStorage } from '../storage/storage.ts';
 import type { GenerateOptions, GeneratedAudio, GeneratedSong, GenerationProgress, MusicProvider } from './provider.ts';
-import { computePartGates } from '../duet.ts';
+import { computePartGates, type PartGates } from '../duet.ts';
 import { OwnVoiceConverter } from './own-voice.ts';
 import type { SplitResult, StemSplitClient, SplitTrack } from './split.ts';
-import type { LineTimer } from './timing.ts';
+import { WELL_SUNG_SHARE, type LineTimer, type TimedTake } from './timing.ts';
 import type { StemVariants } from './variants.ts';
 
 type Fetch = typeof fetch;
@@ -375,6 +376,27 @@ export function text2musicParams(song: Song): Record<string, unknown> {
 /** Storage key prefix for a song's generated audio. */
 export const songAudioPrefix = (songId: string) => `songs/${songId.replace(/[^A-Za-z0-9_-]/g, '-')}/`;
 
+/** Where a take moves the progress bar: render, split, timing. */
+interface TakeBand {
+  render: [number, number];
+  split: number;
+  timing: [number, number];
+}
+const FIRST_TAKE: TakeBand = { render: [5, 60], split: 65, timing: [68, 88] };
+/** A second take comes after the first was timed, so it gets the little room left before storing. */
+const SECOND_TAKE: TakeBand = { render: [88, 91], split: 91, timing: [91, 94] };
+
+interface Take {
+  split: SplitResult;
+  audioMs: number;
+  /** Duets: the parts as cut at the planned times. */
+  gates?: PartGates;
+  /** The lines timed from this take's vocal, when that worked. */
+  timed?: Song['lines'];
+  /** Share of the lines heard sung, when the timer can tell. */
+  heard?: number;
+}
+
 /**
  * Self-hosted pipeline: ACE-Step text2music (full song with vocals, WAV) → stem-split service
  * (Demucs: backing + vocals, vocal gated per part for duets, MP3s) → AudioStorage.
@@ -382,6 +404,10 @@ export const songAudioPrefix = (songId: string) => `songs/${songId.replace(/[^A-
  * ACE-Step does not follow our planned line times, so with a `timer` the lines are timed from the
  * finished vocal (timing.ts) before anything depends on them; without one, or when the singing can't
  * be matched, the planned times stay.
+ *
+ * ACE-Step sometimes leaves out or changes much of the lyrics. When the timer hears fewer than half
+ * the lines in a take (WELL_SUNG_SHARE), the song is rendered once more with another seed and the
+ * take with more lines heard is kept. Never more than two takes; without a timer, only one.
  *
  * Duets: maleVocal/femaleVocal are the vocal stem gated by those line times.
  * Solo songs: the whole vocal is in maleVocal and femaleVocal is left unset.
@@ -408,28 +434,36 @@ export class AceStepMusicProvider implements MusicProvider {
   }
 
   async generate(song: Song, onProgress: (p: GenerationProgress) => void | Promise<void>, opts: GenerateOptions = {}): Promise<GeneratedSong> {
-    await onProgress({ step: 'composing', progress: 3 });
+    // A second take must not move the bar back past what the user already saw.
+    let shown = 0;
+    const report = (p: GenerationProgress) => {
+      shown = Math.max(shown, p.progress);
+      return onProgress({ ...p, progress: shown });
+    };
+    await report({ step: 'composing', progress: 3 });
     // Read and clean the voice recording first, so a bad one fails before any GPU work.
     const reference = opts.voiceReferenceUrl ? await this.ownVoice.prepareReference(opts.voiceReferenceUrl) : undefined;
     const params = text2musicParams(song);
-    const seconds = params.audio_duration as number;
-    // Rough guess at render time (≈6 s for 30 s on an RTX 5060 Ti, plus queueing) to drive the bar.
-    const expectedMs = 10_000 + seconds * 300;
-    const taskId = await this.aceStep.release(params);
-    const result = await this.aceStep.wait(taskId, async (elapsed) => {
-      const progress = 5 + 55 * (1 - Math.exp(-elapsed / expectedMs));
-      await onProgress({ step: progress < 35 ? 'composing' : 'recording_voices', progress });
-    });
-
-    await onProgress({ step: 'splitting_parts', progress: 65 });
-    const metaSeconds = Number(result.metas?.duration);
-    const audioMs = Number.isFinite(metaSeconds) && metaSeconds > 0 ? metaSeconds * 1000 : seconds * 1000;
     // The times a song already has belong to its previous audio.
     const planned = song.audio ? relayoutSong(song).lines : song.lines;
-    let gates = song.isDuet ? computePartGates(planned, audioMs, { timelineDurationMs: song.durationMs }) : undefined;
-    const split = await this.splitter.split(aceStepAudioPath(result.file), gates);
 
-    const timed = await this.timeLines({ ...song, lines: planned }, split, onProgress);
+    let take = await this.take(song, planned, params, FIRST_TAKE, report);
+    let retaken = false;
+    if (take.heard !== undefined && take.heard < WELL_SUNG_SHARE) {
+      // Poorly sung: one more take with another seed, and the better heard of the two is kept.
+      console.warn(`[acestep] only ${Math.round(take.heard * 100)}% of the lines were heard; singing it once more.`);
+      retaken = true;
+      try {
+        const again = await this.take(song, planned, { ...params, use_random_seed: false, seed: randomInt(1, 2 ** 31) }, SECOND_TAKE, report);
+        console.warn(`[acestep] second take: ${again.heard === undefined ? 'could not be heard' : `${Math.round(again.heard * 100)}% of the lines heard`}.`);
+        // Nothing of the take left out is stored here; the GPU box drops its files after an hour.
+        if (again.heard !== undefined && again.heard > take.heard) take = again;
+      } catch (err) {
+        console.warn('[acestep] keeping the first take; the second failed:', err instanceof Error ? err.message : err);
+      }
+    }
+    const { split, timed, audioMs } = take;
+    let gates = take.gates;
     if (timed && gates) {
       try {
         // These times are the audio's own, so nothing is scaled.
@@ -464,19 +498,20 @@ export class AceStepMusicProvider implements MusicProvider {
       newKeys.add(key);
       return url;
     };
-    const splitSpan = reference ? 4 : 11;
+    const storeFrom = (retaken ? SECOND_TAKE : FIRST_TAKE).timing[1];
+    const splitSpan = Math.max(0, (reference ? 92 : 99) - storeFrom);
     try {
       for (const [i, [field, track]] of wanted.entries()) {
         const url = split.tracks[track];
         if (!url) throw new Error(`Stem split returned no ${track} track.`);
         audio[field] = await put(track, await this.splitter.download(url));
-        await onProgress({ step: 'splitting_parts', progress: 88 + (splitSpan * (i + 1)) / wanted.length });
+        await report({ step: 'splitting_parts', progress: storeFrom + (splitSpan * (i + 1)) / wanted.length });
       }
 
       if (reference) {
-        await onProgress({ step: 'converting_voice', progress: 93 });
+        await report({ step: 'converting_voice', progress: 93 });
         const voice = await this.ownVoice.convert(split.id, reference);
-        await onProgress({ step: 'converting_voice', progress: 97 });
+        await report({ step: 'converting_voice', progress: 97 });
         audio.full = await put('voice-full', voice.full);
         if (song.isDuet) {
           const parts = await this.ownVoice.gateParts(voice.vocals, gates ?? { male: [], female: [] });
@@ -485,7 +520,7 @@ export class AceStepMusicProvider implements MusicProvider {
         } else {
           audio.maleVocal = await put('voice-vocals', voice.vocals);
         }
-        await onProgress({ step: 'converting_voice', progress: 99 });
+        await report({ step: 'converting_voice', progress: 99 });
       }
     } catch (err) {
       // Don't leave half a generation behind; the song keeps its previous audio.
@@ -504,19 +539,51 @@ export class AceStepMusicProvider implements MusicProvider {
     return lines ? { audio, lines } : { audio };
   }
 
-  /** Progress 68 → 88. Undefined without a timer or when there is too little singing. */
-  private async timeLines(song: Song, split: SplitResult, onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<Song['lines'] | undefined> {
-    if (!this.timer || !split.tracks.vocals) return undefined;
+  /**
+   * One take: ACE-Step renders the song, the stem splitter splits it and the lines are timed from its
+   * vocal. Progress runs through `band`.
+   */
+  private async take(song: Song, planned: Song['lines'], params: Record<string, unknown>, band: TakeBand, report: (p: GenerationProgress) => void | Promise<void>): Promise<Take> {
+    const seconds = params.audio_duration as number;
+    // Rough guess at render time (≈6 s for 30 s on an RTX 5060 Ti, plus queueing) to drive the bar.
+    const expectedMs = 10_000 + seconds * 300;
+    const [from, to] = band.render;
+    const taskId = await this.aceStep.release(params);
+    const result = await this.aceStep.wait(taskId, async (elapsed) => {
+      const progress = from + (to - from) * (1 - Math.exp(-elapsed / expectedMs));
+      await report({ step: progress < 35 ? 'composing' : 'recording_voices', progress });
+    });
+
+    await report({ step: 'splitting_parts', progress: band.split });
+    const metaSeconds = Number(result.metas?.duration);
+    const audioMs = Number.isFinite(metaSeconds) && metaSeconds > 0 ? metaSeconds * 1000 : seconds * 1000;
+    const gates = song.isDuet ? computePartGates(planned, audioMs, { timelineDurationMs: song.durationMs }) : undefined;
+    const split = await this.splitter.split(aceStepAudioPath(result.file), gates);
+    const { lines: timed, heard } = await this.timeLines({ ...song, lines: planned }, split, band.timing, report);
+    return { split, audioMs, gates, timed, heard };
+  }
+
+  /**
+   * Progress through `band`. No lines without a timer or when there is too little singing; `heard`
+   * only from a timer that can judge a take.
+   */
+  private async timeLines(song: Song, split: SplitResult, band: [number, number], report: (p: GenerationProgress) => void | Promise<void>): Promise<TimedTake> {
+    const timer = this.timer;
+    if (!timer || !split.tracks.vocals) return {};
     const started = Date.now();
+    const [from, to] = band;
     const ticker = setInterval(() => {
-      const progress = 68 + 20 * (1 - Math.exp(-(Date.now() - started) / (song.durationMs * 0.6)));
-      void Promise.resolve(onProgress({ step: 'splitting_parts', progress })).catch(() => {});
+      const progress = from + (to - from) * (1 - Math.exp(-(Date.now() - started) / (song.durationMs * 0.6)));
+      void Promise.resolve(report({ step: 'splitting_parts', progress })).catch(() => {});
     }, 3000);
     try {
-      return await this.timer.time(song, await this.splitter.download(split.tracks.vocals), ACESTEP_LANGUAGE[song.language]);
+      const vocals = await this.splitter.download(split.tracks.vocals);
+      const language = ACESTEP_LANGUAGE[song.language];
+      if (timer.timeTake) return await timer.timeTake(song, vocals, language);
+      return { lines: await timer.time(song, vocals, language) };
     } catch (err) {
       console.warn('[acestep] keeping the planned line times:', err instanceof Error ? err.message : err);
-      return undefined;
+      return {};
     } finally {
       clearInterval(ticker);
     }

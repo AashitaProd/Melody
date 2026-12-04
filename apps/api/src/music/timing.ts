@@ -53,6 +53,12 @@ export interface LineTime {
 const FOUND_SCORE = 0.35;
 /** Whisper is believed when it found this share of the lines, and at least two; else only the pitch is used. */
 const FOUND_SHARE = 0.25;
+/**
+ * A take with fewer of its lines heard than this is poorly sung: worth singing again. Half, between
+ * READ_SHARE (enough to use what Whisper wrote down) and the takes measured as fine (5 of 8 and 5 of 6
+ * lines found in the two real songs in test/timing.test.ts).
+ */
+export const WELL_SUNG_SHARE = 0.5;
 /** With less singing than this per syllable the vocal can't hold the lyrics at all. */
 const MIN_SUNG_PER_SYLLABLE_MS = 80;
 /** A break in the pitch this long inside a phrase may be a breath between two lines. */
@@ -101,6 +107,11 @@ const HEARD_WORD_P = 0.9;
 const WORDS_SHARE = 0.4;
 /** The forced alignment and what Whisper heard agree on a word this close. */
 const AGREE_MS = 300;
+
+/** Share (0..1) of the lines Whisper heard sung: found, and not perhaps left out. */
+export function heardShare(heard: HeardLine[]): number {
+  return heard.length ? heard.filter((h) => h.score >= FOUND_SCORE && !h.unsung).length / heard.length : 0;
+}
 
 /** The lines with what Whisper wrote down taken into account. */
 export function withWords(texts: string[], aligned: HeardLine[], words: HeardWord[]): HeardLine[] {
@@ -407,9 +418,19 @@ export function placeWords(text: string, line: LineTime, notes: MelodyNote[], al
 
 // ---------- running it ----------
 
+/** A vocal's line times and how much of its lyrics was heard. */
+export interface TimedTake {
+  /** Undefined when the lines can't be placed: the planned times stay. */
+  lines?: LyricLine[];
+  /** Share (0..1) of the lines heard sung (heardShare); undefined when nobody could listen. */
+  heard?: number;
+}
+
 /** Times the lines of a song's vocal. Answers undefined, never throws, when it can't. */
 export interface LineTimer {
   time(song: Pick<Song, 'lines' | 'durationMs'>, vocals: Uint8Array, language: string): Promise<LyricLine[] | undefined>;
+  /** Like time, also saying how well the lyrics were sung. Never throws. Without it, no take is judged. */
+  timeTake?(song: Pick<Song, 'lines' | 'durationMs'>, vocals: Uint8Array, language: string): Promise<TimedTake>;
 }
 
 /** Places lines on an audio file; `language` is a Whisper code ("hi"). */
@@ -441,7 +462,12 @@ export class SongTimer implements LineTimer {
   ) {}
 
   async time(song: Pick<Song, 'lines' | 'durationMs'>, vocals: Uint8Array, language: string): Promise<LyricLine[] | undefined> {
+    return (await this.timeTake(song, vocals, language)).lines;
+  }
+
+  async timeTake(song: Pick<Song, 'lines' | 'durationMs'>, vocals: Uint8Array, language: string): Promise<TimedTake> {
     let dir: string | undefined;
+    let heardOf: number | undefined;
     try {
       dir = await mkdtemp(join(tmpdir(), 'songmate-timing-'));
       const mp3 = join(dir, 'vocals.mp3');
@@ -451,22 +477,24 @@ export class SongTimer implements LineTimer {
       const [heard, track] = await Promise.allSettled([this.listen(mp3, texts, language, timeoutFor(song.durationMs)), this.pitch(mp3, join(dir, 'vocals.flac'))]);
       if (heard.status === 'rejected') throw heard.reason;
       if (track.status === 'rejected') throw track.reason;
+      heardOf = heardShare(heard.value);
       const times = placeLines(texts, heard.value, track.value);
       if (!times) {
         console.warn('[timing] too little singing for these words; keeping the planned times.');
-        return undefined;
+        return { heard: heardOf };
       }
       const pace = syllablePace(texts, heard.value);
-      return song.lines.map(({ words: _old, ...l }, i) => {
+      const lines = song.lines.map(({ words: _old, ...l }, i) => {
         const startMs = Math.min(times[i].startMs, song.durationMs);
         const endMs = Math.min(times[i].endMs, song.durationMs);
         const notes = segmentNotes(track.value, startMs, endMs);
         const words = placeWords(l.text, { startMs, endMs }, notes, heard.value[i].words, pace);
         return { ...l, startMs, endMs, notes, ...(words ? { words } : {}) };
       });
+      return { lines, heard: heardOf };
     } catch (err) {
       console.warn('[timing] keeping the planned times:', err instanceof Error ? err.message : err);
-      return undefined;
+      return heardOf === undefined ? {} : { heard: heardOf };
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
     }

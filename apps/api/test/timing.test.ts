@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PitchTrack } from '../src/catalog/analysis.ts';
-import { placeLines, placeWords, SongTimer, sungPhrases, syllablePace, withWords, type AlignedWord, type HeardLine, type Listener } from '../src/music/timing.ts';
+import { heardShare, placeLines, placeWords, SongTimer, sungPhrases, syllablePace, withWords, WELL_SUNG_SHARE, type AlignedWord, type HeardLine, type Listener } from '../src/music/timing.ts';
 import { consonants, matchWords, type HeardWord } from '../src/music/heard-words.ts';
 import type { LyricLine } from '../src/shared.ts';
 
@@ -157,6 +157,26 @@ test('timer: times, notes and everything else of each line; nothing past the end
   assert.equal(out[2].startMs, 10150);
   assert.deepEqual(out[2].notes, [{ midi: 57, startMs: 10150, durMs: 2910 }]);
   assert.equal(out[7].endMs, 41_000);
+});
+
+test('how well a take is sung: the share of lines heard; the two real songs are sung well enough', () => {
+  assert.equal(heardShare(PUNJABI.heard), 5 / 8);
+  assert.equal(heardShare(HINDI.heard), 5 / 6);
+  for (const song of [PUNJABI, HINDI]) assert.ok(heardShare(song.heard) >= WELL_SUNG_SHARE);
+  // A line that may be left out is not heard, however well the forced alignment scores it.
+  assert.equal(heardShare([{ startMs: 0, endMs: 1000, score: 0.9, unsung: true }, { startMs: 1000, endMs: 2000, score: 0.5 }]), 0.5);
+  assert.equal(heardShare(heard([[0, 1000, 0.2], [1000, 2000, 0.1], [2000, 3000, 0.36]])), 1 / 3);
+  assert.equal(heardShare([]), 0);
+});
+
+test('timer: a take says how much of it was heard, also when its lines cannot be placed', async () => {
+  const take = await makeTimer(async () => PUNJABI.heard).timeTake({ lines, durationMs: 41_000 }, new Uint8Array([1]), 'pa');
+  assert.equal(take.heard, 5 / 8);
+  assert.equal(take.lines?.length, 8);
+  assert.deepEqual(await makeTimer(async () => heard([[0, 1, 0]])).timeTake({ lines, durationMs: 50_000 }, new Uint8Array(), 'pa'), { heard: 0 });
+  // Nobody listened: nothing is known about the take.
+  assert.deepEqual(await makeTimer(async () => Promise.reject(new Error('it took too long'))).timeTake({ lines, durationMs: 50_000 }, new Uint8Array(), 'pa'), {});
+  assert.deepEqual(await makeTimer(async () => PUNJABI.heard, null).timeTake({ lines, durationMs: 50_000 }, new Uint8Array(), 'pa'), {});
 });
 
 test('timer: never throws', async () => {
