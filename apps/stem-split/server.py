@@ -29,6 +29,10 @@ service starts and watches; see README.md.
     POST /shift?semitones=<-12..12>&tempo=<0.5..2>   body: an MP3 (or WAV) track
         → the track transposed and/or time-stretched (Rubber Band via pedalboard) as MP3.
           tempo is the playback speed: 0.9 makes the track 10% slower (and longer).
+    GET  /youtube/<videoId>/info    yt-dlp's metadata: {"id", "title", "duration", "uploader", ...}
+    GET  /youtube/<videoId>/audio   the video's best audio stream as downloaded (m4a/webm/...), its
+        extension in X-Audio-Ext. Both 404 for a video that is gone or private, 502 when yt-dlp fails.
+        Catalog songs only (PRIVATE TESTING ONLY, see youtube.py): YouTube blocks the API server.
     GET  /health
 
 Environment: SPLIT_HOST (0.0.0.0), SPLIT_PORT (8002), SPLIT_API_KEY (optional bearer key),
@@ -37,7 +41,7 @@ SPLIT_MP3_KBPS (192), SPLIT_OUT_DIR (./out), SPLIT_KEEP_S (3600),
 SPLIT_SHIFT_HQ (0: Rubber Band's faster engine; 1: its finer one, about 3x slower),
 SPLIT_F0_MODEL (full | tiny), SPLIT_F0_VOICING (0.5: CREPE periodicity below this is unvoiced),
 SEEDVC_URL (http://127.0.0.1:8003), SEEDVC_DIR (../seed-vc: the Seed-VC checkout holding .venv
-and songmate_worker.py), SEEDVC_AUTOSTART (1: start the worker when it is not running).
+and songmate_worker.py), SEEDVC_AUTOSTART (1: start the worker when it is not running), YTDLP and YTDLP_TIMEOUT_S (see youtube.py).
 """
 
 from __future__ import annotations
@@ -71,6 +75,8 @@ from demucs.pretrained import get_model
 from julius import resample_frac
 from pedalboard import time_stretch
 from pedalboard.io import AudioFile
+
+import youtube
 
 HOST = os.environ.get("SPLIT_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SPLIT_PORT", "8002"))
@@ -514,6 +520,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "youtube" and parts[2] in ("info", "audio"):
+            return self._youtube(parts[1], parts[2])
         if len(parts) == 3 and parts[0] == "stems" and ID_RE.match(parts[1]) and NAME_RE.match(parts[2]):
             f = OUT_DIR / parts[1] / parts[2]
             if f.is_file():
@@ -615,6 +623,25 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, result)
         except (ValueError, sf.LibsndfileError) as e:
             self._json(400, {"error": f"bad reference: {e}"})
+        except Exception as e:  # report, keep serving
+            self._json(500, {"error": f"{type(e).__name__}: {e}"})
+
+    def _youtube(self, video_id: str, what: str) -> None:
+        if not youtube.VIDEO_ID_RE.match(video_id):
+            return self._json(400, {"error": "not a YouTube video id"})
+        try:
+            if what == "info":
+                return self._json(200, youtube.info(video_id))
+            cleanup()
+            data, ext = youtube.audio(video_id, OUT_DIR)
+            self.send_response(200)
+            self.send_header("Content-Type", youtube.content_type(ext))
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Audio-Ext", ext)
+            self.end_headers()
+            self.wfile.write(data)
+        except youtube.YoutubeError as e:
+            self._json(404 if e.unavailable else 502, {"error": str(e)})
         except Exception as e:  # report, keep serving
             self._json(500, {"error": f"{type(e).__name__}: {e}"})
 

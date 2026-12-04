@@ -8,7 +8,10 @@ A small HTTP service on the GPU box that splits a song into backing and vocals w
 - convert the vocal to the user's own voice with [Seed-VC](https://github.com/Plachtaa/seed-vc)
   and remix it with the backing,
 - render key and tempo variants of a stem with Rubber Band (through Spotify's `pedalboard`), so
-  the studio's backing follows the singer's key and speed.
+  the studio's backing follows the singer's key and speed,
+- look up and download YouTube audio for catalog songs (`youtube.py`), because YouTube blocks the
+  API server's address and not the office line (PRIVATE TESTING ONLY: it breaks YouTube's terms
+  and the songs' copyright).
 
 The SongMate API talks to it through `apps/api/src/music/split.ts` (see `apps/api/README.md`,
 "Music generation"). It runs on the same GPU box as the ACE-Step API server and reads generated
@@ -26,6 +29,8 @@ which the API makes with ffmpeg on its own machine).
 | `POST /convert` multipart: `stemId`, `semitones`, `reference` (WAV file) | `{id, tracks: {vocals, full}, convertMs, semitones}`: the cached vocals of split `stemId` sung in the voice of `reference`, and remixed with its instrumental. 404 once the split expired, 503 while Seed-VC is not ready. |
 | `POST /shift?semitones=<-12..12>&tempo=<0.5..2>` with an MP3 or WAV body | The track transposed by `semitones` and played at `tempo` × speed (pitch kept), as MP3. Header `X-Shift-Ms` gives the render time. 400 for bad parameters or an empty or unreadable body (limit 64 MB). |
 | `GET /stems/<id>/<name>.mp3` | The track. It is kept for `SPLIT_KEEP_S` seconds (default 3600). |
+| `GET /youtube/<videoId>/info` | yt-dlp's metadata for the video: `{id, title, duration, uploader, channel, live_status}`. 404 when the video is gone or private, 502 when yt-dlp fails (the message is yt-dlp's last error line), 400 for a bad id. |
+| `GET /youtube/<videoId>/audio` | The video's best audio stream as downloaded (usually m4a or webm, up to 150 MB), with its extension in `X-Audio-Ext`. The API converts it to FLAC with its own ffmpeg. Same errors as `info`. |
 | `GET /health` | `{status, model, device, sampleRate, seedvc: {ready, status}}`; `status` is `ready`, `starting` (loading, about 20 s; the first start downloads ~1.5 GB of weights) or `unavailable`. |
 
 - `acestep_path` is the `path` query value of the ACE-Step result URL (`/v1/audio?path=...`).
@@ -82,6 +87,8 @@ worker's python process too.
 | `SEEDVC_URL` | `http://127.0.0.1:8003` | The Seed-VC worker |
 | `SEEDVC_DIR` | `../seed-vc` | The Seed-VC checkout with its `.venv` and `songmate_worker.py` |
 | `SEEDVC_AUTOSTART` | `1` | `0`: never start the worker, only use one that is running |
+| `YTDLP` | this Python's `-m yt_dlp` | The yt-dlp command for `/youtube/...` |
+| `YTDLP_TIMEOUT_S` | `300` | How long a download may take |
 
 The worker reads `SEEDVC_HOST` (`127.0.0.1`), `SEEDVC_PORT` (`8003`), `SEEDVC_STEPS` (`30`
 diffusion steps), `SEEDVC_CFG` (`0.7`), `SEEDVC_FP16` (`1`) and `SEEDVC_REF_S` (`20`).
@@ -98,6 +105,9 @@ uv venv --python C:\Users\PC\AppData\Local\Programs\Python\Python311\python.exe 
 uv pip install --python .venv\Scripts\python.exe --index-strategy unsafe-best-match `
   --extra-index-url https://download.pytorch.org/whl/cu128 `
   "torch==2.7.1+cu128" "torchaudio==2.7.1+cu128" demucs==4.0.1 numpy pedalboard soundfile torchcrepe
+# YouTube for catalog songs: yt-dlp in the same venv, and Deno, which yt-dlp needs for YouTube
+uv pip install --python .venv\Scripts\python.exe -U "yt-dlp[default]"
+winget install --id DenoLand.Deno
 
 # Seed-VC, pinned, in its own folder and venv; copy seedvc_worker.py in as songmate_worker.py
 git clone https://github.com/Plachtaa/seed-vc D:\songmate-acestep\seed-vc
@@ -125,7 +135,7 @@ by `D:\songmate-acestep\register.ps1`:
   with `TORCH_HOME` set, log `D:\songmate-acestep\logs\stem-split.log`. It starts the Seed-VC
   worker.
 
-To deploy a new `server.py` (and, when it changed, `songmate_worker.py`):
+To deploy a new `server.py` and `youtube.py` (and, when it changed, `songmate_worker.py`):
 
 ```powershell
 Stop-ScheduledTask -TaskName "SongMate stem-split"
@@ -133,10 +143,13 @@ Stop-ScheduledTask -TaskName "SongMate stem-split"
 Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
   Where-Object { $_.CommandLine -match 'server\.py|songmate_worker\.py' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-Copy-Item server.py D:\songmate-acestep\demucs\server.py
+Copy-Item server.py, youtube.py D:\songmate-acestep\demucs\
 Copy-Item seedvc_worker.py D:\songmate-acestep\seed-vc\songmate_worker.py
 Start-ScheduledTask -TaskName "SongMate stem-split"
 ```
+
+YouTube changes often; when downloads start failing, update yt-dlp first (the `uv pip install
+-U "yt-dlp[default]"` line above), then restart the task.
 
 Both services listen on all interfaces without a key by default (the worker only on
 localhost). Reach them over Tailscale only, or set `SPLIT_API_KEY` / `ACESTEP_API_KEY`.

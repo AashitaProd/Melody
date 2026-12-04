@@ -6,7 +6,7 @@
  * PRIVATE TESTING ONLY: downloading from YouTube breaks its terms of service and the songs'
  * copyright. Do not ship this to users without licences for the music.
  */
-import { readdir } from 'node:fs/promises';
+import { readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CatalogHit } from '../shared.ts';
 import { lastErrorLine, spawnRunner } from './process.ts';
@@ -287,6 +287,38 @@ export class YtDlp {
     const file = (await readdir(dir)).find((f) => f.startsWith('source.') && !f.endsWith('.part') && !f.endsWith('.ytdl'));
     if (!file) throw new Error('Could not download the song: yt-dlp wrote no audio file.');
     return join(dir, file);
+  }
+}
+
+/** What RemoteYouTube needs from the stem-split client (StemSplitClient in music/split.ts). */
+export interface RemoteYouTubeClient {
+  youtubeInfo(videoId: string): Promise<Record<string, unknown>>;
+  youtubeAudio(videoId: string): Promise<{ bytes: Uint8Array; ext: string }>;
+}
+
+/**
+ * Video lookups and audio downloads done by yt-dlp on the GPU box (CATALOG_DOWNLOAD=split), for a
+ * server whose address YouTube blocks. Search stays with the local yt-dlp, which YouTube allows.
+ */
+export class RemoteYouTube {
+  constructor(private client: RemoteYouTubeClient) {}
+
+  async info(videoId: string): Promise<YtEntry> {
+    return (await this.client.youtubeInfo(videoId)) as YtEntry;
+  }
+
+  /** Same contract as YtDlp.downloadAudio; progress jumps to 1 when the file has arrived. */
+  async downloadAudio(videoId: string, dir: string, onProgress?: (fraction: number) => void): Promise<string> {
+    let got;
+    try {
+      got = await this.client.youtubeAudio(videoId);
+    } catch (err) {
+      throw new Error(`Could not download the song: ${err instanceof Error ? err.message : err}`);
+    }
+    const file = join(dir, `source.${got.ext}`);
+    await writeFile(file, got.bytes);
+    onProgress?.(1);
+    return file;
   }
 }
 

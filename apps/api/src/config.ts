@@ -157,6 +157,11 @@ export function loadTimingConfig(env: NodeJS.ProcessEnv = process.env): TimingCo
 export interface CatalogConfig {
   /** yt-dlp binary (YTDLP_PATH, default `yt-dlp` on the PATH). */
   ytDlpPath: string;
+  /**
+   * Where video lookups and downloads run (CATALOG_DOWNLOAD): `local` (yt-dlp here) or `split` (the
+   * stem-split service on the GPU box, for a server whose address YouTube blocks). Search is always local.
+   */
+  download: 'local' | 'split';
   /** ffmpeg binary (FFMPEG_PATH, default `ffmpeg` on the PATH). */
   ffmpegPath: string;
   /** LRCLIB base URL (LRCLIB_URL, default https://lrclib.net). */
@@ -171,6 +176,7 @@ export function loadCatalogConfig(env: NodeJS.ProcessEnv = process.env): Catalog
   const venvPython = join(alignDir, '.venv', 'bin', 'python');
   return {
     ytDlpPath: env.YTDLP_PATH || 'yt-dlp',
+    download: env.CATALOG_DOWNLOAD === 'split' ? 'split' : 'local',
     ffmpegPath: ffmpegPath(env),
     lrclibUrl: (env.LRCLIB_URL || 'https://lrclib.net').replace(/\/+$/, ''),
     alignPython: env.LYRICS_ALIGN_PYTHON || (existsSync(venvPython) ? venvPython : undefined),

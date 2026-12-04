@@ -63,7 +63,21 @@ NEXT_PUBLIC_API_URL=https://melody.aashita.ai
 `NEXT_PUBLIC_API_URL` shows the own-voice feature on the website, so it needs a redeploy
 (`bash deploy/deploy.sh`), not only a restart.
 
-Keep `CATALOG_ENABLED=0`: YouTube catalog songs are for private testing only.
+Existing-song search (YouTube catalog songs) is on by the owner's decision (4 Dec 2026), knowing
+that downloading from YouTube breaks its terms and the songs' copyright. YouTube blocks this
+server's address for lookups and downloads ("Sign in to confirm you're not a bot"; search still
+works), so those run on the GPU PC:
+
+```
+CATALOG_ENABLED=1
+CATALOG_DOWNLOAD=split         # video lookups and downloads on the stem-split service
+```
+
+The server needs `yt-dlp` (search; the standalone binary in `/usr/local/bin`, not apt's) and
+`ffmpeg`; the GPU PC needs the current `server.py` + `youtube.py` and yt-dlp in its venv (see
+`apps/stem-split/README.md`). A restart is enough: the website asks `GET /api/catalog` whether
+search is on. The API log then says `catalog: on (private testing, downloads on the GPU box)`.
+To switch it off again, set `CATALOG_ENABLED=0` and restart.
 
 ## Logs and status
 

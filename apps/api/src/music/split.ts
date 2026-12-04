@@ -179,6 +179,31 @@ export class StemSplitClient {
     return this.json<ConvertResult>(res, 'Voice conversion', (b) => !!b.id && !!b.tracks?.vocals);
   }
 
+  /**
+   * yt-dlp's metadata for a YouTube video, looked up on the GPU box (YouTube blocks the API
+   * server's address). Errors carry the service's message; 404 means the video is gone or private.
+   */
+  async youtubeInfo(videoId: string): Promise<Record<string, unknown>> {
+    const res = await this.fetch(`${this.baseUrl}/youtube/${encodeURIComponent(videoId)}/info`, {
+      headers: this.headers(false),
+      signal: AbortSignal.timeout(90_000),
+    });
+    return this.json<Record<string, unknown>>(res, 'YouTube lookup', (b) => typeof b === 'object' && b !== null);
+  }
+
+  /** The video's best audio stream, downloaded on the GPU box, as it came (m4a, webm, ...). */
+  async youtubeAudio(videoId: string): Promise<{ bytes: Uint8Array; ext: string }> {
+    const res = await this.fetch(`${this.baseUrl}/youtube/${encodeURIComponent(videoId)}/audio`, {
+      headers: this.headers(false),
+      signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS),
+    });
+    if (!res.ok) await this.json(res, 'YouTube download', () => false);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!bytes.length) throw new Error('YouTube download returned no audio.');
+    const ext = (res.headers.get('x-audio-ext') ?? '').toLowerCase();
+    return { bytes, ext: /^[a-z0-9]{1,5}$/.test(ext) ? ext : 'audio' };
+  }
+
   /** Downloads a track URL from split(). Only URLs on this service are fetched. */
   async download(track: string): Promise<Uint8Array> {
     const url = new URL(track, `${this.baseUrl}/`);
