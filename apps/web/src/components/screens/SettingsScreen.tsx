@@ -38,7 +38,7 @@ export function SettingsScreen() {
         {msg && <Notice>{msg}</Notice>}
 
         {user.isGuest ? (
-          <Group title="Account" note="You're using SongMate as a guest. Create an account to keep your songs, takes and voice profile.">
+          <Group title="Account" note="You're a guest. Sign up to keep your songs, takes and voice profile.">
             <LinkRow href="/signin?mode=signup&next=/app/settings" icon={UserPlus} title="Create account" />
             <LinkRow href="/signin?next=/app/settings" icon={LogIn} title="Sign in" />
           </Group>
@@ -71,12 +71,12 @@ export function SettingsScreen() {
 
         <Appearance />
 
-        <Group title="Privacy" note="Clearing this browser removes takes that aren't uploaded yet and the last key you used for each song. Everything saved to your account stays.">
+        <Group title="Privacy">
           <LinkRow href="/app/profile" icon={Mic} title="Your voice data" />
           <ConfirmRow
             icon={RotateCcw}
             title="Clear this browser"
-            question="Clear takes that aren't uploaded yet and saved keys from this browser?"
+            question="Clear takes that aren't uploaded yet and the key saved for each song from this browser? Everything saved to your account stays."
             confirmLabel="Clear"
             onConfirm={() => {
               recordings.clear();
@@ -134,7 +134,7 @@ function Appearance() {
   const [theme, setTheme] = useTheme();
   return (
     <section>
-      <h2 className="mb-3 text-xl font-bold tracking-tight">Appearance</h2>
+      <h2 className="mb-3 text-xl font-bold tracking-[-0.02em]">Appearance</h2>
       <Segmented
         label="Appearance"
         value={theme}

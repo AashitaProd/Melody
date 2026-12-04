@@ -7,17 +7,18 @@ import { midiToName, type ProgressPoint, type VoiceProfile } from "@songmate/sha
 import { api, type ApiUser, type MeResponse } from "@/lib/api";
 import { keys, useAccount, useHasVoiceRecording, useProgress } from "@/lib/data";
 import { invalidate, setQueryData } from "@/lib/query";
-import { formatDate, voiceTypeLabel } from "@/lib/songs";
+import { voiceTypeLabel } from "@/lib/songs";
 import { c } from "@/lib/theme";
 import { ErrorState } from "@/components/ApiState";
 import { LineChart } from "@/components/charts";
 import { SITE_WITHOUT_OWN_VOICE } from "@/components/catalog/available";
-import { PianoRange } from "@/components/PianoRange";
-import { Card, EmptyState, LinkButton, Notice, PageHeader, PageSkeleton, Skeleton } from "@/components/ui";
+import { Card, LinkButton, Notice, PageHeader, PageSkeleton, Skeleton } from "@/components/ui";
 import { ConfirmRow } from "@/components/voice/ConfirmRow";
 import { consentUpload, useConsentUpload } from "@/components/voice/consentUpload";
 import { ConsentUploadNotice } from "@/components/voice/ConsentUploadNotice";
 import { Group, LinkRow, Row } from "@/components/voice/Group";
+import { VoiceKeyboard } from "@/components/voice/VoiceKeyboard";
+import { VoiceTestCard } from "@/components/voice/VoiceTestCard";
 
 export function ProfileScreen() {
   const account = useAccount();
@@ -41,10 +42,7 @@ export function ProfileScreen() {
 
   return (
     <div className="animate-fade-up mx-auto max-w-2xl">
-      <PageHeader
-        title={user.isGuest ? "Guest singer" : account.name}
-        sub={profile ? `${voiceTypeLabel(profile)} · ${midiToName(profile.lowestMidi)}–${midiToName(profile.highestMidi)}` : undefined}
-      />
+      <PageHeader title={user.isGuest ? "Guest singer" : account.name} />
       <div className="space-y-8">
         {deleted && !profile && <Notice>Your voice profile was deleted.</Notice>}
         {user.isGuest && <GuestCard />}
@@ -54,18 +52,13 @@ export function ProfileScreen() {
         ) : (
           <>
             <ConsentUploadNotice hasOlder={false} />
-            <EmptyState
-              icon={<Mic className="size-6" />}
-              title="No voice profile yet"
-              body="Take the 1-minute voice test so SongMate can pick keys, parts and exercises for your voice."
-              action={<LinkButton href="/app/voice-test">Take voice test</LinkButton>}
-            />
+            <VoiceTestCard title="No voice profile yet" />
           </>
         )}
 
         <Group>
-          <LinkRow href="/app/coach" icon={Dumbbell} title="Daily practice" sub="Warm-ups and exercises from your coach" />
-          <LinkRow href="/app/settings" icon={Settings} title="Settings" sub="Account and appearance" />
+          <LinkRow href="/app/coach" icon={Dumbbell} title="Daily practice" />
+          <LinkRow href="/app/settings" icon={Settings} title="Settings" />
         </Group>
 
         <Progress user={user} />
@@ -96,33 +89,33 @@ export function ProfileScreen() {
 function VoiceGroup({ profile }: { profile: VoiceProfile }) {
   const recorded = useHasVoiceRecording();
   const upload = useConsentUpload();
-  const span = profile.highestMidi - profile.lowestMidi;
   return (
     <section>
       <div className="mb-3 flex items-center justify-between gap-4">
-        <h2 className="text-xl font-bold tracking-tight">Your voice</h2>
+        <h2 className="text-xl font-bold tracking-[-0.02em]">Your voice</h2>
         <Link href="/app/voice-test" className="-my-2 inline-flex min-h-11 items-center font-semibold text-accent hover:underline">
           Retake test
         </Link>
       </div>
       <ConsentUploadNotice hasOlder={recorded} className="mb-3" />
       <Card className="divide-y divide-line overflow-hidden">
-        <div className="p-5">
-          <p className="text-[2rem] leading-tight font-bold tracking-[-0.03em]">{voiceTypeLabel(profile)}</p>
-          <p className="mt-1 text-sm text-muted tabular-nums">
-            {span} semitones · comfort zone {midiToName(profile.comfortLowMidi)}–{midiToName(profile.comfortHighMidi)}
-          </p>
-          <div className="mt-5">
-            <PianoRange low={profile.lowestMidi} high={profile.highestMidi} comfortLow={profile.comfortLowMidi} comfortHigh={profile.comfortHighMidi} />
+        <div className="p-5 sm:p-6">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <p className="text-[2.5rem] leading-none font-bold tracking-[-0.04em]">{voiceTypeLabel(profile)}</p>
+            <p className="text-sm text-muted tabular-nums">
+              {midiToName(profile.lowestMidi)}–{midiToName(profile.highestMidi)} · comfortable {midiToName(profile.comfortLowMidi)}–{midiToName(profile.comfortHighMidi)}
+            </p>
           </div>
-          <p className="mt-3 text-[13px] text-muted">Updated {formatDate(profile.updatedAt)}</p>
+          <div className="mt-6">
+            <VoiceKeyboard low={profile.lowestMidi} high={profile.highestMidi} comfortLow={profile.comfortLowMidi} comfortHigh={profile.comfortHighMidi} />
+          </div>
         </div>
         {recorded ? (
-          <Row icon={Mic} title={SITE_WITHOUT_OWN_VOICE ? "Voice recording" : "Own voice"} sub={SITE_WITHOUT_OWN_VOICE ? "Saved to your profile" : "Songs can be sung in your voice"} trailing={<span className="inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-success"><Check className="size-4" aria-hidden /> Recorded</span>} />
+          <Row icon={Mic} title={SITE_WITHOUT_OWN_VOICE ? "Voice recording" : "Own voice"} trailing={<span className="inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-success"><Check className="size-4" aria-hidden /> Recorded</span>} />
         ) : upload === "uploading" || upload === "failed" ? (
           <Row icon={Mic} title="Own voice" sub={upload === "uploading" ? "Saving…" : "Not saved yet"} />
         ) : (
-          <LinkRow href="/app/voice-test" icon={Mic} title="Record your voice" sub={SITE_WITHOUT_OWN_VOICE ? "Keep it with your voice profile" : "So songs can be sung in your voice"} />
+          <LinkRow href="/app/voice-test" icon={Mic} title="Record your voice" />
         )}
       </Card>
     </section>
@@ -131,10 +124,12 @@ function VoiceGroup({ profile }: { profile: VoiceProfile }) {
 
 function GuestCard() {
   return (
-    <Card className="p-5">
-      <p className="font-semibold">You&apos;re using SongMate as a guest</p>
-      <p className="mt-0.5 text-sm text-muted">Create an account to keep your songs, takes and voice profile.</p>
-      <div className="mt-4 flex gap-2">
+    <Card className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+      <div>
+        <p className="text-lg font-bold tracking-[-0.02em]">You&apos;re a guest</p>
+        <p className="mt-0.5 text-sm text-muted">Sign up to keep your songs, takes and voice.</p>
+      </div>
+      <div className="flex shrink-0 gap-2">
         <LinkButton href="/signin?mode=signup&next=/app/profile" variant="secondary">
           Sign up
         </LinkButton>
@@ -156,7 +151,7 @@ function Progress({ user }: { user: ApiUser }) {
   return (
     <section>
       <div className="mb-3 flex items-baseline justify-between gap-4">
-        <h2 className="text-xl font-bold tracking-tight">Progress</h2>
+        <h2 className="text-xl font-bold tracking-[-0.02em]">Progress</h2>
         <span className="text-[13px] text-muted">Last 14 days</span>
       </div>
       {q.loading ? (
@@ -164,14 +159,14 @@ function Progress({ user }: { user: ApiUser }) {
       ) : q.error ? (
         <ErrorState error={q.error} onRetry={q.reload} title="Couldn't load your progress" />
       ) : !first || !last ? (
-        <Card className="p-5 text-sm text-muted">
-          No practice yet.{" "}
-          <Link href="/app/library" className="font-semibold text-accent hover:underline">
+        <Card className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-3 text-sm text-muted">
+          No practice yet.
+          <Link href="/app/library" className="-my-1 inline-flex min-h-11 items-center font-semibold text-accent hover:underline">
             Pick a song to sing
           </Link>
         </Card>
       ) : (
-        <Card className="p-5">
+        <Card className="p-5 sm:p-6">
           <div className="grid grid-cols-3 gap-3">
             <Stat label="Accuracy" value={`${last.accuracy}`} delta={days.length > 1 ? last.accuracy - first.accuracy : 0} />
             <Stat label="Minutes" value={`${days.reduce((a, p) => a + p.minutes, 0)}`} />
@@ -192,7 +187,7 @@ function Stat({ label, value, delta = 0 }: { label: string; value: string; delta
   return (
     <div>
       <p className="text-[13px] text-muted">{label}</p>
-      <p className="text-2xl font-bold tracking-tight tabular-nums">
+      <p className="text-[1.75rem] leading-tight font-bold tracking-[-0.03em] tabular-nums">
         {value}
         {delta !== 0 && (
           <span className={`ml-1.5 text-sm font-semibold tracking-normal ${delta > 0 ? "text-success" : "text-muted"}`}>
