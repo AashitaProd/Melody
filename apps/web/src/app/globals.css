@@ -153,6 +153,68 @@
   13% { opacity: 0; }
   100% { opacity: 0; }
 }
+/* Landing hero: sound waves slide by exactly one wavelength (240px) per loop, so there is no seam. */
+@keyframes wave-slide {
+  from { transform: translateX(0); }
+  to { transform: translateX(-240px); }
+}
+/* Landing hero: a ring spreading out from the mic and fading. */
+@keyframes ring-out {
+  0% { transform: scale(1); opacity: 0.55; }
+  100% { transform: scale(2.8); opacity: 0; }
+}
+/* Landing hero: a note rising from the mic, drifting sideways by --dx. */
+@keyframes note-rise {
+  0% { opacity: 0; transform: translate(0, 0) rotate(-10deg); }
+  15% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx, 0px), -220px) rotate(12deg); }
+}
+/* Landing pitch tile: the score scrolls one period (400px) per loop. */
+@keyframes lane-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-400px); }
+}
+/* Landing pitch tile: the singer's dot sits on each note as it crosses the playhead (see landing/FeatureTiles.tsx NOTES). */
+@keyframes lane-dot {
+  0%, 5% { transform: translateY(35px); }
+  7.5%, 27.5% { transform: translateY(19px); }
+  30%, 45% { transform: translateY(43px); }
+  47.5%, 67.5% { transform: translateY(29px); }
+  72.5%, 90% { transform: translateY(55px); }
+  92.5%, 100% { transform: translateY(35px); }
+}
+/* Landing lyrics tile: the sung colour sweeps across the line, holds, then the line starts again. */
+@keyframes lyric-sweep {
+  0% { clip-path: inset(0 100% 0 0); }
+  75%, 92% { clip-path: inset(0 0 0 0); }
+  100% { clip-path: inset(0 0 0 0); opacity: 0; }
+}
+/* Landing create tile: a line fades in, stays, fades out. */
+@keyframes line-in {
+  0% { opacity: 0; transform: translateY(6px); }
+  12%, 80% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(0); }
+}
+/* Landing duet tile: one voice sings while the other rests. */
+@keyframes duet-turn {
+  0%, 42% { opacity: 1; }
+  50%, 92% { opacity: 0.18; }
+  100% { opacity: 1; }
+}
+/* Landing score tile: the ring fills to the score (78 of 100: 22% of the 276.5 circumference left), holds, then empties.
+   Faded out at the ends, where the round cap of an empty stroke would show as a stray dot. */
+@keyframes ring-fill {
+  0% { stroke-dashoffset: 276.5; opacity: 0; }
+  6% { opacity: 1; }
+  40%, 88% { stroke-dashoffset: 60.8; opacity: 1; }
+  100% { stroke-dashoffset: 276.5; opacity: 0; }
+}
+/* Landing language tile: each word shows for its slot of the loop (five words, 20% each); the next fades in the moment it has gone, so they never overlap. */
+@keyframes word-swap {
+  0% { opacity: 0; transform: translateY(10px); }
+  3%, 17% { opacity: 1; transform: translateY(0); }
+  20%, 100% { opacity: 0; transform: translateY(-10px); }
+}
 @keyframes live-dot {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.3; }

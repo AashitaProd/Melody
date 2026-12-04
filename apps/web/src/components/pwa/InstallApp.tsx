@@ -15,8 +15,6 @@ const BUTTON_LABEL: Partial<Record<InstallKind, string>> = {
   "mac-safari": "Add to Dock",
 };
 
-const PITCH = "It opens full screen from your home screen, like any app, and can tell you when your songs are ready.";
-
 /** What the install button does here: the browser's own dialog, or showing the steps. */
 function useInstall() {
   const kind = useInstallKind();
@@ -109,30 +107,46 @@ export function InstallSteps({ kind, className }: { kind: InstallKind; className
   return null;
 }
 
-/** "Get the app" card for the landing page. Hidden where there is nothing to offer (or it is installed). */
-export function InstallCard({ className }: { className?: string }) {
+/**
+ * "Install" for the site header: a pill with the word, a bare icon (`icon`, where the bar is tight), or a
+ * full-width row for the phone menu (`row`). Chrome's own dialog where it has one; otherwise the steps
+ * open under it. Hidden where there is nothing to offer (or it is installed).
+ */
+export function InstallButton({ className, variant = "pill" }: { className?: string; variant?: "pill" | "icon" | "row" }) {
   const { kind, offered, showSteps, declined, act } = useInstall();
   if (!offered) return null;
+  const row = variant === "row";
+  const note = declined ? (
+    <p className="text-[13px] text-muted">No problem. You can install it any time from here or from your browser&apos;s menu.</p>
+  ) : (
+    <InstallSteps kind={kind} />
+  );
   return (
-    <Card className={cx("p-4 sm:p-5", className)}>
-      <div className="flex items-center gap-4">
-        {/* eslint-disable-next-line @next/next/no-img-element -- a fixed 48 px icon from /public */}
-        <img src="/icons/icon-192.png" alt="" width={48} height={48} className="size-12 shrink-0 rounded-[12px]" />
-        <div className="min-w-0 flex-1">
-          <p className="text-[15px] font-semibold">Save SongMate as an app</p>
-          <p className="text-[13px] text-muted">{PITCH}</p>
-        </div>
-      </div>
-      {kind === "ios" ? (
-        <IosHint className="mt-4" />
-      ) : (
-        <Button className="mt-4 w-full sm:w-auto" onClick={act} aria-expanded={kind === "prompt" ? undefined : showSteps}>
-          <Download className="size-4" aria-hidden /> {BUTTON_LABEL[kind]}
-        </Button>
-      )}
-      {declined && <p className="mt-2 text-[13px] text-muted">No problem. You can install it any time from here or from your browser&apos;s menu.</p>}
-      {showSteps && <InstallSteps kind={kind} className="mt-4" />}
-    </Card>
+    <div className={cx("relative", className)}>
+      <button
+        type="button"
+        onClick={act}
+        aria-expanded={kind === "prompt" ? undefined : showSteps}
+        aria-label={variant === "icon" ? "Install the app" : undefined}
+        className={cx(
+          "inline-flex items-center gap-1.5 font-medium transition-colors",
+          row
+            ? "min-h-11 w-full gap-2 text-[15px] text-muted hover:text-fg"
+            : "h-11 justify-center rounded-full text-sm whitespace-nowrap hover:bg-fg/[0.05]",
+          variant === "icon" && "w-11 text-muted hover:text-fg",
+          variant === "pill" && "border border-line px-4",
+        )}
+      >
+        <Download className="size-4" aria-hidden />
+        {variant === "pill" ? "Install" : row ? "Install the app" : null}
+      </button>
+      {(showSteps || declined) &&
+        (row ? (
+          <div className="pb-2">{note}</div>
+        ) : (
+          <Card className="absolute right-0 z-40 mt-2 w-72 border border-line bg-elevated p-4 shadow-card">{note}</Card>
+        ))}
+    </div>
   );
 }
 
