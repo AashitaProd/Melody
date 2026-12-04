@@ -222,6 +222,48 @@ test('words: nothing when Whisper is sure of no word, its words do not fit the t
   assert.equal(placeWords('ek do', { startMs: 3000, endMs: 3000 }, [], [sure(3000, 3000), sure(3000, 3000)], 250), undefined);
 });
 
+test('words: one the forced alignment gives no time is not sure of', () => {
+  const out = placeWords('ek do teen', { startMs: 0, endMs: 3000 }, [], [sure(0, 400), sure(1500, 1500), sure(2000, 2500)], 250)!;
+  assert.deepEqual(out.map((w) => w.startMs), [0, 1000, 2000]);
+});
+
+// A live English song (4 Dec) whose singer repeated words, left some out and sang others differently.
+const CHANGED = {
+  texts: ["My block is close, but I don't mind the night", 'With you in mind, the whole walk feels so bright', 'These city lights are shining in my eyes', 'I think of you and feel my spirits rise', 'I whisper, “I love you,” soft and low'],
+  // Told the lines, Whisper places every word, also the ones nobody sings.
+  forced: [
+    { startMs: 53580, endMs: 56900, score: 0.924 },
+    { startMs: 58600, endMs: 64620, score: 0.74, words: [sure(58600, 58700, 0.81), sure(58700, 58940, 1), sure(58940, 59180, 0.77), sure(59180, 59600, 0.52), sure(61120, 61220, 0.17), sure(61220, 62760, 0.96), sure(62760, 63580, 0.65), sure(63580, 63980, 0.93), sure(63980, 64320, 0.98), sure(64320, 64620, 0.62)] },
+    { startMs: 65560, endMs: 67500, score: 0.598, words: [sure(65560, 65700, 0), sure(65700, 66080, 0), sure(66080, 66080, 0.99), sure(66080, 66080, 0.05), sure(66080, 66080, 0.85), sure(66080, 66480, 0.91), sure(66480, 66720, 0.99), sure(66720, 67500, 0.99)] },
+    { startMs: 68100, endMs: 72200, score: 0.9 },
+    { startMs: 87460, endMs: 89220, score: 0.236 },
+  ] as HeardLine[],
+  // What it heard unprompted.
+  words: said([['My', 53000, 53680], ['block', 53680, 53960], ['is', 53960, 54260], ['closed,', 54260, 54600], ['but', 54860, 55180], ['I', 55180, 55340], ['don\'t', 55340, 55640], ['mind', 55640, 55900], ['the', 55900, 56380], ['night', 56380, 56820], ['With', 58020, 58700], ['you', 58700, 58940], ['in', 58940, 59180], ['mind,', 59180, 59520], ['with', 59680, 61140], ['you', 61140, 61440], ['in', 61440, 61740], ['mind', 61740, 62180], ['The', 62180, 62500], ['whole', 62500, 62800], ['walk', 62800, 63580], ['feels', 63580, 63980], ['so', 63980, 64340], ['bright', 64340, 64620], ['A', 64620, 65540], ['shining', 65540, 66240], ['in', 66240, 66460], ['my', 66460, 66740], ['eyes', 66740, 67400], ['I', 68100, 68780], ['think', 68780, 68960], ['of', 68960, 69280], ['you', 69280, 69640], ['and', 69640, 70580], ['feel', 70580, 70900], ['my', 70900, 71240], ['spirits', 71240, 71760], ['rise', 71760, 72200], ['I', 89260, 90040], ['whisper', 90040, 90580], ['Soft', 93860, 94640], ['and', 94640, 95220], ['low', 95220, 95640]]),
+};
+
+test('words: where they were heard sung, also when the singer repeats, leaves out or changes words', () => {
+  const [, repeated, cut, , changed] = withWords(CHANGED.texts, CHANGED.forced, CHANGED.words);
+  // "With you in mind" twice: the line starts with the first, and "the whole" waits for the repeat to end.
+  assert.ok(repeated.words![0].startMs < 59_000);
+  assert.deepEqual(repeated.words!.slice(4, 6).map((w) => w.startMs), [62180, 62500]);
+  // "These city lights are" never sung: not sure of, and "shining" is where it was heard, not where it was forced.
+  assert.ok(cut.words!.slice(0, 4).every((w) => w.p < 0.3));
+  assert.equal(cut.words![4].startMs, 65640, 'its first heard word: at most two syllables before it ends');
+  // A word both agree on keeps the forced time.
+  assert.equal(cut.words![5].startMs, 66080);
+  // "“I love you,”" left out, then a long wait: "soft and low" still belong to the line.
+  assert.equal(changed.endMs, 95640);
+  assert.equal(changed.words![3].p, 0);
+  assert.equal(changed.words![5].startMs, 93860);
+});
+
+test('matching: a line waits through a silence, not through other words', () => {
+  assert.equal(matchWords(['ek do teen'], said([['ek', 0, 400], ['do', 400, 800], ['teen', 6000, 6500]]))[0]!.endMs, 6500);
+  assert.equal(matchWords(['ek do teen'], said([['ek', 0, 400], ['do', 400, 800], ['mala', 3000, 3500], ['teen', 6000, 6500]]))[0]!.endMs, 800);
+  assert.equal(matchWords(['ek do teen'], said([['ek', 0, 400], ['do', 400, 800], ['teen', 9000, 9500]]))[0]!.endMs, 800);
+});
+
 test('pace: from sure words one after the other, else a default', () => {
   const texts = ['ek do teen char paanch chhe'];
   const words = [sure(0, 0), sure(300, 0), sure(600, 0), sure(900, 0), sure(1200, 0), sure(1500, 0)];

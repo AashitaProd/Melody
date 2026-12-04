@@ -16,6 +16,12 @@ export interface WordMatch {
   share: number;
   startMs: number;
   endMs: number;
+  /**
+   * Per word of the line (split on spaces): where it was heard; null when it has consonants but none
+   * of them were heard (the singer left it out or sang something else); undefined when it has no
+   * consonants to look for ("I", "a", "आओ").
+   */
+  words: ({ startMs: number; endMs: number } | null | undefined)[];
 }
 
 const SOUNDS: Record<string, string> = {};
@@ -43,15 +49,20 @@ export function consonants(word: string): string {
 const CLOSE = new Set(['kg', 'td', 'pb', 'cj', 'bv', 'dr', 'cs', 'mn', 'js', 'tr', 'pv'].flatMap((p) => [p, p[1] + p[0]]));
 const alike = (a: string, b: string) => (a === b ? 1 : CLOSE.has(a + b) ? 0.3 : -1);
 const OPEN = -1.2;
+/** Breaks ties only: far below any real difference in score. */
+const EARLIER = 1e-7;
 const EXTEND = -0.15;
-/** Words of a line further apart than this are not one line. */
+/** Words of a line further apart than this are not one line, unless nothing at all was heard between them. */
 const SPLIT_MS = 3000;
+/** A singer who leaves words out may wait in silence this long inside a line. */
+const SILENT_SPLIT_MS = 8000;
 /** Whisper stretches a line's first word back over the silence before it; a syllable takes at most this. */
 const FIRST_SYLLABLE_MS = 300;
 
 /** For each line, where its words were heard (in order); undefined when none were. */
 export function matchWords(texts: string[], words: HeardWord[]): (WordMatch | undefined)[] {
-  const a = texts.flatMap((text, line) => text.split(/\s+/).flatMap((w) => [...consonants(w)].map((sound) => ({ sound, line }))));
+  const split = texts.map((text) => text.split(/\s+/).filter(Boolean));
+  const a = split.flatMap((ws, line) => ws.flatMap((w, word) => [...consonants(w)].map((sound) => ({ sound, line, word }))));
   const b = words.flatMap((word) => [...consonants(word.text)].map((sound) => ({ sound, word })));
   const n = a.length;
   const m = b.length;
@@ -70,32 +81,51 @@ export function matchWords(texts: string[], words: HeardWord[]): (WordMatch | un
   };
   for (let i = 0; i <= n; i++)
     for (let j = 0; j <= m; j++) {
-      if (i && j) step(0, i, j, i - 1, j - 1, () => alike(a[i - 1].sound, b[j - 1].sound));
+      // Of two equal ways, the one that pairs with earlier heard words: a sung repeat comes after.
+      if (i && j) step(0, i, j, i - 1, j - 1, () => alike(a[i - 1].sound, b[j - 1].sound) - j * EARLIER);
       if (i) step(1, i, j, i - 1, j, (from) => (from === 1 || (i === 1 && j === 0) ? EXTEND : OPEN));
       if (j) step(2, i, j, i, j - 1, (from) => (from === 2 || (i === 0 && j === 1) ? EXTEND : OPEN));
     }
   const hits: HeardWord[][] = texts.map(() => []);
+  // The heard words each lyric word's sounds were paired with, in order.
+  const heardAs: HeardWord[][][] = split.map((ws) => ws.map(() => []));
   let i = n;
   let j = m;
   let k = [0, 1, 2].reduce((x, y) => (score[y][n][m] > score[x][n][m] ? y : x));
   while (i > 0 || j > 0) {
     const from = prev[k][i][j];
-    if (k === 0 && alike(a[i - 1].sound, b[j - 1].sound) > 0) hits[a[i - 1].line].unshift(b[j - 1].word);
+    if (k === 0 && alike(a[i - 1].sound, b[j - 1].sound) > 0) {
+      const { line, word } = a[i - 1];
+      hits[line].unshift(b[j - 1].word);
+      heardAs[line][word].unshift(b[j - 1].word);
+    }
     if (k !== 2) i--;
     if (k !== 1) j--;
     k = from;
   }
+  const order = new Map(words.map((w, i) => [w, i]));
   return texts.map((_, line) => {
     // The longest run of hits with no long break; a stray word far away doesn't count.
     const runs: HeardWord[][] = [];
     for (const w of hits[line]) {
       const run = runs.at(-1);
-      if (run && w.startMs - run.at(-1)!.endMs < SPLIT_MS) run.push(w);
+      const last = run?.at(-1);
+      const gap = last ? w.startMs - last.endMs : Infinity;
+      const silent = last !== undefined && order.get(w)! - order.get(last)! <= 1;
+      if (run && (gap < SPLIT_MS || (silent && gap < SILENT_SPLIT_MS))) run.push(w);
       else runs.push([w]);
     }
     const run = runs.sort((x, y) => y.length - x.length)[0];
     if (!run) return undefined;
     const startMs = Math.max(run[0].startMs, run[0].endMs - syllableCount(run[0].text) * FIRST_SYLLABLE_MS);
-    return { share: run.length / a.filter((x) => x.line === line).length, startMs, endMs: run.at(-1)!.endMs };
+    const inRun = new Set(run);
+    const words = split[line].map((w, word) => {
+      if (!consonants(w)) return undefined;
+      const at = heardAs[line][word].filter((h) => inRun.has(h));
+      if (!at.length) return null;
+      // The line's first word was stretched back over the silence like the line's start.
+      return { startMs: at[0] === run[0] ? startMs : at[0].startMs, endMs: at.at(-1)!.endMs };
+    });
+    return { share: run.length / a.filter((x) => x.line === line).length, startMs, endMs: run.at(-1)!.endMs, words };
   });
 }

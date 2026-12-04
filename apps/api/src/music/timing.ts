@@ -20,7 +20,7 @@ import { MAX_LINE_MS, PitchTrack, segmentNotes } from '../catalog/analysis.ts';
 import { runPython } from '../catalog/align.ts';
 import { syllableCount } from '../shared.ts';
 import type { LineWord, LyricLine, MelodyNote, Song } from '../shared.ts';
-import { matchWords, type HeardWord } from './heard-words.ts';
+import { matchWords, type HeardWord, type WordMatch } from './heard-words.ts';
 import { ffmpegRunner, type FfmpegRunner } from './own-voice.ts';
 import type { StemSplitClient } from './split.ts';
 
@@ -95,6 +95,12 @@ const UNSUNG_SHARE = 0.5;
 const READ_SHARE = 0.4;
 /** Leaving out a line that may not be sung; less than squeezing it in, more than giving it free singing. */
 const SKIP_COST = 0.8;
+/** How sure a word Whisper heard unprompted is (sure words count from 0.3). */
+const HEARD_WORD_P = 0.9;
+/** A line heard to this share has its heard words used, also when it is not where they all are. */
+const WORDS_SHARE = 0.4;
+/** The forced alignment and what Whisper heard agree on a word this close. */
+const AGREE_MS = 300;
 
 /** The lines with what Whisper wrote down taken into account. */
 export function withWords(texts: string[], aligned: HeardLine[], words: HeardWord[]): HeardLine[] {
@@ -103,12 +109,35 @@ export function withWords(texts: string[], aligned: HeardLine[], words: HeardWor
   if (read < Math.max(2, texts.length * READ_SHARE)) return aligned;
   return aligned.map((line, i) => {
     const m = matches[i];
-    if (m && m.share >= HEARD_SHARE) return { startMs: m.startMs, endMs: m.endMs, score: Math.min(1, m.share), words: line.words };
+    if (m && m.share >= HEARD_SHARE) return { startMs: m.startMs, endMs: m.endMs, score: Math.min(1, m.share), words: heardWords(m.words, line.words) };
     // Aligned between the lines around it, it may be right; elsewhere it is not.
     const before = Math.max(0, ...matches.slice(0, i).map((x) => (x && x.share >= HEARD_SHARE ? x.endMs : 0)));
     const after = Math.min(Infinity, ...matches.slice(i + 1).map((x) => (x && x.share >= HEARD_SHARE ? x.startMs : Infinity)));
     const fits = line.startMs >= before - 500 && line.endMs <= after + 500;
-    return { ...line, score: fits ? line.score : 0, unsung: !m || m.share < UNSUNG_SHARE };
+    // A line sung only in part: the words that were heard still say where they are.
+    const words = m && m.share >= WORDS_SHARE ? heardWords(m.words, line.words) : line.words;
+    return { ...line, words, score: fits ? line.score : 0, unsung: !m || m.share < UNSUNG_SHARE };
+  });
+}
+
+/**
+ * The words of a heard line: where Whisper heard them sung, not only where the forced alignment put
+ * them. The forced alignment places every word of the text, also one the singer left out or sang
+ * differently, and is sometimes sure of it; what Whisper hears unprompted is what is sung. Where the
+ * two agree the forced time stays (it is the finer one). A word with consonants that was not heard is
+ * not sure; one with none to look for ("I", "a") keeps the forced alignment.
+ */
+function heardWords(heard: WordMatch['words'], forced: AlignedWord[] | undefined): AlignedWord[] | undefined {
+  if (forced && forced.length !== heard.length) return forced;
+  if (!forced && !heard.some(Boolean)) return undefined;
+  return heard.map((h, i) => {
+    const f = forced?.[i];
+    if (h) {
+      const agree = f && f.p >= SURE_WORD && f.endMs > f.startMs && Math.abs(f.startMs - h.startMs) <= AGREE_MS;
+      return agree ? f : { startMs: h.startMs, endMs: h.endMs, p: HEARD_WORD_P };
+    }
+    if (h === null || !f) return { startMs: f?.startMs ?? 0, endMs: f?.endMs ?? 0, p: 0 };
+    return f;
   });
 }
 
@@ -327,7 +356,8 @@ export function placeWords(text: string, line: LineTime, notes: MelodyNote[], al
   const sure: (number | undefined)[] = new Array(n).fill(undefined);
   let last = -Infinity;
   aligned.forEach((w, i) => {
-    if (w.p < SURE_WORD || w.startMs < line.startMs - EARLY_WORD_MS || w.startMs > latest) return;
+    // A word the forced alignment gives no time at all is squeezed in where it found nothing.
+    if (w.p < SURE_WORD || w.endMs <= w.startMs || w.startMs < line.startMs - EARLY_WORD_MS || w.startMs > latest) return;
     const at = Math.max(line.startMs, w.startMs);
     if (at <= last) return;
     sure[i] = last = at;
