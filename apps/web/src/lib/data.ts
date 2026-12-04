@@ -9,6 +9,7 @@ import {
   getGuestToken,
   getToken,
   isOutOfCredits,
+  onAccountChangedElsewhere,
   setGuestToken,
   setToken,
   setUnauthorizedHandler,
@@ -43,12 +44,22 @@ export const keys = {
   shayari: (id: string) => `shayari:${id}`,
 };
 
+/** Someone else may be using the app now: nothing of the last account may stay on screen. */
+function accountChanged() {
+  clearQueries();
+}
+
 // An expired or revoked token: drop it and carry on as this browser's guest (a new one if that was it).
 setUnauthorizedHandler((token) => {
   if (token === getGuestToken()) setGuestToken(null);
-  if (getToken() === token) setToken(null);
-  clearQueries();
+  // Only if it's still the current token: a late answer must not drop a newer session.
+  if (getToken() !== token) return;
+  setToken(null);
+  accountChanged();
 });
+
+// Signed in or out in another tab: show that account here too.
+onAccountChangedElsewhere(accountChanged);
 
 // ---------- queries ----------
 
@@ -215,11 +226,13 @@ export function useAccountToken(): string | null {
   return useSyncExternalStore(subscribeToken, accountToken, () => null);
 }
 
-export function signIn(auth: AuthResponse) {
+/** `sameVisitor`: a guest made an account, so their unfinished song stays. */
+export function signIn(auth: AuthResponse, sameVisitor = false) {
   setToken(auth.token);
   ideasSignedIn(auth.user.id);
   localPrefs.reset();
-  clearQueries();
+  if (sameVisitor) clearQueries();
+  else accountChanged();
 }
 
 export async function signOut() {
@@ -232,5 +245,5 @@ export async function signOut() {
   setToken(getGuestToken()); // back to this browser's guest (or a new one on the next call)
   ideasSignedOut();
   localPrefs.reset();
-  clearQueries();
+  accountChanged();
 }

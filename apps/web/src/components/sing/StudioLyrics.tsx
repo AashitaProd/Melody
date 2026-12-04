@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { Repeat } from "lucide-react";
-import { isUserLine, partLabel, wordTimings, type LyricLine, type SingChoice, type Song } from "@songmate/shared";
+import { isUserLine, partLabel, wordProgress, wordTimings, type LyricLine, type SingChoice, type Song } from "@songmate/shared";
 import { isCatalog, SECTION_LABEL } from "@/lib/songs";
 import { c, partColor } from "@/lib/theme";
 import { cx } from "@/components/ui";
@@ -38,8 +38,18 @@ export function StudioLyrics({
   useEffect(() => {
     const box = boxRef.current;
     const el = box?.querySelector<HTMLElement>(`[data-line="${activeIdx}"]`);
-    if (box && el) box.scrollTo({ top: Math.max(0, el.offsetTop - 20), behavior: "smooth" });
+    if (box && el) box.scrollTo({ top: Math.max(0, el.offsetTop - (box.clientHeight < 200 ? 8 : 20)), behavior: "smooth" });
   }, [activeIdx]);
+
+  // A long line can be taller than the box on a short phone: follow the word being sung down it.
+  const wordIdx = activeIdx >= 0 && words[activeIdx]?.length ? wordProgress(words[activeIdx], pos).index : -1;
+  useEffect(() => {
+    const box = boxRef.current;
+    const word = wordIdx > 0 ? box?.querySelector<HTMLElement>('[aria-current] [data-word="now"]') : null;
+    if (!box || !word) return;
+    const below = word.getBoundingClientRect().bottom + 12 - box.getBoundingClientRect().bottom;
+    if (below > 0) box.scrollBy({ top: below, behavior: "smooth" });
+  }, [activeIdx, wordIdx]);
 
   if (!song.lines.length)
     return <div className={cx("grid place-items-center px-6 text-center text-muted", className)}>No lyrics for this song. Sing along to the music.</div>;
@@ -73,7 +83,7 @@ export function StudioLyrics({
               </span>
             )}
             <span
-              className={cx("block leading-snug font-semibold tracking-tight", active ? "text-[1.75rem] sm:text-4xl" : next ? "text-xl sm:text-2xl" : "text-lg sm:text-xl")}
+              className={cx("block leading-snug font-semibold tracking-tight", active ? "text-[1.75rem] sm:text-4xl max-lg:[@media(max-height:719px)]:text-[1.375rem]" : next ? "text-xl sm:text-2xl" : "text-lg sm:text-xl")}
               style={{ color: mine || next ? c.text : c.muted }}
             >
               {active && words[i].length ? <TypedLine words={words[i]} pos={pos} color={mine ? (song.isDuet ? color : c.accent) : c.muted} /> : l.text}

@@ -57,7 +57,7 @@ export function LyricPicture({ song }: { song: Song }) {
           ref={dialog}
           onClose={() => setOpen(false)}
           aria-labelledby="lyric-picture-title"
-          className="m-auto h-dvh max-h-none w-full max-w-none overflow-y-auto overscroll-contain bg-bg text-fg backdrop:bg-black/60 sm:h-auto sm:max-h-[92dvh] sm:max-w-4xl sm:rounded-[22px]"
+          className="m-auto h-dvh max-h-none w-full max-w-none overflow-y-auto overscroll-contain bg-bg text-fg backdrop:bg-black/60 sm:h-auto sm:max-h-[92dvh] sm:max-w-4xl sm:rounded-[24px]"
         >
           <Maker
             song={song}
@@ -412,7 +412,7 @@ function Maker({ song, close }: { song: Song; close: ReactNode }) {
   return (
     <div className="px-4 pb-6 sm:px-6">
       <div className="sticky top-0 z-10 -mx-4 mb-4 flex items-center justify-between bg-bg px-4 py-2 sm:-mx-6 sm:px-6">
-        <h2 id="lyric-picture-title" className="text-xl font-semibold tracking-tight">
+        <h2 id="lyric-picture-title" className="text-2xl font-bold tracking-[-0.03em]">
           Dedicate this song
         </h2>
         {close}
@@ -528,7 +528,7 @@ function Maker({ song, close }: { song: Song; close: ReactNode }) {
                   </Button>
                 </div>
               )}
-              <p className="mt-2 text-center text-[13px] text-muted">{progress === null ? "The whole song plays with your photo, lyrics and dedication." : "Keep this page open."}</p>
+              {progress !== null && <p className="mt-2 text-center text-[13px] text-muted">Keep this page open.</p>}
             </div>
           ) : (
             <div className="mt-4 flex flex-wrap gap-2">

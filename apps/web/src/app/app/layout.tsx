@@ -1,5 +1,8 @@
 import { Suspense } from "react";
 import { IdeaSync } from "@/components/IdeaSync";
+import { InstallBanner } from "@/components/pwa/InstallApp";
+import { PushSync } from "@/components/pwa/PushSync";
+import { AppFooter } from "@/components/site/AppFooter";
 import { BottomNav, BottomNavFallback, MobileTopBar, Sidebar, SidebarFallback } from "@/components/AppNav";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -11,9 +14,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </Suspense>
       </aside>
       <IdeaSync />
+      <PushSync />
       <MobileTopBar />
       <main className="lg:pl-64">
-        <div className="mx-auto w-full max-w-6xl px-4 pt-6 pb-28 sm:px-6 lg:px-10 lg:pt-10 lg:pb-16">{children}</div>
+        <div className="mx-auto w-full max-w-6xl px-4 pt-6 pb-28 sm:px-6 lg:px-10 lg:pt-10 lg:pb-16">
+          <InstallBanner />
+          {children}
+          <AppFooter />
+        </div>
       </main>
       <Suspense fallback={<BottomNavFallback />}>
         <BottomNav />

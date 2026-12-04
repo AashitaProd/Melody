@@ -12,6 +12,8 @@ import { Button, Notice, PageHeader, PageSkeleton, Segmented } from "@/component
 import { ConfirmRow } from "@/components/voice/ConfirmRow";
 import { consentUpload } from "@/components/voice/consentUpload";
 import { ButtonRow, Group, LinkRow, Row } from "@/components/voice/Group";
+import { InstallRow } from "@/components/pwa/InstallApp";
+import { NotificationsGroup } from "@/components/pwa/Notifications";
 
 const PRO_PERKS = ["Unlimited songs", "Studio-quality AI voices & stems", "Full coach plan + weekly reports", "Download songs and takes"];
 
@@ -36,7 +38,7 @@ export function SettingsScreen() {
         {msg && <Notice>{msg}</Notice>}
 
         {user.isGuest ? (
-          <Group title="Account" note="You're using Melody as a guest. Create an account to keep your songs, takes and voice profile.">
+          <Group title="Account" note="You're a guest. Sign up to keep your songs, takes and voice profile.">
             <LinkRow href="/signin?mode=signup&next=/app/settings" icon={UserPlus} title="Create account" />
             <LinkRow href="/signin?next=/app/settings" icon={LogIn} title="Sign in" />
           </Group>
@@ -61,14 +63,20 @@ export function SettingsScreen() {
 
         {billing && <PlanGroup billing={billing} />}
 
+        <Group title="App">
+          <InstallRow />
+        </Group>
+
+        <NotificationsGroup />
+
         <Appearance />
 
-        <Group title="Privacy" note="Clearing this browser removes takes that aren't uploaded yet and the last key you used for each song. Everything saved to your account stays.">
+        <Group title="Privacy">
           <LinkRow href="/app/profile" icon={Mic} title="Your voice data" />
           <ConfirmRow
             icon={RotateCcw}
             title="Clear this browser"
-            question="Clear takes that aren't uploaded yet and saved keys from this browser?"
+            question="Clear takes that aren't uploaded yet and the key saved for each song from this browser? Everything saved to your account stays."
             confirmLabel="Clear"
             onConfirm={() => {
               recordings.clear();
@@ -126,7 +134,7 @@ function Appearance() {
   const [theme, setTheme] = useTheme();
   return (
     <section>
-      <h2 className="mb-3 text-xl font-bold tracking-tight">Appearance</h2>
+      <h2 className="mb-3 text-xl font-bold tracking-[-0.02em]">Appearance</h2>
       <Segmented
         label="Appearance"
         value={theme}

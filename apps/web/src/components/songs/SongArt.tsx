@@ -10,7 +10,7 @@ export function SongArt({ song, size = "md", className }: { song: Song; size?: "
   const src = song.catalog?.thumbnailUrl;
   const [failed, setFailed] = useState<string | null>(null);
   if (!src || failed === src) return <SongCover song={song} size={size} className={className} />;
-  const dims = { sm: "size-12 rounded-lg", md: "size-14 rounded-[10px]", lg: "size-40 rounded-[18px] sm:size-52", fill: "aspect-square w-full rounded-[14px]" }[size];
+  const dims = { sm: "size-12 rounded-lg", md: "size-14 rounded-[10px]", lg: "size-40 rounded-[24px] sm:size-52", fill: "aspect-square w-full rounded-[14px]" }[size];
   return (
     <span className={cx("block shrink-0 overflow-hidden bg-card", dims, className)} aria-hidden>
       {/* YouTube's 4:3 thumbnails have black bars above and below the 16:9 picture: zoom past them. */}

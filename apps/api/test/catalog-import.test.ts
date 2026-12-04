@@ -177,12 +177,14 @@ function setup(fakes: Fakes = {}, opts: { catalog?: boolean; repo?: Repo } = {})
 
 test('catalog routes answer 503 when the catalog is not configured', async () => {
   const { call } = setup({}, { catalog: false });
+  assert.deepEqual((await call('GET', '/api/catalog')).json, { search: false });
   assert.equal((await call('GET', '/api/catalog/search?q=tum%20hi%20ho')).status, 503);
   assert.equal((await call('POST', '/api/catalog/songs', { videoId: SOLO_ID })).status, 503);
 });
 
 test('search returns hits; a broken yt-dlp is a 502', async () => {
   const { call } = setup();
+  assert.deepEqual((await call('GET', '/api/catalog')).json, { search: true });
   const res = await call('GET', '/api/catalog/search?q=tum%20hi%20ho');
   assert.equal(res.status, 200);
   assert.deepEqual(res.json.map((h: CatalogHit) => h.videoId), [SOLO_ID, DUET_ID]);

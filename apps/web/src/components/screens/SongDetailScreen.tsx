@@ -7,7 +7,7 @@ import { ArrowLeft, Loader2, Mic, Pencil, Trash2 } from "lucide-react";
 import type { Song } from "@songmate/shared";
 import { deleteSong, useTakes, useVoiceProfile } from "@/lib/data";
 import { InlineError } from "@/components/ApiState";
-import { cap, INSTRUMENT_LABEL, isCatalog, keyAfter, singHref, songDuration, songHref, songSubtitle, suggestedTranspose } from "@/lib/songs";
+import { cap, isCatalog, keyAfter, singHref, songDuration, songHref, songSubtitle, suggestedTranspose } from "@/lib/songs";
 import { defaultVersion, singVersions, type SingVersion } from "@/lib/versions";
 import { WithSong } from "@/components/WithSong";
 import { SongArt } from "@/components/songs/SongArt";
@@ -15,7 +15,10 @@ import { ListGroup, OwnVoiceBadge, StatusBadge, TakeRow } from "@/components/son
 import { LyricPicture } from "@/components/songs/LyricPicture";
 import { SongLyrics } from "@/components/songs/SongLyrics";
 import { VersionList } from "@/components/songs/VersionList";
-import { Badge, Button, Card, LinkButton, Notice, SectionTitle } from "@/components/ui";
+import { EmptyCard } from "@/components/songs/EmptyCard";
+import { CreateArt, PitchLaneArt } from "@/components/site/art";
+import { MusicScene } from "@/components/site/MusicScene";
+import { Badge, Button, Card, LinkButton, SectionTitle } from "@/components/ui";
 import { partColor } from "@/lib/theme";
 
 export function SongDetailScreen({ id }: { id: string }) {
@@ -23,8 +26,8 @@ export function SongDetailScreen({ id }: { id: string }) {
 }
 
 function notReady(song: Song): string {
-  if (isCatalog(song)) return song.status === "draft" ? "This song is not ready yet." : "The song is still being prepared.";
-  return song.status === "draft" ? "This song is still a draft. Finish the lyrics and create the music to sing it." : "Music is still being generated.";
+  if (isCatalog(song)) return song.status === "draft" ? "Not ready yet" : "Getting it ready…";
+  return song.status === "draft" ? "Still a draft" : "Making the music…";
 }
 
 function Detail({ song }: { song: Song }) {
@@ -52,7 +55,6 @@ function Detail({ song }: { song: Song }) {
     `${song.bpm} bpm`,
     songDuration(song),
   ].filter(Boolean);
-  const instruments = song.instruments.map((i) => INSTRUMENT_LABEL[i] ?? cap(i));
 
   const remove = async () => {
     setDeleting(true);
@@ -68,17 +70,16 @@ function Detail({ song }: { song: Song }) {
 
   return (
     <div className="animate-fade-up mx-auto max-w-5xl">
-      <Link href="/app/library" className="-mt-2 mb-4 inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm text-muted hover:text-fg">
+      <Link href="/app/library" className="-mt-2 mb-4 inline-flex min-h-11 items-center gap-1.5 rounded-full text-sm font-medium text-muted transition-colors duration-150 hover:text-fg">
         <ArrowLeft className="size-4" aria-hidden /> Library
       </Link>
 
       <header className="flex flex-col items-center gap-6 text-center sm:flex-row sm:items-center sm:gap-8 sm:text-left">
-        <SongArt song={song} size="lg" className="!rounded-[18px]" />
+        <SongArt song={song} size="lg" className="!rounded-[24px]" />
         <div className="min-w-0 flex-1">
-          <h1 className="text-[2.125rem] leading-[1.12] font-bold tracking-[-0.03em] break-words sm:text-5xl">{song.title}</h1>
+          <h1 className="text-[2.25rem] leading-[1.08] font-bold tracking-[-0.04em] break-words sm:text-5xl">{song.title}</h1>
           <p className="mt-2 text-lg font-medium text-accent">{songSubtitle(song)}</p>
           <p className="mt-1 text-sm text-muted tabular-nums">{meta.join(" · ")}</p>
-          {instruments.length > 0 && <p className="mt-1 text-sm text-muted">{instruments.join(", ")}</p>}
           {(song.isDuet || song.ownVoice || !ready) && (
             <div className="mt-3 flex flex-wrap justify-center gap-2 sm:justify-start">
               {song.isDuet && <Badge color={partColor.both}>Duet</Badge>}
@@ -86,13 +87,18 @@ function Detail({ song }: { song: Song }) {
               <StatusBadge song={song} />
             </div>
           )}
-          {!catalog && song.thoughts && <p className="mt-4 line-clamp-3 max-w-xl text-muted">“{song.thoughts}”</p>}
         </div>
       </header>
 
       <div className="mt-10 grid gap-10 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-14">
         <div className="space-y-8 lg:order-2">
-          {!ready && <Notice tone="warn">{notReady(song)}</Notice>}
+          {!ready && (
+            <EmptyCard
+              role="status"
+              art={song.status === "draft" ? <CreateArt /> : <MusicScene height={112} disc="sm" notes />}
+              title={notReady(song)}
+            />
+          )}
 
           {catalog ? (
             song.catalog && (
@@ -104,12 +110,15 @@ function Detail({ song }: { song: Song }) {
             <section>
               <SectionTitle title="Choose your version" />
               <VersionList song={song} versions={versions} selected={version} onChange={(v) => setPicked(v.id)} />
-              <Button size="lg" className="mt-4 w-full" onClick={() => router.push(singHref(song, choice, song.isDuet ? undefined : version.transpose))}>
-                <Mic className="size-5" aria-hidden /> Start singing
-              </Button>
-              <p className="mt-3 text-center text-sm text-muted">
-                {suggested !== 0 ? `${keyAfter(song, suggested)} suits your voice. Headphones help.` : "Headphones help."}
-              </p>
+              <div className="mt-4 overflow-hidden rounded-[24px] bg-card p-5">
+                <div className="motion-always" aria-hidden>
+                  <PitchLaneArt />
+                </div>
+                <Button size="lg" className="mt-4 w-full" onClick={() => router.push(singHref(song, choice, song.isDuet ? undefined : version.transpose))}>
+                  <Mic className="size-5" aria-hidden /> Start singing
+                </Button>
+                {suggested !== 0 && <p className="mt-3 text-center text-sm text-muted">{keyAfter(song, suggested)} suits your voice.</p>}
+              </div>
             </section>
           ) : (
             <LinkButton href={song.status === "draft" ? `/app/songs/${song.id}/edit` : `/app/songs/${song.id}/generating`} size="lg" className="w-full">

@@ -2,8 +2,12 @@
 // line timing, part detection, melody notes and key. (PRIVATE TESTING ONLY feature; no network here.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { YtDlp, cleanTitle, guessArtist, hitFromEntry, searchQuery, singersIn, toFlac } from '../src/catalog/youtube.ts';
+import { RemoteYouTube, YtDlp, cleanTitle, guessArtist, hitFromEntry, searchQuery, singersIn, toFlac } from '../src/catalog/youtube.ts';
 import type { ProcessRunner, RunResult } from '../src/catalog/process.ts';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { StemSplitClient } from '../src/music/split.ts';
 import { entriesFromAlignment } from '../src/catalog/align.ts';
 import { LRCLIB_USER_AGENT, LrcLib, cleanLyricText, parseLrc, titleSimilarity, plainLines } from '../src/catalog/lrclib.ts';
 import {
@@ -98,6 +102,37 @@ test('search query bias and failures', async () => {
   await assert.rejects(slow.search('abc'), /too long/);
   const garbage = new YtDlp({ runner: async () => ok('not json') });
   await assert.rejects(garbage.search('abc'), /unreadable/);
+});
+
+test('CATALOG_DOWNLOAD=split: lookups and downloads go to the GPU box', async () => {
+  const calls: { url: string; auth: string | null }[] = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, auth: new Headers(init?.headers).get('authorization') });
+    if (url.endsWith('/youtube/Umqb9KENgmk/info')) return Response.json({ id: 'Umqb9KENgmk', title: 'Tum Hi Ho', duration: 262, uploader: 'T-Series' });
+    if (url.endsWith('/youtube/Umqb9KENgmk/audio')) return new Response(new Uint8Array([1, 2, 3]), { headers: { 'x-audio-ext': 'webm' } });
+    if (url.endsWith('/youtube/gone0000000/info')) return Response.json({ error: 'ERROR: [youtube] gone0000000: Video unavailable' }, { status: 404 });
+    if (url.endsWith('/youtube/blocked0000/audio')) return Response.json({ error: "ERROR: Sign in to confirm you're not a bot" }, { status: 502 });
+    return new Response('nope', { status: 500 });
+  }) as typeof fetch;
+  const remote = new RemoteYouTube(new StemSplitClient({ baseUrl: 'http://gpu:8002/', apiKey: 'k', fetch: fakeFetch }));
+
+  assert.deepEqual(await remote.info('Umqb9KENgmk'), { id: 'Umqb9KENgmk', title: 'Tum Hi Ho', duration: 262, uploader: 'T-Series' });
+  assert.equal(calls[0].url, 'http://gpu:8002/youtube/Umqb9KENgmk/info');
+  assert.equal(calls[0].auth, 'Bearer k');
+  await assert.rejects(remote.info('gone0000000'), /HTTP 404.*Video unavailable/);
+
+  const dir = await mkdtemp(join(tmpdir(), 'remote-yt-'));
+  try {
+    const progress: number[] = [];
+    const file = await remote.downloadAudio('Umqb9KENgmk', dir, (f) => progress.push(f));
+    assert.equal(file, join(dir, 'source.webm'));
+    assert.deepEqual([...(await readFile(file))], [1, 2, 3]);
+    assert.deepEqual(progress, [1]);
+    await assert.rejects(remote.downloadAudio('blocked0000', dir), /Could not download the song: .*HTTP 502.*not a bot/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('title cleanup drops video noise, labels and film credits', () => {

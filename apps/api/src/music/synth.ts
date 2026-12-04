@@ -5,7 +5,8 @@ import { computePartGates, gateGainAt } from '../duet.ts';
 export type MockTrack = 'instrumental' | 'full' | 'male' | 'female';
 
 const SAMPLE_RATE = 8000;
-const MAX_MS = 10 * 60 * 1000;
+/** Under 4 MB of WAV: Vercel refuses responses over 4.5 MB. */
+const MAX_MS = 8 * 60 * 1000;
 
 function wav(samples: Float32Array): Uint8Array<ArrayBuffer> {
   // 8-bit unsigned mono PCM keeps placeholder files small.
@@ -44,8 +45,24 @@ function addNotes(out: Float32Array, lines: LyricLine[], gain: number) {
   }
 }
 
-/** Renders a placeholder track for a song as a WAV file. Deterministic. */
-export function renderMockTrack(song: Song, track: MockTrack): Uint8Array<ArrayBuffer> {
+/** The song `transpose` semitones higher, at `tempo` × speed. */
+function shiftSong(song: Song, transpose: number, tempo: number): Song {
+  return {
+    ...song,
+    bpm: song.bpm * tempo,
+    durationMs: song.durationMs / tempo,
+    lines: song.lines.map((l) => ({
+      ...l,
+      startMs: l.startMs / tempo,
+      endMs: l.endMs / tempo,
+      notes: l.notes.map((n) => ({ ...n, midi: n.midi + transpose, startMs: n.startMs / tempo, durMs: n.durMs / tempo })),
+    })),
+  };
+}
+
+/** Renders a placeholder track for a song as a WAV file, optionally in another key / speed. Deterministic. */
+export function renderMockTrack(original: Song, track: MockTrack, transpose = 0, tempo = 1): Uint8Array<ArrayBuffer> {
+  const song = transpose === 0 && tempo === 1 ? original : shiftSong(original, transpose, tempo);
   const durationMs = Math.min(song.durationMs, MAX_MS);
   const out = new Float32Array(Math.ceil((durationMs / 1000) * SAMPLE_RATE));
 

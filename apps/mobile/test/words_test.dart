@@ -4,7 +4,7 @@ import 'package:songmate/core/core.dart';
 
 MelodyNote note(int midi, int startMs, int durMs) => MelodyNote(midi: midi, startMs: startMs, durMs: durMs);
 
-LyricLine line(String text, int startMs, int endMs, [List<MelodyNote> notes = const []]) => LyricLine(
+LyricLine line(String text, int startMs, int endMs, [List<MelodyNote> notes = const [], List<LineWord>? words]) => LyricLine(
   id: 'l1',
   section: SectionKind.values.first,
   text: text,
@@ -12,7 +12,11 @@ LyricLine line(String text, int startMs, int endMs, [List<MelodyNote> notes = co
   startMs: startMs,
   endMs: endMs,
   notes: notes,
+  words: words,
 );
+
+LineWord word(int startMs, int endMs) => LineWord(startMs: startMs, endMs: endMs);
+List<List<int>> spans(List<WordTiming> w) => [for (final x in w) [x.startMs, x.endMs]];
 
 void main() {
   test('syllables in Latin script', () {
@@ -90,5 +94,35 @@ void main() {
     expect(wordProgress(w, 1250), (index: 0, frac: 0.5));
     expect(wordProgress(w, 1500), (index: 1, frac: 0.0));
     expect(wordProgress(w, 9999), (index: 1, frac: 1.0));
+  });
+
+  test('measured word times are used as they are', () {
+    final w = wordTimings(line('ek do teen', 1000, 4000, [note(60, 1000, 900), note(64, 2100, 1500)], [word(1000, 1600), word(2100, 2600), word(2700, 3500)]));
+    expect(spans(w), [[1000, 1600], [2100, 2600], [2700, 3500]]);
+    expect([for (final x in w) x.midi], [60, 64, 64]);
+  });
+
+  test('measured word times stay inside the line, in order', () {
+    final w = wordTimings(line('ek do teen', 1000, 2000, const [], [word(500, 1200), word(900, 5000), word(4000, 4500)]));
+    expect(w[0].startMs, 1000);
+    expect(w[1].startMs >= w[0].startMs + 80 && w[2].startMs >= w[1].startMs + 80, isTrue);
+    expect(w.every((x) => x.endMs > x.startMs && x.endMs <= 2000), isTrue);
+  });
+
+  test('measured word times that do not fit the words are not used', () {
+    final notes = [note(60, 1000, 500), note(62, 1500, 500), note(64, 2000, 500)];
+    expect(spans(wordTimings(line('ek do teen', 1000, 2500, notes, [word(1000, 1100)]))), spans(wordTimings(line('ek do teen', 1000, 2500, notes))));
+  });
+
+  test('word times are read from and written to JSON, and dropped when the text changes', () {
+    final l = LyricLine.fromJson({
+      'id': 'l1', 'section': 'verse', 'text': 'ek do', 'part': 'both', 'startMs': 0, 'endMs': 1000, 'notes': [],
+      'words': [{'startMs': 0, 'endMs': 400}, {'startMs': 500, 'endMs': 900}],
+    });
+    expect(l.words?.length, 2);
+    expect(l.toJson()['words'], [{'startMs': 0, 'endMs': 400}, {'startMs': 500, 'endMs': 900}]);
+    expect(l.copyWith(part: Part.male).words?.length, 2);
+    expect(l.copyWith(text: 'teen char').words, isNull);
+    expect(line('ek', 0, 100).toJson().containsKey('words'), isFalse);
   });
 }

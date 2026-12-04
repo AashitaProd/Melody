@@ -1,0 +1,27 @@
+# Melody API (apps/api) on 127.0.0.1:8040, behind nginx at melody.aashita.ai/api/.
+[Unit]
+Description=Melody API
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=s-melody
+Group=s-melody
+WorkingDirectory=/var/www/Projects/melody/current/apps/api
+EnvironmentFile=/etc/sites/melody.env
+ExecStart=/var/www/Projects/melody/current/node_modules/.bin/tsx src/index.ts
+Restart=always
+RestartSec=5
+UMask=0077
+MemoryMax=1G
+
+# Writes only the uploaded recordings (tsx's compile cache goes to the private /tmp).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/www/Projects/melody/data
+
+[Install]
+WantedBy=multi-user.target

@@ -5,7 +5,7 @@ import { YtCatalogService } from './catalog/index.ts';
 import { CatalogImporter } from './catalog/importer.ts';
 import { PythonAligner } from './catalog/align.ts';
 import { LrcLib } from './catalog/lrclib.ts';
-import { YtDlp, toFlac } from './catalog/youtube.ts';
+import { RemoteYouTube, YtDlp, toFlac } from './catalog/youtube.ts';
 import { createApp } from './app.ts';
 import pg from 'pg';
 import { GUEST_USER_ID, MemoryRepo } from './repo.ts';
@@ -13,6 +13,7 @@ import type { Repo } from './repo.ts';
 import { PgRepo } from './db/pg-repo.ts';
 import { migrate } from './db/migrate.ts';
 import { JobRunner } from './jobs.ts';
+import { PushNotifier } from './push.ts';
 import { LiveAi, OffAi } from './ai/service.ts';
 import { openAiCaller } from './ai/openai.ts';
 import { openAiTranscriber } from './ai/transcribe.ts';
@@ -86,17 +87,21 @@ const ai = makeAi();
 const transcribe =
   config.aiMode === 'live' && config.openAiApiKey ? openAiTranscriber({ apiKey: config.openAiApiKey, model: config.openAiTranscribeModel }) : undefined;
 
-const jobs = new JobRunner(repo, provider);
+// Phones and browsers are told when a song is ready. Keys: VAPID_* env, else made once and kept in the database.
+const push = await PushNotifier.open(repo);
+const jobs = new JobRunner(repo, provider, undefined, undefined, push);
 
 // Catalog songs (PRIVATE TESTING ONLY: YouTube downloads break its terms and copyright). Needs the
 // stem splitter for stems + vocal pitch, and yt-dlp + ffmpeg on this machine.
 function makeCatalog() {
-  if (!stemSplit) return undefined;
+  if (!stemSplit || !config.catalogEnabled) return undefined;
   const cc = loadCatalogConfig();
   const ytdlp = new YtDlp({ bin: cc.ytDlpPath });
+  // CATALOG_DOWNLOAD=split: YouTube blocks this server's lookups and downloads, so the GPU box does them.
+  const videos = cc.download === 'split' ? new RemoteYouTube(stemSplit) : ytdlp;
   const importer = new CatalogImporter({
     fetcher: {
-      downloadAudio: (videoId, dir, onProgress) => ytdlp.downloadAudio(videoId, dir, onProgress),
+      downloadAudio: (videoId, dir, onProgress) => videos.downloadAudio(videoId, dir, onProgress),
       toFlac: (src, dst) => toFlac(src, dst, { bin: cc.ffmpegPath }),
     },
     splitter: stemSplit,
@@ -104,7 +109,7 @@ function makeCatalog() {
     aligner: cc.alignPython ? new PythonAligner({ python: cc.alignPython, script: cc.alignScript, ffmpeg: cc.ffmpegPath }) : undefined,
     storage: audioStorage,
   });
-  return new YtCatalogService({ ytdlp, repo, jobs, importer });
+  return new YtCatalogService({ ytdlp: { search: (q) => ytdlp.search(q), info: (id) => videos.info(id) }, repo, jobs, importer });
 }
 const catalog = makeCatalog();
 
@@ -123,6 +128,14 @@ const app = createApp({
   stemVariants,
   tools,
   canSplitFour: stemSplit ? () => stemSplit.canSplitFour() : undefined,
+  push,
+  // Same protections as the serverless app. X-Real-IP comes from the proxy (nginx overwrites it), and the
+  // server must listen only where that proxy can reach it.
+  ...(config.publicServer && {
+    privateGuests: { demoSongs: mockSongs, audioFor: (song) => mockAudioUrls(config.publicBaseUrl, song) },
+    clientIp: (headers) => headers.get('x-real-ip') ?? undefined,
+    maxPerUser: { songs: 50, takes: 500 },
+  }),
 });
 
 // Device guests unused for GUEST_KEEP_DAYS are deleted with what they made, a batch every few hours.
@@ -135,6 +148,7 @@ const sweepGuests = () =>
 setTimeout(sweepGuests, 60_000).unref();
 setInterval(sweepGuests, 6 * 3600_000).unref();
 
-serve({ fetch: app.fetch, port: config.port }, (info) => {
-  console.log(`SongMate API on http://localhost:${info.port}  (AI: ${ai instanceof LiveAi ? `live/${ai.provider}` : ai.mode}, music: ${provider.name}, storage: ${storage}, audio: ${audioStorage.name}, seed: ${config.seedDemoData}, billing: ${config.billingEnabled ? 'on' : 'off (all free)'}, catalog: ${catalog ? 'on (private testing)' : 'off'})`);
+// HOST=127.0.0.1 behind a proxy; unset: all interfaces (phones on the LAN in development).
+serve({ fetch: app.fetch, port: config.port, hostname: process.env.HOST || undefined }, (info) => {
+  console.log(`SongMate API on http://localhost:${info.port}  (AI: ${ai instanceof LiveAi ? `live/${ai.provider}` : ai.mode}, music: ${provider.name}, storage: ${storage}, audio: ${audioStorage.name}, seed: ${config.seedDemoData}, billing: ${config.billingEnabled ? 'on' : 'off (all free)'}, catalog: ${catalog ? `on (private testing${loadCatalogConfig().download === 'split' ? ', downloads on the GPU box' : ''})` : 'off'})`);
 });

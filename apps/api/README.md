@@ -29,6 +29,7 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `ACESTEP_URL` / `ACESTEP_API_KEY` | – | ACE-Step 1.5 API server (`acestep-api`), e.g. `http://gpu-box:8001`; the key only if the server runs with one |
 | `STEM_SPLIT_URL` / `STEM_SPLIT_API_KEY` | – | Stem-split service (`apps/stem-split`) on the same box, e.g. `http://gpu-box:8002`. Also turns on [catalog songs](#catalog-songs). |
 | `YTDLP_PATH` | `yt-dlp` | yt-dlp binary for catalog songs (search, download). |
+| `CATALOG_DOWNLOAD` | `local` | `split`: catalog video lookups and downloads run on the stem-split service (`GET /youtube/<id>/info`, `/audio`), for a server whose address YouTube blocks ("Sign in to confirm you're not a bot"). Search stays on this machine. |
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg on the API host, used for [own voice](#own-voice) songs (reference prep and duet gating) and catalog songs (audio → FLAC). Homebrew: `brew install ffmpeg`. |
 | `LRCLIB_URL` | `https://lrclib.net` | Lyrics source for catalog songs. |
 | `LYRICS_ALIGN_PYTHON` | `apps/lyrics-align/.venv/bin/python` if it exists | Python that times untimed lyrics for catalog songs (see `apps/lyrics-align/README.md`). Not set up: only songs with synced lyrics can be imported. |
@@ -38,6 +39,7 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `SEED_DEMO_DATA` | `1` | Gives the guest user `song-1..3` from `mockSongs` (status `ready`, with mock audio URLs) when the guest has no songs. Set `0` to start empty. |
 | `STORAGE` | `local` | Where uploaded take audio goes. `local` = files under `STORAGE_DIR`, served by `GET /api/media/*`. `s3` = S3 or Cloudflare R2 (needs the `S3_*` vars; if bucket or keys are missing the server warns and uses `local`). |
 | `STORAGE_DIR` | `apps/api/data/uploads` | Directory for `local` storage (gitignored). |
+| `CATALOG_ENABLED` | `1` | `0` turns catalog songs (YouTube) off even with `STEM_SPLIT_URL` set. Keep it off on public servers. |
 | `MAX_AUDIO_MB` | `20` | Upload limit for one take recording. |
 | `BILLING_ENABLED` | off | `1` enforces song credits (free plan: 3 a day). Off, everything is free: songs cost 0 and `billing.enabled` is `false`. |
 | `S3_ENDPOINT` | – | S3-compatible endpoint, e.g. `https://<account-id>.r2.cloudflarestorage.com` for R2 (bucket goes in the path). Empty = AWS S3 (`https://<bucket>.s3.<region>.amazonaws.com`). |
@@ -45,6 +47,16 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `S3_BUCKET` | – | Bucket name |
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | – | Credentials (R2: an API token with Object Read & Write on the bucket). |
 | `S3_PUBLIC_BASE_URL` | – | Public prefix for objects (R2 custom domain or `https://pub-….r2.dev`, CloudFront). Empty: the bucket stays private and the API proxies objects at `<PUBLIC_BASE_URL>/api/media/<key>`. |
+
+## On Vercel (inside the website)
+
+The web app serves this API at its own `/api/*` (`apps/web/src/app/api/[[...path]]/route.ts` → `src/serverless.ts`). It needs only a Postgres database: `DATABASE_URL` (or `POSTGRES_URL`). Without one it answers 503 `no_database`. Migrations run during the build (`build:vercel` in `apps/web`).
+
+- Every visitor gets a private guest account: `POST /api/auth/guest` → `{ token, user }`, with its own copy of the demo songs. Requests without a token get 401 `sign_in_required`. On other servers that route is 404 and no token means the one shared guest.
+- Music and AI are the samples (`mock`), catalog songs are off.
+- Recordings are stored in Postgres (`stored_audio`), up to 4 MB each.
+
+Local development is unchanged: the web app talks to `http://localhost:8787`.
 
 ## Errors
 
@@ -62,7 +74,7 @@ Every error uses the same shape:
 | 402 | `out_of_credits` (`details`: the `billing` object) | `POST /api/songs/draft` on the free plan with no credits left today |
 | 409 | `idempotency_key_used` | `POST /api/songs/draft` replayed with an `Idempotency-Key` whose song has since been deleted |
 | 401 | `invalid_token` | Bearer token unknown, expired or logged out. Drop it and sign in again (or continue as guest). |
-| 403 | `sign_in_required` | Any `/api/ideas`, `/api/shayari/*` (but suggest), `/api/history` call, or archiving / picturing a song, without a token (the old shared guest) |
+| 403 | `sign_in_required` | Any `/api/ideas`, `/api/shayari/*` (but suggest), `/api/history` call, archiving / picturing a song, or saving a browser for notifications, without a token (the old shared guest) |
 | 404 | `not_found` | Unknown song, job, take, exercise or route, or one that belongs to another user |
 | 409 | `song_generating` | Editing a song while its job runs |
 | 409 | `email_taken` | Sign-up with an email that already has an account |
@@ -153,7 +165,7 @@ Starts music generation. The song becomes `generating`. If a job is already runn
     "instrumental": "http://localhost:8787/api/audio/mock/song-…/instrumental.wav",
     "full": "…/full.wav", "maleVocal": "…/male.wav", "femaleVocal": "…/female.wav" } } }
 ```
-`status`: `queued | running | done | failed` (with `error` when failed; the song returns to `draft`). `step`: `composing → recording_voices → splitting_parts → done` (own-voice songs: `… → splitting_parts → converting_voice → done`). Progress only goes up. Poll about once a second.
+`status`: `queued | running | done | failed` (with `error` when failed; the song returns to `draft`). `step`: `composing → recording_voices → splitting_parts → done` (own-voice songs: `… → splitting_parts → converting_voice → done`). When the AI singer left out much of the lyrics, the song is sung once more: `step` may go back to `recording_voices` (from about 88%) and then `splitting_parts` again. Progress only goes up. Poll about once a second.
 
 ### `POST /api/songs/:id/audio/variant` → `{ transpose, tempo, audio }`
 `{ "transpose": -2, "tempo": 0.9 }` (`transpose` is an integer from -12 to 12; `tempo` runs from 0.5 to 2 and defaults to 1). Returns the song's `instrumental`, `maleVocal` and `femaleVocal` stems in that key and at that speed, with the pitch kept, so the studio's backing follows the singer. The first request for a combination renders it on the stem-split service (`POST /shift`). This takes a few seconds per stem, and the request waits. After that the files are stored next to the originals as `<stem>.k-2.t90.mp3` and listed in `songs/<id>/variants.json`. Concurrent requests share one render. With no change, the original URLs come back. Variants are deleted when the song is regenerated or deleted. Stretched audio runs on `songMs / tempo`. Errors:
@@ -180,6 +192,13 @@ Every successful `POST /api/songs/suggest` (`kind: 'lyrics'`) and `POST /api/sha
 - `GET /api/history?kind=lyrics|shayari&archived=include|only&before=<createdAt>` → `{ generations: Generation[] }`, newest first, at most 100; for the next page pass the last one's `createdAt` as `before`. Archived ones are left out unless asked for.
 - `PUT /api/history/:id/archive` `{ archived: boolean }` → `Generation`. Another user's id: 404.
 - Not for the old shared guest (403 `sign_in_required`), whose suggestions are not recorded (`generationId: null`); device guests and accounts have one.
+
+### Push notifications (src/push.ts)
+`GET /api/push/key` → `{ publicKey }` · `POST /api/push/subscriptions` (the browser's `PushSubscription.toJSON()`) → 204 · `DELETE /api/push/subscriptions` `{ endpoint }` → 204 · `POST /api/push/test` → `{ sent }`
+
+The owner's browsers are told when a song is ready or failed, and when a catalog import finishes. The message is JSON `{ title, body, url, tag }` (`src/notify.ts`), shown by the website's service worker (`apps/web/public/sw.js`). A browser belongs to whoever saved it last (a new sign-in there takes it over); each user keeps their 10 newest. Only endpoints of the browsers' push services are accepted (FCM, Mozilla, Apple, Windows): the server posts to them. The shared guest can't subscribe (403). The test message is limited to 10 an hour. 503 `push_unavailable` where push is off (the serverless app).
+
+Messages are signed with a VAPID key pair: `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` if set, else one made on the first start and kept in `app_settings`. Keep it: browsers subscribed with one key can't be reached with another. The subject is `VAPID_SUBJECT`, else `PUBLIC_BASE_URL` if https, else https://melody.aashita.ai (Apple refuses localhost).
 
 ### `GET /api/catalog/search?q=…` → `CatalogHit[]`
 Up to 10 existing songs from YouTube for the query (2–120 characters; "song" is added unless the query already says song / lyrics / audio). Each hit: `{ videoId, title, artist, originalTitle, durationMs, thumbnailUrl }`, with the title cleaned of "Full Video", "Lyrical", label names and film credits. Videos over 12 minutes, under a minute, and live streams are left out. 503 `catalog_unavailable` without `STEM_SPLIT_URL`; 502 when yt-dlp fails. See [Catalog songs](#catalog-songs).

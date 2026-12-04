@@ -1,5 +1,6 @@
 import { AudioLines, CircleCheck, Download, Loader2 } from "lucide-react";
 import type { JobView } from "@/lib/api";
+import { MusicScene } from "@/components/site/MusicScene";
 import { cx } from "@/components/ui";
 
 const STEPS = [
@@ -12,9 +13,10 @@ export function ImportProgress({ job }: { job: JobView | null }) {
   const current = !job || job.step === "downloading" ? 0 : job.step === "done" ? STEPS.length : 1;
   const pct = job ? Math.max(3, Math.min(100, Math.round(job.progress))) : undefined;
   return (
-    <div>
-      <h2 className="text-xl font-semibold tracking-tight">Getting it ready to sing</h2>
-      <p className="mt-1 text-sm text-muted">This takes a minute or two the first time. It keeps going if you leave.</p>
+    <div className="overflow-hidden rounded-[24px] bg-card p-5 sm:p-6">
+      <MusicScene height={128} disc="sm" notes className="-mx-5 -mt-1 mb-4 !w-[calc(100%+2.5rem)] sm:-mx-6 sm:!w-[calc(100%+3rem)]" />
+      <h2 className="text-xl leading-tight font-bold tracking-[-0.02em]">Getting it ready to sing</h2>
+      <p className="mt-1 text-[15px] text-muted">A minute or two. It keeps going if you leave.</p>
       <div className="mt-5 h-1.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-label="Import progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
         <div className={cx("h-full rounded-full bg-accent transition-[width] duration-700", pct === undefined && "w-full animate-pulse opacity-60")} style={pct === undefined ? undefined : { width: `${pct}%` }} />
       </div>

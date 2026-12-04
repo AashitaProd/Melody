@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { migrate } from '../src/db/migrate.ts';
 import { PgRepo } from '../src/db/pg-repo.ts';
-import { EmailTakenError, GUEST_USER_ID } from '../src/repo.ts';
+import { EmailTakenError, GUEST_USER_ID, MAX_PUSH_SUBSCRIPTIONS, practiceDay } from '../src/repo.ts';
 import { OutOfCreditsError, setBillingEnabled } from '../src/billing.ts';
 
 setBillingEnabled(true);
@@ -83,6 +83,9 @@ test('device guests: created, upgraded once (email taken is refused), seen, swep
 test('songs round-trip exactly, are scoped by user, and cascade on delete', opts, async () => {
   const u = await repo.createUser({ email: 's@example.test', passwordHash: 'h', displayName: 'S' });
   const song: Song = { ...structuredClone(mockSongs[0]), audio: { full: 'http://x/full.wav', maleVocal: 'http://x/m.wav' } };
+  // Word times on one line, none on the others.
+  const first = song.lines[0];
+  first.words = first.text.split(/\s+/).map((_, i) => ({ startMs: first.startMs + i * 300, endMs: first.startMs + i * 300 + 250 }));
   const saved = await repo.saveSong(u.id, song);
   assert.deepEqual(saved, { ...song, createdAt: new Date(song.createdAt).toISOString() });
   assert.equal(await repo.getSong(GUEST_USER_ID, song.id), undefined);
@@ -153,6 +156,36 @@ test('voice profile upsert and exercises', opts, async () => {
   assert.equal((await repo.setExerciseDone(u.id, 'ex-b', true))?.done, true);
   assert.equal(await repo.setExerciseDone(GUEST_USER_ID, 'ex-b', true), undefined);
   assert.equal((await repo.listExercises(u.id, '2026-11-30')).length, 0);
+});
+
+test('day streak counts the days in a row with a take or a finished exercise', opts, async () => {
+  const guest = await repo.createGuest();
+  const song = { ...structuredClone(mockSongs[1]), id: 'song-streak', lines: [] };
+  await repo.saveSong(guest.id, song);
+  const at = (daysAgo: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    return d;
+  };
+  const sing = (id: string, daysAgo: number) => repo.saveTake(guest.id, { id, songId: song.id, choice: 'solo', createdAt: at(daysAgo).toISOString(), durationMs: 1000 });
+  const streak = async () => (await repo.getUser(guest.id))!.streakDays;
+  assert.equal(await streak(), 0);
+  await sing('take-s1', 0);
+  await sing('take-s2', 0);
+  assert.equal(await streak(), 1);
+  await sing('take-s3', 1);
+  await sing('take-s4', 4);
+  assert.equal(await streak(), 2);
+  // Day 2: only an exercise, and only once it is done. Day 3 is missing.
+  const day = practiceDay(at(2));
+  await repo.replaceExercises(guest.id, day, [{ id: 'ex-streak', kind: 'warmup', title: 'T', description: 'D', minutes: 2 }]);
+  assert.equal(await streak(), 2);
+  await repo.setExerciseDone(guest.id, 'ex-streak', true);
+  assert.equal(await streak(), 3);
+  // The same in every place a user comes from.
+  assert.equal((await repo.upgradeGuest(guest.id, { email: 'streak@example.test', passwordHash: 'h', displayName: 'S' }))?.streakDays, 3);
+  assert.equal((await repo.getUserByEmail('streak@example.test'))?.streakDays, 3);
+  assert.equal((await repo.setPlan(guest.id, 'pro'))?.streakDays, 3);
 });
 
 test('one active job per song', opts, async () => {
@@ -323,4 +356,34 @@ test('generations: recorded, listed newest first by kind and archive state, page
   assert.deepEqual(await repo.listGenerations(b.id, { archived: 'include', limit: 100 }), []);
   await repo.deleteUser(a.id);
   assert.equal((await pool.query('select count(*)::int as n from generations')).rows[0].n, 0);
+});
+
+test('push subscriptions move between users, stay capped, and go with their user', opts, async () => {
+  const a = await repo.createUser({ email: 'push-a@example.test', passwordHash: 'h', displayName: 'A' });
+  const guest = await repo.createGuest();
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/one', p256dh: 'BKey', auth: 'Auth' };
+  await repo.savePushSubscription(guest.id, sub);
+  await repo.savePushSubscription(a.id, { ...sub, auth: 'Auth2' });
+  assert.deepEqual(await repo.listPushSubscriptions(guest.id), []);
+  assert.deepEqual(await repo.listPushSubscriptions(a.id), [{ ...sub, auth: 'Auth2' }]);
+
+  for (let i = 0; i < MAX_PUSH_SUBSCRIPTIONS + 2; i++) await repo.savePushSubscription(a.id, { ...sub, endpoint: `${sub.endpoint}-${i}` });
+  assert.equal((await repo.listPushSubscriptions(a.id)).length, MAX_PUSH_SUBSCRIPTIONS);
+
+  await repo.deletePushSubscription(`${sub.endpoint}-${MAX_PUSH_SUBSCRIPTIONS + 1}`, guest.id);
+  assert.equal((await repo.listPushSubscriptions(a.id)).length, MAX_PUSH_SUBSCRIPTIONS, 'only its owner can remove it');
+  await repo.deletePushSubscription(`${sub.endpoint}-${MAX_PUSH_SUBSCRIPTIONS + 1}`);
+  assert.equal((await repo.listPushSubscriptions(a.id)).length, MAX_PUSH_SUBSCRIPTIONS - 1);
+
+  const g2 = await repo.createGuest();
+  await repo.savePushSubscription(g2.id, { ...sub, endpoint: 'https://fcm.googleapis.com/fcm/send/guest' });
+  await pool.query('delete from users where id = $1', [g2.id]);
+  assert.deepEqual(await repo.listPushSubscriptions(g2.id), []);
+});
+
+test('settings are made once', opts, async () => {
+  assert.equal(await repo.getSetting('vapid_keys_test'), undefined);
+  assert.deepEqual(await repo.initSetting('vapid_keys_test', { publicKey: 'a', privateKey: 'b' }), { publicKey: 'a', privateKey: 'b' });
+  assert.deepEqual(await repo.initSetting('vapid_keys_test', { publicKey: 'c', privateKey: 'd' }), { publicKey: 'a', privateKey: 'b' });
+  assert.deepEqual(await repo.getSetting('vapid_keys_test'), { publicKey: 'a', privateKey: 'b' });
 });

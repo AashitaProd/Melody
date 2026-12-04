@@ -6,7 +6,8 @@ import 'types.dart';
 
 /// When one word of a line is sung.
 ///
-/// Songs only store timings per line, so this is an estimate: the line's sung
+/// Songs timed since word timing store it per word ([LyricLine.words],
+/// measured from the vocal); for the others it is an estimate: the line's sung
 /// time (its notes) is shared out by syllables, and a word starts on a note
 /// when one starts close to the estimate.
 class WordTiming {
@@ -73,14 +74,17 @@ class _Span {
   const _Span(this.midi, this.a, this.b);
 }
 
-/// The words of a line with their times, in order, covering the line from its
-/// first note to its end.
+/// The words of a line with their times, in order: as measured when the line
+/// has them, else estimated from its first note to its end.
 List<WordTiming> wordTimings(LyricLine line) {
   final words = line.text.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
   if (words.isEmpty || line.endMs <= line.startMs) return const [];
   final notes = [
     for (final n in line.notes) _Span(n.midi, math.max(line.startMs, n.startMs), math.min(line.endMs, n.endMs)),
   ].where((n) => n.b > n.a).toList()..sort((x, y) => x.a.compareTo(y.a));
+  int? pitchAt(int ms) => notes.isEmpty ? null : notes.firstWhere((n) => n.b > ms, orElse: () => notes.last).midi;
+  final times = line.words;
+  if (times != null && times.length == words.length) return _measured(words, times, line, pitchAt);
   final spans = notes.isNotEmpty
       ? notes
       : [_Span(0, line.startMs, math.max(line.startMs + 1, line.endMs - 200))];
@@ -123,8 +127,29 @@ List<WordTiming> wordTimings(LyricLine line) {
         text: words[i],
         startMs: starts[i],
         endMs: i + 1 < words.length ? starts[i + 1] : end,
-        midi: notes.isEmpty ? null : notes.firstWhere((n) => n.b > starts[i], orElse: () => notes.last).midi,
+        midi: pitchAt(starts[i]),
       ),
+  ];
+}
+
+/// Measured word times, kept inside the line and in order, each at least
+/// [_minWordMs] long.
+List<WordTiming> _measured(List<String> words, List<LineWord> times, LyricLine line, int? Function(int) pitchAt) {
+  final n = words.length;
+  final starts = <int>[];
+  for (var i = 0; i < n; i++) {
+    final lo = i > 0 ? starts[i - 1] + _minWordMs : line.startMs;
+    final hi = math.max(lo, line.endMs - (n - i) * _minWordMs);
+    starts.add(math.min(hi, math.max(lo, times[i].startMs)));
+  }
+  return [
+    for (var i = 0; i < n; i++)
+      () {
+        final next = i + 1 < n ? starts[i + 1] : line.endMs;
+        // A word ends when it is sung out, or when the next begins.
+        final end = math.max<int>(starts[i] + math.min<int>(_minWordMs, next - starts[i]), math.min<int>(next, times[i].endMs));
+        return WordTiming(text: words[i], startMs: starts[i], endMs: end, midi: pitchAt(starts[i]));
+      }(),
   ];
 }
 

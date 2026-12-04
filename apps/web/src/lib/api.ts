@@ -4,7 +4,8 @@
  *
  * Every call runs in the browser: the token lives in localStorage. Without an account this
  * browser gets a guest of its own (POST /api/auth/guest) on its first call, so the app works
- * without signing in and nobody else sees what the guest makes.
+ * without signing in and nobody else sees what the guest makes. Servers without private guests
+ * (404 there) use one shared guest user instead.
  */
 import type {
   CatalogHit,
@@ -38,7 +39,8 @@ import type {
   VoiceType,
 } from "@songmate/shared";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8787").replace(/\/+$/, "");
+/** Unset: the API on this computer in development, this site's own /api in production builds. */
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === "production" ? "" : "http://localhost:8787")).replace(/\/+$/, "");
 
 // ---------- errors ----------
 
@@ -100,43 +102,80 @@ export function newIdempotencyKey(): string {
 
 const TOKEN_KEY = "songmate:token";
 const tokenListeners = new Set<() => void>();
-let tokenCache: string | null | undefined;
+const otherTabListeners = new Set<() => void>();
+/** Used instead of localStorage when it's blocked (private mode): the token then lives in this tab only. */
+let memoryToken: string | null = null;
+let storageBlocked = false;
+/** The token this tab last acted on, to notice a sign-in or sign-out in another tab. */
+let seenToken: string | null | undefined;
+let watching = false;
 
+/** Read from localStorage every time, so all open tabs always use the same account. */
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  if (tokenCache === undefined) {
+  let token = memoryToken;
+  if (!storageBlocked) {
     try {
-      tokenCache = window.localStorage.getItem(TOKEN_KEY);
+      token = window.localStorage.getItem(TOKEN_KEY);
     } catch {
-      tokenCache = null;
+      storageBlocked = true;
     }
   }
-  return tokenCache;
+  if (seenToken === undefined) seenToken = token;
+  return token;
 }
 
 export function setToken(token: string | null) {
-  tokenCache = token;
-  try {
-    if (token) window.localStorage.setItem(TOKEN_KEY, token);
-    else window.localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // Private mode / blocked storage: keep the token in memory for this tab.
+  memoryToken = token;
+  seenToken = token;
+  if (!storageBlocked) {
+    try {
+      if (token) window.localStorage.setItem(TOKEN_KEY, token);
+      else window.localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      storageBlocked = true;
+    }
   }
   for (const l of tokenListeners) l();
 }
 
+/** Another tab changed the account: tell everyone here. Safe to call at any time. */
+function checkOtherTabs() {
+  const before = seenToken;
+  const token = getToken();
+  if (before === undefined || token === before) return;
+  seenToken = token;
+  for (const l of otherTabListeners) l();
+  for (const l of tokenListeners) l();
+}
+
+function watchOtherTabs() {
+  if (watching || typeof window === "undefined") return;
+  watching = true;
+  getToken(); // remember the account this tab starts with
+  // A null key means storage was cleared.
+  window.addEventListener("storage", (e) => {
+    if (e.key === TOKEN_KEY || e.key === null) checkOtherTabs();
+  });
+  // Phones pause background tabs and can drop storage events: check again on return.
+  window.addEventListener("pageshow", checkOtherTabs);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkOtherTabs();
+  });
+}
+
 export function subscribeToken(listener: () => void) {
+  watchOtherTabs();
   tokenListeners.add(listener);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== TOKEN_KEY) return;
-    tokenCache = e.newValue;
-    listener();
-  };
-  window.addEventListener("storage", onStorage);
   return () => {
     tokenListeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
   };
+}
+
+/** Called when another tab signs in or out (not for changes made in this tab). */
+export function onAccountChangedElsewhere(listener: () => void) {
+  watchOtherTabs();
+  otherTabListeners.add(listener);
 }
 
 // ---------- this browser's guest ----------
@@ -171,20 +210,30 @@ export function accountToken(): string | null {
 }
 
 let guestStarting: Promise<void> | null = null;
+/** False once the server says it has no private guest accounts (one shared guest instead). */
+let privateGuests = true;
 
-/** Makes sure there is a session: this browser's guest again, or a new guest the first time. */
+/** Makes sure there is a session: this browser's guest again, or a new guest the first time. Parallel requests share one. */
 function ensureSession(): Promise<void> {
-  if (getToken()) return Promise.resolve();
+  if (getToken() || typeof window === "undefined") return Promise.resolve();
   const guest = getGuestToken();
   if (guest) {
     setToken(guest);
     return Promise.resolve();
   }
+  if (!privateGuests) return Promise.resolve();
   guestStarting ??= request<AuthResponse>("POST", "/api/auth/guest", undefined, { auth: false })
-    .then((r) => {
-      setGuestToken(r.token);
-      if (!getToken()) setToken(r.token);
-    })
+    .then(
+      (r) => {
+        setGuestToken(r.token);
+        // Signed in meanwhile: keep that session.
+        if (!getToken()) setToken(r.token);
+      },
+      (err) => {
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+        privateGuests = false;
+      },
+    )
     .finally(() => {
       guestStarting = null;
     });
@@ -270,6 +319,7 @@ async function failure(res: Response, token: string | null): Promise<ApiError> {
   const details = Array.isArray(e?.details) ? (e.details as ApiErrorDetail[]) : undefined;
   const ra = res.headers.get("Retry-After");
   const retryAfterSec = ra && /^\d+$/.test(ra.trim()) ? Number(ra) : undefined;
+  // The handler checks the token is still the current one: a late answer must not drop a newer session.
   if (res.status === 401 && token && onUnauthorized) onUnauthorized(token);
   return new ApiError(res.status, code, message, details, retryAfterSec);
 }
@@ -422,7 +472,7 @@ const outputPath = (runId: string, output: string) => `/api/tools/runs/${enc(run
 
 export const api = {
   // auth
-  /** As this browser's guest: the guest becomes the account, keeping what it made. */
+  /** Sent as this browser's guest (made first if needed), which becomes the new account with its songs and takes. */
   signup: async (input: { email: string; password: string; displayName?: string }) => {
     const r = await request<AuthResponse>("POST", "/api/auth/signup", input);
     setGuestToken(null); // the server ended the guest's session: it is the account now
@@ -434,6 +484,7 @@ export const api = {
   billing: () => request<BillingInfo>("GET", "/api/billing"),
 
   // catalog (existing songs for karaoke; 503 `catalog_unavailable` when the server has it off)
+  catalogStatus: () => request<{ search: boolean }>("GET", "/api/catalog"),
   searchCatalog: (q: string, signal?: AbortSignal) => request<CatalogHit[]>("GET", `/api/catalog/search?q=${enc(q)}`, undefined, { signal }),
   /** Starts (or returns) the import. Poll `getJob(jobId)`; the song is `generating` until done. */
   importCatalogSong: (videoId: string) => request<CatalogImportResult>("POST", "/api/catalog/songs", { videoId }),
@@ -515,6 +566,14 @@ export const api = {
     return request<{ generations: Generation[] }>("GET", `/api/history${qs ? `?${qs}` : ""}`).then((r) => r.generations);
   },
   archiveGeneration: (id: string, archived: boolean) => request<Generation>("PUT", `/api/history/${enc(id)}/archive`, { archived }),
+
+  // push notifications (503 `push_unavailable` where the server has none; 403 `sign_in_required` for the shared guest)
+  pushKey: () => request<{ publicKey: string }>("GET", "/api/push/key"),
+  /** Saves this browser for the account's notifications (PushSubscription.toJSON()). */
+  savePushSubscription: (sub: PushSubscriptionJSON) => request<void>("POST", "/api/push/subscriptions", sub),
+  deletePushSubscription: (endpoint: string) => request<void>("DELETE", "/api/push/subscriptions", { endpoint }),
+  /** Sends a test notification to all of the account's browsers; `sent` is how many took it. */
+  testPush: () => request<{ sent: number }>("POST", "/api/push/test"),
 
   // voice
   analyzeVoice: (samples: PitchSample[]) => request<VoiceAnalysis>("POST", "/api/voice/analyze", { samples }),

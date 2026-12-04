@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { OwnVoiceConverter, OwnVoiceError, gateExpression, referenceArgs, wavSeconds, type FfmpegRunner } from '../src/music/own-voice.ts';
 import { AceStepClient, AceStepMusicProvider } from '../src/music/acestep.ts';
 import { StemSplitClient } from '../src/music/split.ts';
+import type { LineTimer } from '../src/music/timing.ts';
 import { MemoryStorage } from '../src/storage/storage.ts';
 import { ffmpegPath } from '../src/config.ts';
 import { mockSongs } from '../src/shared.ts';
@@ -168,29 +169,35 @@ const SPLIT = 'http://gpu.test:8002';
 const wrap = (data: unknown) => Response.json({ data, code: 200, error: null, timestamp: 1, extra: null });
 const enc = (s: string) => new TextEncoder().encode(s);
 
-/** Fake ACE-Step + stem-split (with /convert) servers. Track bytes are their names. */
+/** Fake ACE-Step + stem-split (with /convert) servers. Track bytes are their names; a second take (g2) splits as "def". */
 function fakeGpu(opts: { convert?: 'ok' | 'fail' | 'no-full' } = {}) {
   const converts: FormData[] = [];
   const order: string[] = [];
+  let takes = 0;
   const f = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     order.push(url.pathname);
     if (url.origin === SPLIT) {
       if (url.pathname === '/split') {
-        const gated = !!JSON.parse(String(init?.body)).gates;
-        const names = ['full', 'instrumental', 'vocals', ...(gated ? ['male', 'female'] : [])];
-        return Response.json({ id: 'abc', sampleRate: 44100, durationMs: 60000, tracks: Object.fromEntries(names.map((n) => [n, `/stems/abc/${n}.mp3`])) });
+        const body = JSON.parse(String(init?.body));
+        const id = body.acestep_path === 'g2.wav' ? 'def' : 'abc';
+        const names = ['full', 'instrumental', 'vocals', ...(body.gates ? ['male', 'female'] : [])];
+        return Response.json({ id, sampleRate: 44100, durationMs: 60000, tracks: Object.fromEntries(names.map((n) => [n, `/stems/${id}/${n}.mp3`])) });
       }
       if (url.pathname === '/convert') {
         converts.push(init?.body as FormData);
         if (opts.convert === 'fail') return Response.json({ error: 'Seed-VC not loaded' }, { status: 503 });
-        return Response.json({ id: 'abc-vc1', tracks: { vocals: '/stems/abc-vc1/vocals.mp3', ...(opts.convert === 'no-full' ? {} : { full: '/stems/abc-vc1/full.mp3' }) }, convertMs: 1234 });
+        const vc = `${(init?.body as FormData).get('stemId')}-vc1`;
+        return Response.json({ id: vc, tracks: { vocals: `/stems/${vc}/vocals.mp3`, ...(opts.convert === 'no-full' ? {} : { full: `/stems/${vc}/full.mp3` }) }, convertMs: 1234 });
       }
       const m = /^\/stems\/([\w-]+)\/(\w+)\.mp3$/.exec(url.pathname);
       return m ? new Response(enc(`${m[1]}/${m[2]}`)) : new Response('no', { status: 404 });
     }
-    if (url.pathname === '/release_task') return wrap({ task_id: 'g1' });
-    if (url.pathname === '/query_result') return wrap([{ task_id: 'g1', status: 1, result: JSON.stringify([{ file: '/v1/audio?path=g1.wav', metas: { duration: 60 } }]) }]);
+    if (url.pathname === '/release_task') return wrap({ task_id: `g${++takes}` });
+    if (url.pathname === '/query_result') {
+      const id = JSON.parse(String(init?.body)).task_id_list[0];
+      return wrap([{ task_id: id, status: 1, result: JSON.stringify([{ file: `/v1/audio?path=${id}.wav`, metas: { duration: 60 } }]) }]);
+    }
     return new Response('no', { status: 404 });
   }) as typeof fetch;
   return { f, converts, order };
@@ -225,7 +232,7 @@ function fakeFfmpeg() {
   return { runner, calls };
 }
 
-async function setup(convert: 'ok' | 'fail' | 'no-full' = 'ok') {
+async function setup(convert: 'ok' | 'fail' | 'no-full' = 'ok', timer?: LineTimer) {
   const gpu = fakeGpu({ convert });
   const storage = new MemoryStorage(MEDIA);
   const ff = fakeFfmpeg();
@@ -236,6 +243,7 @@ async function setup(convert: 'ok' | 'fail' | 'no-full' = 'ok') {
     storage,
     undefined,
     new OwnVoiceConverter(splitter, storage, ff.runner),
+    timer,
   );
   const ref = await storage.put('consent/u1-abc.webm', enc('my-voice'), 'audio/webm');
   const text = async (url: string | undefined) => new TextDecoder().decode((await storage.get(storage.keyForUrl(url!)!))!.bytes);
@@ -271,6 +279,28 @@ test('provider own voice (solo): converted mix + vocals stored, instrumental kep
   assert.deepEqual([...new Set(steps.map((s) => s.step))], ['composing', 'splitting_parts', 'converting_voice']);
   for (let i = 1; i < steps.length; i++) assert.ok(steps[i].progress >= steps[i - 1].progress, 'progress never goes back');
   assert.ok(steps.at(-1)!.progress <= 99);
+});
+
+test('provider own voice: a poorly sung first take is sung again and the better one converted', async () => {
+  // The first take (split "abc") is hardly heard, the second ("def") well.
+  const timer: LineTimer = {
+    time: async () => undefined,
+    timeTake: async (song, vocals) => ({ lines: song.lines, heard: new TextDecoder().decode(vocals).startsWith('def/') ? 0.9 : 0.1 }),
+  };
+  for (const song of [solo, duet]) {
+    const { gpu, storage, provider, ref, text } = await setup('ok', timer);
+    const steps: { step: string; progress: number }[] = [];
+    const { audio } = await provider.generate({ ...song, ownVoice: true, audio: undefined }, (p) => void steps.push(p), { voiceReferenceUrl: ref });
+    assert.equal(gpu.order.filter((p) => p === '/release_task').length, 2);
+    assert.deepEqual(gpu.converts.map((form) => form.get('stemId')), ['def']);
+    assert.equal(await text(audio.instrumental), 'def/instrumental');
+    assert.equal(await text(audio.full), 'def-vc1/full');
+    if (song.isDuet) assert.match(await text(audio.maleVocal), /^male:def-vc1\/vocals:/);
+    else assert.equal(await text(audio.maleVocal), 'def-vc1/vocals');
+    assert.equal(songKeys(storage, song).length, song.isDuet ? 4 : 3, 'only the kept take is stored');
+    for (let i = 1; i < steps.length; i++) assert.ok(steps[i].progress >= steps[i - 1].progress, 'progress never goes back');
+    assert.ok(steps.at(-1)!.progress <= 99);
+  }
 });
 
 test('provider own voice (duet): converted vocals gated locally into male / female', async () => {

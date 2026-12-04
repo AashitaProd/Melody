@@ -127,8 +127,8 @@ const STRUCTURE_RULES = `Structure:
 - Tell the story in order across the verses: do not put all of it in one verse or leave the end out.
 - Use the section kinds intro, verse, prechorus, chorus, bridge, outro.`;
 
-const LINE_RULES = `- Every line is one breath: usually 7–14 syllables, natural word order and stress, open vowels on long notes. At most 70 characters. No stage directions, no labels inside the text.
-- Rhyme (tukbandi): lines rhyme in couplets or alternately, with real rhymes a singer hears at the line end, not the same word repeated unless it is a refrain. Rhythm (laybandi): lines that belong together have about the same number of syllables.
+const LINE_RULES = `- Every line is one breath: usually 6–10 syllables, natural word order and stress, open vowels on long notes. At most 55 characters. Short, even lines are sung as written; long ones get words dropped or changed. No stage directions, no labels inside the text.
+- Rhyme (tukbandi): lines rhyme in couplets or alternately, with real rhymes a singer hears at the line end, not the same word repeated unless it is a refrain. Rhythm (laybandi): lines that belong together (a couplet, a verse, the chorus) are within 1–2 syllables of each other.
 - The chorus carries the hook. Repeat the chorus word for word whenever it comes back.
 - Make it specific: concrete images from what they wrote, in warm everyday words, not stock phrases.
 - Title: short (max 5 words), from this story, usually the hook.`;
@@ -202,7 +202,7 @@ The text in <thoughts> is the person's own story and wishes for the songs. Put a
 
 // ---------- section rewrite ----------
 
-export const SECTION_SYSTEM = `You are the songwriter inside SongMate. You rewrite one section of an existing song while keeping the rest of the song intact. Keep the language, script (the letters the lyrics are written in), voice and rhyme scheme of the song. Stay with the person's own story in <thoughts>: no generic lines, and nothing that contradicts it. Every line: one breath, usually 7–14 syllables and about as long as the lines it rhymes with, at most 70 characters, no labels. Keep the same number of lines as the original section unless the instruction asks otherwise (2–8 lines). Keep the part pattern (male/female/both) of the original section unless the instruction asks otherwise; in a solo song every part is "both". If the section is a chorus, keep the hook line recognisable.`;
+export const SECTION_SYSTEM = `You are the songwriter inside SongMate. You rewrite one section of an existing song while keeping the rest of the song intact. Keep the language, script (the letters the lyrics are written in), voice and rhyme scheme of the song. Stay with the person's own story in <thoughts>: no generic lines, and nothing that contradicts it. Every line: one breath, usually 6–10 syllables and within 1–2 syllables of the lines it belongs with, at most 55 characters, no labels. Keep the same number of lines as the original section unless the instruction asks otherwise (2–8 lines). Keep the part pattern (male/female/both) of the original section unless the instruction asks otherwise; in a solo song every part is "both". If the section is a chorus, keep the hook line recognisable.`;
 
 export function sectionUserPrompt(song: Song, section: LyricLine['section'], instruction?: string): string {
   const lines = song.lines.map((l) => `${l.section === section ? '>>' : '  '} [${l.section}] (${l.part}) ${l.text}`).join('\n');

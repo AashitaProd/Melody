@@ -11,7 +11,7 @@ import { cx } from "@/components/ui";
 export function CatalogThumb({ url, wide, className }: { url?: string; wide?: boolean; className?: string }) {
   const [failed, setFailed] = useState<string>();
   return (
-    <span className={cx("relative grid shrink-0 place-items-center overflow-hidden bg-fg/[0.06] text-faint", wide ? "aspect-video w-full rounded-[18px]" : "size-14 rounded-xl", className)} aria-hidden>
+    <span className={cx("relative grid shrink-0 place-items-center overflow-hidden bg-fg/[0.06] text-faint", wide ? "aspect-video w-full rounded-[24px]" : "size-14 rounded-[14px]", className)} aria-hidden>
       {url && url !== failed ? (
         // eslint-disable-next-line @next/next/no-img-element -- small remote pictures, already sized by YouTube
         <img src={url} alt="" loading={wide ? "eager" : "lazy"} referrerPolicy="no-referrer" onError={() => setFailed(url)} className={cx("absolute inset-0 size-full object-cover", !wide && "scale-[1.36]")} />

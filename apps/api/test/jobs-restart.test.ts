@@ -16,9 +16,9 @@ import { BASE, sleep } from './helpers.ts';
 const AUDIO = { instrumental: `${BASE}/a.mp3`, full: `${BASE}/f.mp3` } as Song['audio'];
 const song = (over: Partial<Song>): Song => ({ ...structuredClone(mockSongs[0]!), ...over });
 
-function setup(provider: MusicProvider = new MockMusicProvider(BASE, 1), opts: ConstructorParameters<typeof JobRunner>[2] = {}) {
+function setup(provider: MusicProvider = new MockMusicProvider(BASE, 1), opts: ConstructorParameters<typeof JobRunner>[5] = {}) {
   const repo = new MemoryRepo({ songs: [] });
-  const jobs = new JobRunner(repo, provider, opts);
+  const jobs = new JobRunner(repo, provider, undefined, undefined, undefined, opts);
   const app = createApp({ repo, ai: new MockAi(), jobs, config: { aiMode: 'off', musicProvider: 'mock' }, storage: new MemoryStorage(`${BASE}/api/media`) });
   const call = async (method: string, path: string) => {
     const res = await app.request(path, { method });

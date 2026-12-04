@@ -268,6 +268,10 @@ class LyricLine {
   final int endMs;
   final List<MelodyNote> notes;
 
+  /// When each word of [text] (split on spaces) is sung, measured from the
+  /// vocal. Null on songs timed before word timing: words are estimated then.
+  final List<LineWord>? words;
+
   const LyricLine({
     required this.id,
     required this.section,
@@ -276,6 +280,7 @@ class LyricLine {
     required this.startMs,
     required this.endMs,
     required this.notes,
+    this.words,
   });
 
   LyricLine copyWith({String? text, Part? part, SectionKind? section}) =>
@@ -287,6 +292,8 @@ class LyricLine {
         startMs: startMs,
         endMs: endMs,
         notes: notes,
+        // Measured word times belong to the words they were measured for.
+        words: text == null || text == this.text ? words : null,
       );
 
   factory LyricLine.fromJson(Map<String, dynamic> j) => LyricLine(
@@ -299,6 +306,9 @@ class LyricLine {
     notes: (j['notes'] as List)
         .map((n) => MelodyNote.fromJson(n as Map<String, dynamic>))
         .toList(),
+    words: (j['words'] as List?)
+        ?.map((w) => LineWord.fromJson(w as Map<String, dynamic>))
+        .toList(),
   );
 
   Map<String, dynamic> toJson() => {
@@ -309,7 +319,21 @@ class LyricLine {
     'startMs': startMs,
     'endMs': endMs,
     'notes': notes.map((n) => n.toJson()).toList(),
+    if (words != null) 'words': words!.map((w) => w.toJson()).toList(),
   };
+}
+
+/// When one word of a line is sung.
+class LineWord {
+  final int startMs;
+  final int endMs;
+
+  const LineWord({required this.startMs, required this.endMs});
+
+  factory LineWord.fromJson(Map<String, dynamic> j) =>
+      LineWord(startMs: (j['startMs'] as num).toInt(), endMs: (j['endMs'] as num).toInt());
+
+  Map<String, dynamic> toJson() => {'startMs': startMs, 'endMs': endMs};
 }
 
 /// Where a catalog song came from (YouTube, private testing only).

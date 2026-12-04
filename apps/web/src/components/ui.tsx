@@ -19,9 +19,10 @@ const variants: Record<Variant, string> = {
   danger: "bg-danger/[0.08] text-danger hover:bg-danger/[0.14]",
 };
 const sizes: Record<Size, string> = {
-  sm: "h-9 px-3.5 text-sm gap-1.5 rounded-[10px]",
-  md: "h-11 px-5 text-[15px] gap-2 rounded-[14px]",
-  lg: "h-13 px-6 text-base gap-2.5 rounded-[14px]",
+  // Pill buttons, as on the landing page.
+  sm: "h-9 px-4 text-sm gap-1.5 rounded-full",
+  md: "h-11 px-5 text-[15px] gap-2 rounded-full",
+  lg: "h-13 px-7 text-base gap-2.5 rounded-full",
 };
 
 export function buttonClass(variant: Variant = "primary", size: Size = "md", extra?: string) {
@@ -52,14 +53,14 @@ export function LinkButton({
 }
 
 export function Card({ className, ...props }: ComponentProps<"div">) {
-  return <div className={cx("rounded-[18px] bg-card", className)} {...props} />;
+  return <div className={cx("rounded-[24px] bg-card", className)} {...props} />;
 }
 
 export function SectionTitle({ title, action, sub }: { title: string; sub?: string; action?: ReactNode }) {
   return (
     <div className="mb-4 flex items-end justify-between gap-4">
       <div>
-        <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
+        <h2 className="text-xl font-bold tracking-[-0.02em]">{title}</h2>
         {sub && <p className="mt-0.5 text-sm text-muted">{sub}</p>}
       </div>
       {action}
@@ -72,7 +73,7 @@ export function PageHeader({ title, sub, action, eyebrow }: { title: string; sub
     <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div>
         {eyebrow && <p className="mb-1.5 text-xs text-muted">{eyebrow}</p>}
-        <h1 className="text-[2.125rem] leading-[1.12] font-bold tracking-[-0.03em]">{title}</h1>
+        <h1 className="text-[2.25rem] leading-[1.08] font-bold tracking-[-0.04em] sm:text-5xl">{title}</h1>
         {sub && <p className="mt-2 max-w-xl text-muted">{sub}</p>}
       </div>
       {action}

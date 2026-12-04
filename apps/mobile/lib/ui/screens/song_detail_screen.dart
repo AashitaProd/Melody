@@ -25,6 +25,13 @@ const _languageLabel = {
   Language.hindi: 'Hindi',
   Language.hinglish: 'Hinglish',
   Language.punjabi: 'Punjabi',
+  Language.urdu: 'Urdu',
+  Language.bengali: 'Bengali',
+  Language.tamil: 'Tamil',
+  Language.telugu: 'Telugu',
+  Language.nepali: 'Nepali',
+  Language.spanish: 'Spanish',
+  Language.french: 'French',
 };
 
 /// How many takes the song page lists.

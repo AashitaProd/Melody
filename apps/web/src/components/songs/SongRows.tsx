@@ -21,7 +21,7 @@ export function ListGroup({ children, className }: { children: ReactNode; classN
 }
 
 export function ListSkeleton({ rows = 4 }: { rows?: number }) {
-  return <Skeleton className={rows > 3 ? "h-80 rounded-[18px]" : "h-60 rounded-[18px]"} />;
+  return <Skeleton className={rows > 3 ? "h-80 rounded-[24px]" : "h-60 rounded-[24px]"} />;
 }
 
 export function OwnVoiceBadge() {
@@ -44,9 +44,9 @@ export function SongRow({ song }: { song: Song }) {
   return (
     <li>
       <Link href={songTarget(song)} className={rowClass}>
-        <SongArt song={song} className="!size-14" />
+        <SongArt song={song} className="!size-14 !rounded-[14px]" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate font-semibold">{song.title}</span>
+          <span className="block truncate font-semibold tracking-[-0.01em]">{song.title}</span>
           <span className="block truncate text-sm text-muted">{rowSubtitle(song)}</span>
           {(song.ownVoice || song.status !== "ready") && (
             <span className="mt-1.5 flex flex-wrap gap-1.5">

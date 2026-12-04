@@ -147,6 +147,17 @@ export interface LyricLine {
   startMs: number;
   endMs: number;
   notes: MelodyNote[];
+  /**
+   * When each word of `text` (split on spaces) is sung, measured from the vocal. Only on songs timed
+   * since word timing; without it, or when the count doesn't match the text, words are estimated.
+   */
+  words?: LineWord[];
+}
+
+/** When one word of a line is sung. */
+export interface LineWord {
+  startMs: number;
+  endMs: number;
 }
 
 export interface Song {

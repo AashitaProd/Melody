@@ -5,7 +5,18 @@ import { useRouter } from "next/navigation";
 import { ChevronLeft, Feather, MicVocal, Music } from "lucide-react";
 import { Card, Chip, LinkButton, Segmented, cx } from "@/components/ui";
 
-/** Title block of a Create step: "Step n of 3", a big title and one muted line. */
+/** Step dots: the steps done and the current one are filled. */
+function StepDots({ step }: { step: 1 | 2 | 3 }) {
+  return (
+    <p className="flex items-center gap-1.5" aria-label={`Step ${step} of 3`}>
+      {[1, 2, 3].map((n) => (
+        <span key={n} aria-hidden className={cx("h-1.5 rounded-full transition-all duration-200", n === step ? "w-6 bg-accent" : n < step ? "w-1.5 bg-accent" : "w-1.5 bg-line-strong")} />
+      ))}
+    </p>
+  );
+}
+
+/** Title block of a Create step: back (or step dots), a big title and at most one short muted line. */
 export function StepHeader({
   step,
   title,
@@ -22,18 +33,18 @@ export function StepHeader({
   titleRef?: Ref<HTMLHeadingElement>;
 }) {
   return (
-    <header className="mb-6">
-      <div className="mb-1 flex min-h-11 items-center justify-between gap-3">
+    <header className="mb-7">
+      <div className="mb-2 flex min-h-11 items-center justify-between gap-3">
         {onBack ? (
-          <button type="button" onClick={onBack} className="-ml-2 inline-flex h-11 items-center gap-0.5 rounded-xl pr-3 pl-1 text-[15px] font-medium text-accent hover:bg-fg/[0.04]">
+          <button type="button" onClick={onBack} className="-ml-2 inline-flex h-11 items-center gap-0.5 rounded-full pr-4 pl-1.5 text-[15px] font-medium text-accent hover:bg-fg/[0.05]">
             <ChevronLeft className="size-5" /> Back
           </button>
         ) : (
-          <p className="text-[13px] text-muted">Step {step} of 3</p>
+          <StepDots step={step} />
         )}
-        {onBack ? <p className="text-[13px] text-muted">Step {step} of 3</p> : badge}
+        {onBack ? <StepDots step={step} /> : badge}
       </div>
-      <h1 ref={titleRef} tabIndex={-1} className="text-[2.125rem] leading-[1.12] font-bold tracking-[-0.03em] outline-none">
+      <h1 ref={titleRef} tabIndex={-1} className="text-[2.25rem] leading-[1.08] font-bold tracking-[-0.04em] outline-none sm:text-5xl">
         {title}
       </h1>
       {sub && <p className="mt-2 text-muted">{sub}</p>}
@@ -77,18 +88,11 @@ export function ActionBar({ children }: { children: ReactNode }) {
 
 /** "In my voice". Without a voice recording it only offers the voice test. */
 export function OwnVoiceTile({ value, available, loading, onChange }: { value: boolean; available: boolean; loading: boolean; onChange: (v: boolean) => void }) {
-  const text = (
-    <span className="min-w-0 flex-1">
-      <span className="block text-[15px] font-semibold">In my voice</span>
-      <span className="mt-0.5 block text-[13px] text-muted">
-        {available || loading ? "The song is sung in your own voice." : "Take the voice test first so we can sing it in your voice."}
-      </span>
-    </span>
-  );
+  const text = <span className="min-w-0 flex-1 text-[15px] font-semibold">In my voice</span>;
   if (!available)
     return (
-      <Card className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
-        <span className="flex flex-1 items-center gap-3.5">
+      <Card className="flex flex-wrap items-center gap-3 p-4">
+        <span className="flex min-w-40 flex-1 items-center gap-3.5">
           <MicVocal className="size-5 shrink-0 text-faint" />
           {text}
         </span>
@@ -105,7 +109,7 @@ export function OwnVoiceTile({ value, available, loading, onChange }: { value: b
       role="switch"
       aria-checked={value}
       onClick={() => onChange(!value)}
-      className="flex w-full items-center gap-3.5 rounded-[18px] bg-card p-4 text-left transition-colors duration-150 hover:bg-card-hover"
+      className="flex min-h-15 w-full items-center gap-3.5 rounded-[24px] bg-card p-4 text-left transition-colors duration-150 hover:bg-card-hover"
     >
       <MicVocal className="size-5 shrink-0 text-accent" />
       {text}

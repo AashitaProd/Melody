@@ -1,9 +1,9 @@
-import type { LyricLine } from './types.ts';
+import type { LineWord, LyricLine } from './types.ts';
 
 /**
- * When each word of a line is sung. Songs only store timings per line, so this is an estimate:
- * the line's sung time (its notes) is shared out by syllables, and a word starts on a note when
- * one starts close to the estimate.
+ * When each word of a line is sung. Songs timed since word timing store it per word (`line.words`,
+ * measured from the vocal); for the others it is an estimate: the line's sung time (its notes) is
+ * shared out by syllables, and a word starts on a note when one starts close to the estimate.
  */
 export interface WordTiming {
   text: string;
@@ -28,14 +28,19 @@ export function syllableCount(word: string): number {
   return Math.max(1, n);
 }
 
-/** The words of a line with their times, in order, covering the line from its first note to its end. */
-export function wordTimings(line: Pick<LyricLine, 'text' | 'startMs' | 'endMs' | 'notes'>): WordTiming[] {
+/** The words of a line with their times, in order: as measured when the line has them, else estimated from its first note to its end. */
+export function wordTimings(line: Pick<LyricLine, 'text' | 'startMs' | 'endMs' | 'notes' | 'words'>): WordTiming[] {
   const words = line.text.split(/\s+/).filter(Boolean);
   if (!words.length || line.endMs <= line.startMs) return [];
   const notes = line.notes
     .map((n) => ({ midi: n.midi, a: Math.max(line.startMs, n.startMs), b: Math.min(line.endMs, n.startMs + n.durMs) }))
     .filter((n) => n.b > n.a)
     .sort((x, y) => x.a - y.a);
+  const pitchAt = (ms: number) => {
+    const under = notes.find((n) => n.b > ms) ?? notes[notes.length - 1];
+    return under ? under.midi : null;
+  };
+  if (line.words?.length === words.length) return measured(words, line.words, line, pitchAt);
   const spans = notes.length ? notes : [{ midi: 0, a: line.startMs, b: Math.max(line.startMs + 1, line.endMs - 200) }];
 
   // The last syllable of a line is usually held, so it gets more than its share of the time.
@@ -71,8 +76,25 @@ export function wordTimings(line: Pick<LyricLine, 'text' | 'startMs' | 'endMs' |
   return words.map((text, i) => {
     const startMs = starts[i];
     const endMs = i + 1 < words.length ? starts[i + 1] : end;
-    const under = notes.find((n) => n.b > startMs) ?? notes[notes.length - 1];
-    return { text, startMs, endMs, midi: under ? under.midi : null };
+    return { text, startMs, endMs, midi: pitchAt(startMs) };
+  });
+}
+
+/** Measured word times, kept inside the line and in order, each at least MIN_WORD_MS long. */
+function measured(words: string[], times: LineWord[], line: Pick<LyricLine, 'startMs' | 'endMs'>, pitchAt: (ms: number) => number | null): WordTiming[] {
+  const n = words.length;
+  const starts: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const lo = i ? starts[i - 1] + MIN_WORD_MS : line.startMs;
+    const hi = Math.max(lo, line.endMs - (n - i) * MIN_WORD_MS);
+    starts.push(Math.round(Math.min(hi, Math.max(lo, times[i].startMs))));
+  }
+  return words.map((text, i) => {
+    const startMs = starts[i];
+    const next = i + 1 < n ? starts[i + 1] : line.endMs;
+    // A word ends when it is sung out, or when the next begins.
+    const endMs = Math.round(Math.max(startMs + Math.min(MIN_WORD_MS, next - startMs), Math.min(next, times[i].endMs)));
+    return { text, startMs, endMs, midi: pitchAt(startMs) };
   });
 }
 

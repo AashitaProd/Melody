@@ -9,12 +9,32 @@ export interface StoredObject {
   contentType: string;
 }
 
+export interface PutOptions {
+  /** Whose file it is: storages with limits count it towards this user's space. */
+  userId?: string;
+  /** Key of the file this one takes the place of (the caller deletes it afterwards). */
+  replaces?: string;
+}
+
+/** There is no room for the file: in this user's space, in all of the storage, or in what may be uploaded in a day. */
+export class StorageFullError extends Error {
+  constructor(
+    readonly scope: 'user' | 'total' | 'day',
+    readonly limitBytes: number,
+  ) {
+    super({ user: 'This user has no recording space left.', total: 'The recording storage is full.', day: 'This user uploaded too much today.' }[scope]);
+  }
+}
+
 export interface AudioStorage {
-  readonly name: 'local' | 's3' | 'memory';
+  readonly name: 'local' | 's3' | 'postgres' | 'memory';
   /** Stores the bytes under `key` (overwriting) and returns the URL players should load. */
-  put(key: string, bytes: Uint8Array, contentType: string): Promise<string>;
+  put(key: string, bytes: Uint8Array, contentType: string, opts?: PutOptions): Promise<string>;
   /** The object, or undefined when there is none. */
   get(key: string): Promise<StoredObject | undefined>;
+  /** Size and type without loading the object, and a part of it (`end` inclusive). Optional: without them get() is used. */
+  head?(key: string): Promise<{ size: number; contentType: string } | undefined>;
+  getPart?(key: string, start: number, end: number): Promise<Uint8Array | undefined>;
   /** Removes the object; missing objects are not an error. */
   delete(key: string): Promise<void>;
   /** The key behind a URL this storage returned from put(), or undefined for foreign URLs. */

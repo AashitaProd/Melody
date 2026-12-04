@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { LyricLine, Song } from './shared.ts';
+import { ActiveJobError, JobFinishedError } from './repo.ts';
 import type { Repo } from './repo.ts';
 import type { GenerationProgress, GenerationStep, MusicProvider } from './music/provider.ts';
+import { messages } from './notify.ts';
+import type { Notifier, PushMessage } from './notify.ts';
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
 
@@ -45,13 +48,17 @@ export interface ImportOutcome {
  */
 export type ImportTask = (onProgress: (p: GenerationProgress) => Promise<void>) => Promise<ImportOutcome>;
 
-/** `lines` with the times and notes of the same lines in `timed` (a line edited meanwhile keeps its own). */
+/** `lines` with the times, notes and word times of the same lines in `timed` (a line edited meanwhile keeps its own). */
 function withTimes(lines: LyricLine[], timed: LyricLine[] = []): LyricLine[] {
-  return lines.map((l) => {
-    const t = timed.find((x) => x.id === l.id && x.text === l.text);
-    return t ? { ...l, startMs: t.startMs, endMs: t.endMs, notes: t.notes } : l;
+  return lines.map((line) => {
+    const t = timed.find((x) => x.id === line.id && x.text === line.text);
+    if (!t) return line;
+    // Word times belong to the audio they were measured on: none from the new audio means none at all.
+    const { words: _old, ...l } = line;
+    return { ...l, startMs: t.startMs, endMs: t.endMs, notes: t.notes, ...(t.words ? { words: t.words } : {}) };
   });
 }
+const STUCK_MESSAGE = 'Making the music took too long. Please try again.';
 
 /** A running job is saved this often, so a quiet one is known to have died with its server. */
 const BEAT_MS = 10_000;
@@ -67,8 +74,24 @@ export class JobRunner {
   constructor(
     private repo: Repo,
     private provider: MusicProvider,
+    /** Told about work that outlives its request, so serverless hosts don't stop it. */
+    private background: (work: Promise<unknown>) => void = () => {},
+    /** Give up on jobs that have reported nothing for this long (serverless hosts can stop one midway). Unset: never. */
+    private staleAfterMs?: number,
+    /** Tells the owner's devices when a song is ready or failed (push.ts). Unset: nobody is told. */
+    private notifier?: Notifier,
+    /** Clock and heartbeat timings (tests shorten them). */
     private opts: { now?: () => number; staleMs?: number; beatMs?: number } = {},
   ) {}
+
+  /** Best effort: a message that can't be sent never changes how the job ended. */
+  private async tell(userId: string, message: PushMessage) {
+    try {
+      await this.notifier?.send(userId, message);
+    } catch (err) {
+      console.warn('[jobs] could not send a notification:', err instanceof Error ? err.message : err);
+    }
+  }
 
   /**
    * Starts a catalog import (catalog/index.ts) and saves the song as `generating`. Free: no
@@ -93,7 +116,7 @@ export class JobRunner {
     await this.repo.saveSong(userId, { ...song, status: 'draft' });
     await this.repo.saveJob(job);
     await this.repo.saveSong(userId, { ...song, status: 'generating' });
-    void this.tracked(job, () => this.runImport(job, task));
+    this.background(this.tracked(job, () => this.runImport(job, task)));
     return job;
   }
 
@@ -115,8 +138,9 @@ export class JobRunner {
         await outcome.discard().catch((err) => console.warn(`[jobs] ${job.id} cleanup:`, err instanceof Error ? err.message : err));
         return;
       }
-      await this.repo.saveSong(job.userId, { ...latest, ...outcome.patch, status: 'ready' });
+      const ready = await this.repo.saveSong(job.userId, { ...latest, ...outcome.patch, status: 'ready' });
       await this.update(job, { status: 'done', step: 'done', progress: 100 });
+      await this.tell(job.userId, messages.songReady(ready));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[jobs] ${job.id} failed:`, message);
@@ -127,11 +151,17 @@ export class JobRunner {
       delete draft.audio;
       await this.repo.saveSong(job.userId, draft);
       await this.update(job, { status: 'failed', error: message });
+      await this.tell(job.userId, messages.importFailed(latest, message));
     }
   }
 
   /** Starts generation for a song (or returns the job already running for it). */
   async startGeneration(userId: string, song: Song): Promise<{ job: Job; existing: boolean }> {
+    if (this.staleAfterMs !== undefined) {
+      // Whatever the song's status: a job can also die after its song was saved as ready.
+      await this.repo.recoverStuckSong(song.id, this.staleAfterMs, STUCK_MESSAGE);
+      song = (await this.repo.getSong(userId, song.id)) ?? song;
+    }
     const running = await this.activeJob(song.id);
     if (running) return { job: running, existing: true };
 
@@ -147,9 +177,16 @@ export class JobRunner {
       createdAt: now,
       updatedAt: now,
     };
-    await this.repo.saveJob(job);
+    try {
+      await this.repo.saveJob(job);
+    } catch (err) {
+      // Another request started it at the same moment: join that one.
+      const other = err instanceof ActiveJobError ? await this.repo.activeJobForSong(song.id) : undefined;
+      if (other) return { job: other, existing: true };
+      throw err;
+    }
     await this.repo.saveSong(userId, { ...song, status: 'generating' });
-    void this.tracked(job, () => this.run(job, song));
+    this.background(this.tracked(job, () => this.run(job, song)));
     return { job, existing: false };
   }
 
@@ -164,12 +201,20 @@ export class JobRunner {
    * what it was (ready if it had audio before, else draft), and its job fails with INTERRUPTED.
    */
   async settle(userId: string, song: Song): Promise<Song> {
+    song = await this.refresh(userId, song);
     if (song.status !== 'generating' || (await this.activeJob(song.id))) return song;
     // Jobs are saved before their song turns `generating`, so no live job here means none is coming.
     const now = await this.repo.getSong(userId, song.id);
     if (now?.status !== 'generating' || (await this.activeJob(song.id))) return now ?? song;
     console.warn(`[jobs] ${song.id} was left generating without a job`);
     return this.putBack(userId, now);
+  }
+
+  /** The song, freed first if it is stuck on a job that has been quiet for `staleAfterMs` (when set). */
+  async refresh(userId: string, song: Song): Promise<Song> {
+    if (song.status !== 'generating' || this.staleAfterMs === undefined) return song;
+    await this.repo.recoverStuckSong(song.id, this.staleAfterMs, STUCK_MESSAGE);
+    return (await this.repo.getSong(userId, song.id)) ?? song;
   }
 
   /** A song whose job died: ready again if it was a made song with music before, else a draft without audio. */
@@ -183,6 +228,7 @@ export class JobRunner {
   private async tracked(job: Job, work: () => Promise<void>) {
     this.saves.set(job.id, Promise.resolve());
     const beat = setInterval(() => void this.update(job, {}).catch((err) => console.warn(`[jobs] ${job.id} beat:`, err instanceof Error ? err.message : err)), this.opts.beatMs ?? BEAT_MS);
+    beat.unref?.(); // a job that never ends must not keep the process alive
     try {
       await work();
     } finally {
@@ -216,6 +262,7 @@ export class JobRunner {
   }
 
   private async run(job: Job, song: Song) {
+    let saved = false;
     try {
       await this.update(job, { status: 'running' });
       const voiceReferenceUrl = song.ownVoice ? (await this.repo.getVoiceProfile(job.userId))?.consentAudioUrl : undefined;
@@ -224,25 +271,46 @@ export class JobRunner {
         (p) => this.update(job, { step: p.step, progress: Math.round(Math.max(job.progress, Math.min(99, p.progress))) }),
         { voiceReferenceUrl },
       );
+      await this.update(job, { progress: 99 }); // throws if the job was given up meanwhile
       // Re-read: the song may have been edited while generating; keep the latest fields.
       const latest = await this.repo.getSong(job.userId, song.id);
       if (!latest) return; // deleted while generating (its job row went with it)
       await this.repo.saveSong(job.userId, { ...latest, status: 'ready', audio, lines: withTimes(latest.lines, lines) });
+      saved = true;
       await this.update(job, { status: 'done', step: 'done', progress: 100 });
+      await this.tell(job.userId, messages.songReady(latest));
     } catch (err) {
+      if (err instanceof JobFinishedError) return; // given up as stuck: the song may have a newer job by now
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[jobs] ${job.id} failed:`, message);
-      const latest = await this.repo.getSong(job.userId, song.id);
-      if (!latest) return;
-      await this.repo.saveSong(job.userId, { ...latest, status: song.audio ? 'ready' : 'draft' });
-      await this.update(job, { status: 'failed', error: message });
+      try {
+        // The song is there: only this last write is missing.
+        if (saved) {
+          await this.update(job, { status: 'done', step: 'done', progress: 100 });
+          const ready = await this.repo.getSong(job.userId, song.id);
+          if (ready) await this.tell(job.userId, messages.songReady(ready));
+          return;
+        }
+        const latest = await this.repo.getSong(job.userId, song.id);
+        if (!latest) return;
+        // The job first: if it was given up meanwhile, the song may have a newer one and is left alone.
+        await this.update(job, { status: 'failed', error: message });
+        await this.repo.saveSong(job.userId, { ...latest, status: song.audio ? 'ready' : 'draft' });
+        await this.tell(job.userId, messages.songFailed(latest));
+      } catch (err) {
+        if (!(err instanceof JobFinishedError)) console.error(`[jobs] ${job.id} could not be ended:`, err instanceof Error ? err.message : err);
+      }
     }
   }
 
   /** The job as its owner sees it; undefined for unknown ids and other users' jobs. */
   async view(userId: string, id: string): Promise<JobView | undefined> {
-    const stored = await this.repo.getJob(id);
+    let stored = await this.repo.getJob(id);
     if (!stored || stored.userId !== userId) return undefined;
+    if (active(stored) && this.staleAfterMs !== undefined && Date.parse(stored.updatedAt) < Date.now() - this.staleAfterMs) {
+      await this.repo.recoverStuckSong(stored.songId, this.staleAfterMs, STUCK_MESSAGE);
+      stored = (await this.repo.getJob(id)) ?? stored;
+    }
     const job = await this.checkAlive(stored);
     const view: JobView = { id: job.id, songId: job.songId, status: job.status, progress: job.progress, step: job.step };
     if (job.error) view.error = job.error;

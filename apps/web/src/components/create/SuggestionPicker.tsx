@@ -47,7 +47,7 @@ export function SuggestionPicker({ list, value, isDuet, onChange }: { list: Sugg
             key={s.id}
             data-id={s.id}
             className={cx(
-              "relative flex h-[calc(100dvh-29rem)] min-h-64 w-full shrink-0 cursor-pointer snap-center flex-col overflow-hidden rounded-[18px] bg-card ring-inset transition-shadow duration-150 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent sm:h-auto",
+              "relative flex h-[calc(100dvh-29rem)] min-h-64 w-full shrink-0 cursor-pointer snap-center flex-col overflow-hidden rounded-[24px] bg-card ring-inset transition-shadow duration-150 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent sm:h-auto",
               s.id === value ? "ring-2 ring-accent" : "ring-0",
             )}
           >

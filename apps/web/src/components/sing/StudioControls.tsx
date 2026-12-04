@@ -9,13 +9,13 @@ import { MAX_SHIFT } from "./key";
 function Stepper({ label, value, sub, minus, plus, onMinus, onPlus }: { label: string; value: string; sub: string; minus: string; plus: string; onMinus?: () => void; onPlus?: () => void }) {
   const btn = "grid size-11 shrink-0 place-items-center rounded-full text-muted transition-colors duration-150 hover:bg-fg/[0.06] hover:text-fg disabled:pointer-events-none disabled:opacity-30";
   return (
-    <div role="group" aria-label={label} className="flex items-center justify-between gap-1 bg-card px-1.5 py-2.5">
+    <div role="group" aria-label={label} className="flex items-center justify-between bg-card px-0.5 py-2.5 sm:gap-1 sm:px-1.5">
       <button type="button" className={btn} aria-label={minus} disabled={!onMinus} onClick={onMinus}>
         <Minus className="size-4" />
       </button>
       <div className="min-w-0 text-center" aria-live="polite">
-        <p className="truncate text-[15px] font-semibold tabular-nums">{value}</p>
-        <p className="truncate text-xs text-muted tabular-nums">{sub}</p>
+        <p className="text-[15px] leading-tight font-semibold tabular-nums">{value}</p>
+        <p className="mt-0.5 text-xs text-muted tabular-nums">{sub}</p>
       </div>
       <button type="button" className={btn} aria-label={plus} disabled={!onPlus} onClick={onPlus}>
         <Plus className="size-4" />
@@ -58,6 +58,7 @@ export function StudioControls({
   onClick,
   realBand,
   onRealBand,
+  bandNote,
 }: {
   keyName: string;
   transpose: number;
@@ -75,6 +76,8 @@ export function StudioControls({
   realBand: boolean;
   /** Missing when the song has no recorded music. */
   onRealBand?: (v: boolean) => void;
+  /** Why the real band isn't playing, when it should be. */
+  bandNote?: string | null;
 }) {
   const step = (d: number) => Math.round((tempo + d) * 100) / 100;
   return (
@@ -106,6 +109,7 @@ export function StudioControls({
         <Toggle checked={click} onChange={onClick} label="Metronome" />
         {onRealBand && <Toggle checked={realBand} onChange={onRealBand} label="Real band" />}
       </div>
+      {bandNote && <p className="px-4 pb-3 text-sm text-muted">{bandNote}</p>}
     </Card>
   );
 }
@@ -140,7 +144,7 @@ export function StudioTransport({
   const pct = (ms: number) => `${Math.max(0, Math.min(100, (ms / duration) * 100))}%`;
   const side = "flex h-14 w-18 flex-col items-center justify-center gap-1 rounded-[14px] text-xs font-medium text-muted transition-colors duration-150 hover:bg-fg/[0.06] hover:text-fg disabled:pointer-events-none disabled:opacity-40";
   return (
-    <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg px-4 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:static lg:rounded-[18px] lg:border-0 lg:bg-card lg:px-5 lg:py-3">
+    <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg px-4 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:static lg:rounded-[24px] lg:border-0 lg:bg-card lg:px-5 lg:py-3">
       <div className="mx-auto flex max-w-2xl flex-col lg:max-w-none lg:flex-row-reverse lg:items-center lg:gap-6">
         <div className="flex flex-1 items-center gap-3 text-xs text-muted tabular-nums">
           <span className="w-9 text-right">{formatMs(pos)}</span>
@@ -178,7 +182,7 @@ export function StudioTransport({
           >
             {busy ? <Loader2 className="size-7 animate-spin" /> : playing ? <Pause className="size-7 fill-current" /> : <Play className="ml-0.5 size-7 fill-current" />}
           </button>
-          <button type="button" onClick={onFinish} disabled={disabled} className={side}>
+          <button type="button" onClick={onFinish} disabled={disabled || busy} className={side}>
             <Flag className="size-5" /> Finish
           </button>
         </div>

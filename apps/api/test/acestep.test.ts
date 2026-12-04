@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AceStepClient, AceStepMusicProvider, caption, keyScale, lyricsText, parseJsonLenient, text2musicParams } from '../src/music/acestep.ts';
+import { AceStepClient, AceStepMusicProvider, caption, keyScale, lyricsText, parseJsonLenient, songAudioPrefix, text2musicParams } from '../src/music/acestep.ts';
 import { lyricsUserPrompt, sectionUserPrompt } from '../src/ai/prompts.ts';
 import { CreateSongInputSchema } from '../src/schemas.ts';
 import { StemSplitClient } from '../src/music/split.ts';
@@ -308,6 +308,126 @@ test('provider: a failed re-cut or failed timing still makes the song', async ()
     const again = await provider.generate({ ...duet, lines: old, audio: { full: 'https://elsewhere.test/f.mp3' } }, () => {});
     assert.deepEqual(again.lines, relayoutSong(duet).lines, "the previous audio's times do not stay");
   }
+});
+
+/**
+ * Fake ACE-Step + stem-split servers where every release is a new take (g1, g2, ...). A take's split
+ * id is its task id and a track's bytes are "<take>/<track>"; `failTake` fails that take's render.
+ */
+function fakeTakes(failTake?: string) {
+  let n = 0;
+  const releases: Record<string, unknown>[] = [];
+  const gated: string[] = [];
+  const { f } = fakeFetch((path, call) => {
+    if (call.url.startsWith(SPLIT)) {
+      if (path === '/split') {
+        const body = call.body as { acestep_path: string; gates: unknown };
+        const id = /(g\d+)\.wav$/.exec(body.acestep_path)![1];
+        const names = ['full', 'instrumental', 'vocals', ...(body.gates ? ['male', 'female'] : [])];
+        return Response.json({ id, sampleRate: 44100, durationMs: 60000, tracks: Object.fromEntries(names.map((x) => [x, `/stems/${id}/${x}.mp3`])) });
+      }
+      const gate = /^\/gate\/(\w+)$/.exec(path);
+      if (gate) {
+        gated.push(gate[1]);
+        return Response.json({ tracks: { male: `/stems/${gate[1]}/male2.mp3`, female: `/stems/${gate[1]}/female2.mp3` } });
+      }
+      const m = /^\/stems\/(\w+)\/(\w+)\.mp3$/.exec(path);
+      return m ? new Response(new TextEncoder().encode(`${m[1]}/${m[2]}`)) : new Response('no', { status: 404 });
+    }
+    if (path === '/release_task') {
+      releases.push(call.body as Record<string, unknown>);
+      return wrap({ task_id: `g${++n}` });
+    }
+    if (path === '/query_result') {
+      const id = (call.body as { task_id_list: string[] }).task_id_list[0];
+      if (id === failTake) return wrap([{ task_id: id, status: 2, result: JSON.stringify([{ error: 'CUDA out of memory' }]) }]);
+      return wrap([{ task_id: id, status: 1, result: JSON.stringify([{ file: `/v1/audio?path=D%3A%5Ctmp%5C${id}.wav`, metas: { duration: 60 } }]) }]);
+    }
+    return new Response('no', { status: 404 });
+  });
+  return { f, releases, gated };
+}
+
+/** A timer that hears `heard[take]` of the lines of each take's vocal and moves them by 700 ms per take. */
+function judgingTimer(heard: Record<string, number | undefined>) {
+  const timed: string[] = [];
+  const timer: LineTimer = {
+    time: async () => assert.fail('timeTake is used when there is one'),
+    timeTake: async (song, vocals) => {
+      const take = new TextDecoder().decode(vocals).split('/')[0];
+      timed.push(take);
+      const k = Number(take.slice(1));
+      return { lines: song.lines.map((l) => ({ ...l, startMs: l.startMs + 700 * k, endMs: l.endMs + 700 * k, notes: [] })), heard: heard[take] };
+    },
+  };
+  return { timer, timed };
+}
+
+test('provider: a poorly sung take is sung once more with another seed; the better heard take is kept', async () => {
+  const gpu = fakeTakes();
+  const { timer, timed } = judgingTimer({ g1: 0.25, g2: 0.75, g3: 1 });
+  const { provider, storage } = makeProvider(gpu.f, undefined, timer);
+  const song = { ...mockSongs.find((s) => !s.isDuet)!, audio: undefined };
+  const steps: { step: string; progress: number }[] = [];
+  const { audio, lines } = await provider.generate(song, (p) => void steps.push(p));
+
+  assert.equal(gpu.releases.length, 2, 'never more than one more take');
+  assert.deepEqual(timed, ['g1', 'g2']);
+  assert.equal(gpu.releases[0].use_random_seed, undefined, 'the first take keeps a random seed');
+  assert.equal(gpu.releases[1].use_random_seed, false);
+  assert.ok(Number.isInteger(gpu.releases[1].seed) && (gpu.releases[1].seed as number) > 0);
+  assert.deepEqual({ ...gpu.releases[1], use_random_seed: undefined, seed: undefined }, { ...gpu.releases[0], use_random_seed: undefined, seed: undefined }, 'same song');
+
+  assert.equal(await text(storage, audio.full), 'g2/full');
+  assert.equal(await text(storage, audio.instrumental), 'g2/instrumental');
+  assert.equal(await text(storage, audio.maleVocal), 'g2/vocals');
+  assert.deepEqual(lines!.map((l) => l.startMs), song.lines.map((l) => l.startMs + 1400), "the kept take's times");
+  assert.equal([...storage.objects.keys()].filter((k) => k.startsWith(songAudioPrefix(song.id))).length, 3, 'nothing of the other take stored');
+
+  for (let i = 1; i < steps.length; i++) assert.ok(steps[i].progress >= steps[i - 1].progress, 'progress never goes back');
+  assert.ok(steps.at(-1)!.progress <= 99);
+  assert.ok(steps.some((s) => s.step === 'splitting_parts' && s.progress === 91), 'the second split moves the bar on');
+});
+
+test('provider: the first take stays when the second is heard no better, fails, or can not be judged', async () => {
+  const solo = { ...mockSongs.find((s) => !s.isDuet)!, audio: undefined };
+  for (const second of [0.25, 0.1, undefined]) {
+    const gpu = fakeTakes();
+    const { provider, storage } = makeProvider(gpu.f, undefined, judgingTimer({ g1: 0.25, g2: second }).timer);
+    const { audio, lines } = await provider.generate(solo, () => {});
+    assert.equal(gpu.releases.length, 2);
+    assert.equal(await text(storage, audio.full), 'g1/full', `second heard ${second}`);
+    assert.deepEqual(lines!.map((l) => l.startMs), solo.lines.map((l) => l.startMs + 700));
+  }
+
+  const failing = fakeTakes('g2');
+  const { provider, storage } = makeProvider(failing.f, undefined, judgingTimer({ g1: 0 }).timer);
+  const { audio } = await provider.generate(solo, () => {});
+  assert.equal(failing.releases.length, 2);
+  assert.equal(await text(storage, audio.maleVocal), 'g1/vocals', 'a failed second take does not fail the song');
+});
+
+test('provider: one take when it was sung well, could not be judged, or there is no timer', async () => {
+  const solo = { ...mockSongs.find((s) => !s.isDuet)!, audio: undefined };
+  for (const timer of [judgingTimer({ g1: 0.5 }).timer, judgingTimer({ g1: undefined }).timer, shifted, undefined]) {
+    const gpu = fakeTakes();
+    const { provider, storage } = makeProvider(gpu.f, undefined, timer);
+    const { audio } = await provider.generate(solo, () => {});
+    assert.equal(gpu.releases.length, 1);
+    assert.equal(await text(storage, audio.full), 'g1/full');
+  }
+});
+
+test('provider: a duet sung again is cut into parts from the kept take', async () => {
+  const gpu = fakeTakes();
+  const { provider, storage } = makeProvider(gpu.f, undefined, judgingTimer({ g1: 0.2, g2: 0.9 }).timer);
+  const duet = { ...mockSongs.find((s) => s.isDuet)!, audio: undefined };
+  const { audio, lines } = await provider.generate(duet, () => {});
+  assert.deepEqual(gpu.gated, ['g2']);
+  assert.equal(await text(storage, audio.maleVocal), 'g2/male2');
+  assert.equal(await text(storage, audio.femaleVocal), 'g2/female2');
+  assert.equal(await text(storage, audio.full), 'g2/full');
+  assert.deepEqual(lines!.map((l) => l.startMs), duet.lines.map((l) => l.startMs + 1400));
 });
 
 test('provider: split failure fails the generation', async () => {

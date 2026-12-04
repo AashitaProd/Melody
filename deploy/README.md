@@ -1,0 +1,95 @@
+# Melody on melody.aashita.ai
+
+Runs on **aashita-general** (69.62.80.185). nginx serves the site with Let's Encrypt HTTPS:
+`/api/` goes to the API (`melody-api`, 127.0.0.1:8040) and everything else to the website
+(`melody-web`, 127.0.0.1:3040). The data is in Postgres database `melody` on the same box, and
+recordings are in `/var/www/Projects/melody/data/uploads`.
+
+| What | Where |
+|---|---|
+| Settings and keys | `/etc/sites/melody.env` (root only, never in git) |
+| Releases | `/var/www/Projects/melody/releases/<sha>`, `current` points at the live one (the 3 newest are kept) |
+| Services | `melody-api.service`, `melody-web.service` (user `s-melody`) |
+| nginx | `/etc/nginx/sites-available/melody.aashita.ai.conf` (copy of `deploy/nginx/`) |
+
+## Deploy
+
+**Automatic on every push to `main`.** GitHub's webhook calls the webhook agent
+(https://webhook.aashita.ai, project `melody`, id 33), which runs
+`/var/www/Projects/webhook-agent/remote/melody-deploy.sh` -> `/var/www/Projects/melody/git-deploy.sh`. That fetches
+`main` (the repo is public, no key needed), unpacks it as a new release and runs `deploy/release.sh`:
+`npm ci`, the website build, switch over, health check, and back to the previous release if the
+new one isn't healthy. The result is emailed to rkhan@aashita.ai and kg@aashita.ai.
+
+By hand:
+
+```sh
+bash deploy/deploy.sh                                              # from this Mac: the committed HEAD
+ssh aashita-general-root 'FORCE=1 bash /var/www/Projects/melody/git-deploy.sh'   # on the server: origin/main again
+```
+
+`git-deploy.sh` itself is a copy on the server: after changing it, run the first-time setup
+command below again (it leaves the env file and database alone).
+
+## Keys and settings
+
+Edit the env file, then restart the API:
+
+```sh
+ssh aashita-general-root 'nano /etc/sites/melody.env && systemctl restart melody-api'
+```
+
+Real AI lyrics and coaching are set to OpenAI (`AI_MODE=live`, `AI_PROVIDER=openai`,
+`OPENAI_MODEL=gpt-6-sol`: this OpenAI project has no access to gpt-6-luna). Until `OPENAI_API_KEY` has a value the API stays on the free samples.
+Add or change the key without it showing on screen or in shell history:
+
+```sh
+ssh -t aashita-general-root 'read -rsp "OpenAI key: " K; echo; sed -i "/^OPENAI_API_KEY=/d" /etc/sites/melody.env; echo "OPENAI_API_KEY=$K" >> /etc/sites/melody.env; systemctl restart melody-api; sleep 3; curl -s 127.0.0.1:8040/health; echo'
+```
+
+`/health` then shows `"aiMode":"live"`. Each song draft and coaching call is billed to that key.
+
+For real songs from the office GPU PC, the server must first reach that PC privately (Tailscale).
+Then set:
+
+```
+MUSIC_PROVIDER=acestep
+ACESTEP_URL=http://<gpu-pc>:8001
+STEM_SPLIT_URL=http://<gpu-pc>:8002
+STEM_SPLIT_API_KEY=...         # the same value as SPLIT_API_KEY on the GPU PC
+NEXT_PUBLIC_API_URL=https://melody.aashita.ai
+```
+
+`NEXT_PUBLIC_API_URL` shows the own-voice feature on the website, so it needs a redeploy
+(`bash deploy/deploy.sh`), not only a restart.
+
+Existing-song search (YouTube catalog songs) is on by the owner's decision (4 Dec 2026), knowing
+that downloading from YouTube breaks its terms and the songs' copyright. YouTube blocks this
+server's address for lookups and downloads ("Sign in to confirm you're not a bot"; search still
+works), so those run on the GPU PC:
+
+```
+CATALOG_ENABLED=1
+CATALOG_DOWNLOAD=split         # video lookups and downloads on the stem-split service
+```
+
+The server needs `yt-dlp` (search; the standalone binary in `/usr/local/bin`, not apt's) and
+`ffmpeg`; the GPU PC needs the current `server.py` + `youtube.py` and yt-dlp in its venv (see
+`apps/stem-split/README.md`). A restart is enough: the website asks `GET /api/catalog` whether
+search is on. The API log then says `catalog: on (private testing, downloads on the GPU box)`.
+To switch it off again, set `CATALOG_ENABLED=0` and restart.
+
+## Logs and status
+
+```sh
+ssh aashita-general-root 'systemctl status melody-api melody-web --no-pager'
+ssh aashita-general-root 'journalctl -u melody-api -f'
+```
+
+## First-time setup (done 3 Dec 2026)
+
+```sh
+tar -c deploy | ssh aashita-general-root 'd=$(mktemp -d) && tar -x -C $d && bash $d/deploy/server-setup.sh'
+```
+
+Then follow the header of `deploy/nginx/melody.aashita.ai.conf` for nginx and certbot.

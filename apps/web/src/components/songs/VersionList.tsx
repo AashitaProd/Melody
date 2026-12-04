@@ -29,7 +29,7 @@ export function VersionList({ song, versions, selected, onChange }: { song: Song
             aria-pressed={active}
             onClick={() => onChange(v)}
             className={cx(
-              "flex min-h-16 w-full items-center gap-3.5 rounded-[18px] border-[1.5px] px-4 py-3 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+              "flex min-h-16 w-full items-center gap-3.5 rounded-[24px] border-[1.5px] px-4 py-3 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
               active ? "border-accent bg-accent/[0.06]" : "border-transparent bg-card hover:bg-card-hover",
             )}
           >

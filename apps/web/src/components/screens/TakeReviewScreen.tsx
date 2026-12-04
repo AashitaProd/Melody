@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronLeft, Mic, Repeat } from "lucide-react";
 import { formatMs, type LineScore, type Song, type Take } from "@songmate/shared";
@@ -52,11 +52,34 @@ function TakeNotFound() {
   );
 }
 
-function headline(score: number): [string, string] {
-  if (score >= 85) return ["Stage ready!", "That was a confident, in-tune performance."];
-  if (score >= 70) return ["Nice take!", "Solid singing. A couple of lines to polish."];
-  if (score >= 50) return ["Getting there", "Good start. Practise the tricky spots below."];
-  return ["Warm-up done", "Every take teaches your coach more about your voice."];
+function headline(score: number): string {
+  if (score >= 85) return "Stage ready!";
+  if (score >= 70) return "Nice take!";
+  if (score >= 50) return "Getting there";
+  return "Warm-up done";
+}
+
+/** The score ring fills and counts up from 0 when the page opens. Screen readers get the final score only. */
+function FillingScore({ score, size }: { score: number; size: number }) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    let raf = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / 1400);
+      setShown(Math.round(score * (1 - (1 - t) ** 3)));
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [score]);
+  return (
+    <div className="motion-always" role="img" aria-label={`Overall ${score} out of 100`}>
+      <div aria-hidden>
+        <ScoreRing score={shown} size={size} />
+      </div>
+    </div>
+  );
 }
 
 function centsInfo(ls: LineScore): string {
@@ -77,7 +100,7 @@ function Review({ take, song }: { take: Take; song: Song }) {
     const line = lineById.get(lid);
     return line?.notes.length ? [{ line, ls: lines.find((x) => x.lineId === lid) }] : [];
   });
-  const [title, sub] = scored ? headline(score.overall) : ["No score for this take", score ? "No lines were scored." : "This take was not scored. Try singing it again."];
+  const [title, sub] = scored ? [headline(score.overall), null] : ["No score for this take", score ? "No lines were scored." : "This take was not scored. Try singing it again."];
 
   return (
     <div className="animate-fade-up">
@@ -86,7 +109,7 @@ function Review({ take, song }: { take: Take; song: Song }) {
           <ChevronLeft className="size-6" />
         </Link>
         <div className="min-w-0 flex-1">
-          <p className="truncate font-semibold">{song.title}</p>
+          <p className="truncate font-bold tracking-[-0.01em]">{song.title}</p>
           <p className="truncate text-sm text-muted">{songSubtitle(song)}</p>
         </div>
         <span className="shrink-0 text-sm text-faint">{formatDate(take.createdAt)}</span>
@@ -94,15 +117,15 @@ function Review({ take, song }: { take: Take; song: Song }) {
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start">
         <div className="space-y-3">
-          <Card className="px-5 py-7 text-center">
+          <Card className="px-5 py-8 text-center">
             {scored && (
               <div className="mb-5 grid place-items-center">
-                <ScoreRing score={score.overall} size={180} />
+                <FillingScore score={score.overall} size={188} />
               </div>
             )}
-            <h1 className="text-[1.75rem] leading-tight font-bold tracking-[-0.03em]">{title}</h1>
-            <p className="mt-1.5 text-[15px] text-muted">{sub}</p>
-            <p className="mt-3 inline-flex items-center gap-1.5 text-sm text-muted tabular-nums">
+            <h1 className="text-[2rem] leading-[1.1] font-bold tracking-[-0.04em]">{title}</h1>
+            {sub && <p className="mt-1.5 text-[15px] text-muted">{sub}</p>}
+            <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-muted tabular-nums">
               <PartDot part={take.choice === "solo" ? "both" : take.choice} className="size-1.5" />
               {CHOICE_LABEL[take.choice]} · {formatMs(take.durationMs)}
             </p>
@@ -124,7 +147,7 @@ function Review({ take, song }: { take: Take; song: Song }) {
           <div className="space-y-8">
             {tricky.length > 0 && (
               <section>
-                <SectionTitle title="Tricky spots" sub="Loop the line slowly until it clicks" />
+                <SectionTitle title="Tricky spots" />
                 <Rows>
                   {tricky.map(({ line, ls }) => (
                     <li key={line.id} className="px-4 py-4">
@@ -202,7 +225,7 @@ function Review({ take, song }: { take: Take; song: Song }) {
 
 /** One grey card, thin dividers. */
 function Rows({ children }: { children: ReactNode }) {
-  return <ul className="divide-y divide-line overflow-hidden rounded-[18px] bg-card">{children}</ul>;
+  return <ul className="divide-y divide-line overflow-hidden rounded-[24px] bg-card">{children}</ul>;
 }
 
 function Recording({ take }: { take: Take }) {
@@ -218,17 +241,55 @@ function Recording({ take }: { take: Take }) {
   // Next keeps the page alive (hidden) after leaving it: stop the sound.
   const audioRef = useRef<HTMLAudioElement | null>(null);
   useLayoutEffect(() => () => audioRef.current?.pause(), []);
+  // Browser recordings often don't say how long they are, so the player shows no length until it has reached the end.
+  const [known, setKnown] = useState<{ url: string; ms: number } | null>(null);
+  const measuring = useRef(false);
+  const onLoaded = (el: HTMLAudioElement) => {
+    // Jumping past the end makes the browser work it out. Only for a recording in this tab: any other would have to be downloaded whole.
+    if (el.duration !== Infinity || !audioUrl?.startsWith("blob:") || !el.paused) return;
+    measuring.current = true;
+    el.currentTime = 1e7;
+  };
+  const onDuration = (el: HTMLAudioElement) => {
+    if (!audioUrl || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    setKnown({ url: audioUrl, ms: el.duration * 1000 });
+    if (!measuring.current) return;
+    measuring.current = false;
+    el.currentTime = 0;
+  };
+  const length = known && known.url === audioUrl ? known.ms : take.durationMs;
+  const playable = audioUrl && broken !== audioUrl;
   return (
     <Card className="p-4">
-      <h2 className="text-[15px] font-semibold">Play my take</h2>
-      {audioUrl && broken !== audioUrl ? (
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="text-base font-bold tracking-[-0.01em]">Play my take</h2>
+        {playable && length > 0 && (
+          <span className="text-sm text-muted tabular-nums">
+            <span className="sr-only">Length </span>
+            {formatMs(length)}
+          </span>
+        )}
+      </div>
+      {playable ? (
         <>
-          <audio ref={audioRef} controls src={audioUrl} onError={() => setBroken(audioUrl)} className="mt-3 w-full" />
+          <audio
+            ref={audioRef}
+            controls
+            preload="metadata"
+            src={audioUrl}
+            onLoadedMetadata={(e) => {
+              onDuration(e.currentTarget);
+              onLoaded(e.currentTarget);
+            }}
+            onDurationChange={(e) => onDuration(e.currentTarget)}
+            onError={() => setBroken(audioUrl)}
+            className="mt-3 w-full"
+          />
           {uploadFailed && <p className="mt-2 text-sm text-muted">We couldn&apos;t save this recording, so it only plays in this tab.</p>}
         </>
       ) : (
         <p className="mt-1 text-sm text-muted">
-          {!mounted ? " " : audioUrl ? "This recording can't be played right now." : "No recording was saved for this take. Sing again to hear yourself back."}
+          {!mounted ? " " : audioUrl ? "This recording can't be played right now." : "No recording was saved for this take."}
         </p>
       )}
     </Card>

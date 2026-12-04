@@ -2,15 +2,17 @@
 
 import Link from "next/link";
 import { useMemo, useSyncExternalStore } from "react";
-import { ChevronRight, Dumbbell, Flame, Play, Plus, Search } from "lucide-react";
+import { ArrowRight, ChevronRight, Dumbbell, Flame, Play } from "lucide-react";
 import { isApiError } from "@/lib/api";
 import { useAccount, usePlan, useSongs, useTakes } from "@/lib/data";
 import { useHydrated } from "@/lib/store";
 import { CHOICE_LABEL, defaultChoice, songHref, songSubtitle, singHref } from "@/lib/songs";
 import { ErrorState, InlineError } from "@/components/ApiState";
+import { useSearchOff } from "@/components/catalog/session";
 import { SongArt } from "@/components/songs/SongArt";
 import { OwnVoiceBadge, StatusBadge } from "@/components/songs/SongRows";
 import { relativeDate, songTarget, statusLabel } from "@/components/songs/songTarget";
+import { CreateArt, PitchLaneArt } from "@/components/site/art";
 import { Card, SectionTitle, Skeleton } from "@/components/ui";
 
 const noop = () => () => {};
@@ -21,13 +23,13 @@ function greeting() {
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
-const ACTIONS = [
-  { href: "/app/search", icon: Search, title: "Sing a song", body: "Find one you love" },
-  { href: "/app/create", icon: Plus, title: "Create", body: "A song or a shayari" },
-];
+const SING = { href: "/app/search", title: "Sing a song", art: <PitchLaneArt /> };
+// "Create" rather than "Create a song": the create page makes a song or a shayari.
+const CREATE = { href: "/app/create", title: "Create", art: <CreateArt /> };
 
 export function HomeScreen() {
   const account = useAccount();
+  const searchOff = useSearchOff();
   const songsQ = useSongs();
   const takesQ = useTakes();
   const hydrated = useHydrated();
@@ -78,22 +80,25 @@ export function HomeScreen() {
         )}
       </header>
 
-      <div className="grid grid-cols-2 gap-3 sm:gap-4">
-        {ACTIONS.map(({ href, icon: Icon, title, body }) => (
-          <Link key={href} href={href} className={`flex flex-col gap-6 rounded-[18px] bg-card p-5 transition-colors duration-150 hover:bg-card-hover sm:p-6 ${focusRing}`}>
-            <span className="grid size-11 place-items-center rounded-full bg-accent text-accent-ink">
-              <Icon className="size-5" strokeWidth={2.25} aria-hidden />
+      {/* The two ways in, each with its landing-page animation and one word of text. */}
+      <div className="motion-always grid gap-3 sm:grid-cols-2 sm:gap-4">
+        {[SING, CREATE].map(({ href, title, art }) => (
+          <Link key={href} href={href} className={`group flex flex-col overflow-hidden rounded-[24px] bg-card p-5 transition-colors duration-150 hover:bg-card-hover sm:p-6 ${focusRing}`}>
+            <span className="flex min-h-24 items-center sm:min-h-32" aria-hidden>
+              <span className="w-full">{art}</span>
             </span>
-            <span>
-              <span className="block text-lg leading-tight font-bold tracking-[-0.02em] sm:text-2xl">{title}</span>
-              <span className="mt-1 block text-sm text-muted sm:text-base">{body}</span>
+            <span className="mt-4 flex items-center justify-between gap-3">
+              <span className="text-xl leading-tight font-bold tracking-[-0.02em] sm:text-2xl">{title}</span>
+              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-accent-ink transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden>
+                <ArrowRight className="size-5" strokeWidth={2.25} />
+              </span>
             </span>
           </Link>
         ))}
       </div>
 
       {songsQ.loading || (takesQ.loading && !takesQ.error) ? (
-        <Skeleton className="h-28 rounded-[18px]" />
+        <Skeleton className="h-28 rounded-[24px]" />
       ) : songsQ.error ? (
         <InlineError error={songsQ.error} onRetry={songsQ.reload} />
       ) : (
@@ -142,7 +147,7 @@ export function HomeScreen() {
               ))}
             </div>
           ) : recent.length === 0 ? (
-            <p className="text-muted">Songs you make or find will show up here.</p>
+            <p className="text-muted">{searchOff ? "Songs you make will show up here." : "Songs you make or find will show up here."}</p>
           ) : (
             <ul className="scrollbar-none -mx-4 flex snap-x scroll-px-4 gap-4 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:px-0 md:grid-cols-6">
               {recent.map((s) => (
@@ -165,7 +170,7 @@ export function HomeScreen() {
         </section>
       )}
 
-      <Link href="/app/coach" className={`flex min-h-16 items-center gap-4 rounded-[18px] bg-card px-4 py-3.5 transition-colors duration-150 hover:bg-card-hover ${focusRing}`}>
+      <Link href="/app/coach" className={`flex min-h-16 items-center gap-4 rounded-[24px] bg-card px-4 py-3.5 transition-colors duration-150 hover:bg-card-hover ${focusRing}`}>
         <Dumbbell className="size-5 shrink-0 text-muted" aria-hidden />
         <span className="min-w-0 flex-1">
           <span className="block font-semibold">Daily practice</span>

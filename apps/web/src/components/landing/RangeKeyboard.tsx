@@ -45,7 +45,7 @@ export function RangeKeyboard() {
 
   return (
     <div className="motion-always" role="img" aria-label="Example vocal range on a keyboard: comfortable C4 to C5, reachable A3 to E5">
-      <div className="relative flex h-28 overflow-hidden rounded-[18px] border border-line-strong sm:h-36">
+      <div className="relative flex h-28 overflow-hidden rounded-[24px] border border-line-strong sm:h-36">
         {whites.map((m) => (
           <div key={m} className={`relative h-full flex-1 border-r border-line-strong last:border-r-0 ${whiteBg[band(m)]}`}>
             <Lit midi={m} />
