@@ -3,12 +3,12 @@
 Runs on **aashita-general** (69.62.80.185). nginx serves the site with Let's Encrypt HTTPS:
 `/api/` goes to the API (`melody-api`, 127.0.0.1:8040) and everything else to the website
 (`melody-web`, 127.0.0.1:3040). The data is in Postgres database `melody` on the same box, and
-recordings are in `/srv/sites/melody/data/uploads`.
+recordings are in `/var/www/Projects/melody/data/uploads`.
 
 | What | Where |
 |---|---|
 | Settings and keys | `/etc/sites/melody.env` (root only, never in git) |
-| Releases | `/srv/sites/melody/releases/<sha>`, `current` points at the live one (the 3 newest are kept) |
+| Releases | `/var/www/Projects/melody/releases/<sha>`, `current` points at the live one (the 3 newest are kept) |
 | Services | `melody-api.service`, `melody-web.service` (user `s-melody`) |
 | nginx | `/etc/nginx/sites-available/melody.aashita.ai.conf` (copy of `deploy/nginx/`) |
 
@@ -16,7 +16,7 @@ recordings are in `/srv/sites/melody/data/uploads`.
 
 **Automatic on every push to `main`.** GitHub's webhook calls the webhook agent
 (https://webhook.aashita.ai, project `melody`, id 33), which runs
-`/home/webhook-agent/remote/melody-deploy.sh` -> `/srv/sites/melody/git-deploy.sh`. That fetches
+`/var/www/Projects/webhook-agent/remote/melody-deploy.sh` -> `/var/www/Projects/melody/git-deploy.sh`. That fetches
 `main` (the repo is public, no key needed), unpacks it as a new release and runs `deploy/release.sh`:
 `npm ci`, the website build, switch over, health check, and back to the previous release if the
 new one isn't healthy. The result is emailed to rkhan@aashita.ai and kg@aashita.ai.
@@ -25,7 +25,7 @@ By hand:
 
 ```sh
 bash deploy/deploy.sh                                              # from this Mac: the committed HEAD
-ssh aashita-general-root 'FORCE=1 bash /srv/sites/melody/git-deploy.sh'   # on the server: origin/main again
+ssh aashita-general-root 'FORCE=1 bash /var/www/Projects/melody/git-deploy.sh'   # on the server: origin/main again
 ```
 
 `git-deploy.sh` itself is a copy on the server: after changing it, run the first-time setup

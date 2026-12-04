@@ -9,7 +9,7 @@ SHA=$(git rev-parse --short=10 HEAD)
 git diff --quiet HEAD -- || echo "note: uncommitted changes are not deployed"
 
 echo "== upload $SHA to $HOST"
-git archive --format=tar HEAD | ssh "$HOST" "mkdir -p /srv/sites/melody/releases/$SHA && tar -x -C /srv/sites/melody/releases/$SHA"
+git archive --format=tar HEAD | ssh "$HOST" "mkdir -p /var/www/Projects/melody/releases/$SHA && tar -x -C /var/www/Projects/melody/releases/$SHA"
 ssh "$HOST" "bash -s -- $SHA" < deploy/release.sh
 echo "== check https://melody.aashita.ai"
 curl -fsS -o /dev/null -w "website %{http_code}\n" https://melody.aashita.ai/ || true

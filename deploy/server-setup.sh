@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # One-time setup of Melody on aashita-general (run as root on the server; safe to run again).
 #   tar -c deploy | ssh aashita-general-root 'd=$(mktemp -d) && tar -x -C $d && bash $d/deploy/server-setup.sh'
-# Makes the s-melody user, /srv/sites/melody, the Postgres database, /etc/sites/melody.env
+# Makes the s-melody user, /var/www/Projects/melody, the Postgres database, /etc/sites/melody.env
 # (never overwritten once it exists) and the two systemd units. nginx + HTTPS: see deploy/README.md.
 set -euo pipefail
 
-BASE=/srv/sites/melody
+BASE=/var/www/Projects/melody
 ENV_FILE=/etc/sites/melody.env
 
 id s-melody >/dev/null 2>&1 || useradd --system --home-dir "$BASE" --shell /usr/sbin/nologin s-melody

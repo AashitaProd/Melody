@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Auto-deploy of melody.aashita.ai on a push to main. Runs ON aashita-general as root, started by the
-# webhook agent (project "melody" -> /home/webhook-agent/remote/melody-deploy.sh -> this file, installed
-# at /srv/sites/melody/git-deploy.sh by server-setup.sh).
-#   bash /srv/sites/melody/git-deploy.sh           deploy origin/main unless it is already live
-#   FORCE=1 bash /srv/sites/melody/git-deploy.sh   build and switch even if it is
+# webhook agent (project "melody" -> /var/www/Projects/webhook-agent/remote/melody-deploy.sh -> this file, installed
+# at /var/www/Projects/melody/git-deploy.sh by server-setup.sh).
+#   bash /var/www/Projects/melody/git-deploy.sh           deploy origin/main unless it is already live
+#   FORCE=1 bash /var/www/Projects/melody/git-deploy.sh   build and switch even if it is
 # The repo is public, so it is fetched over HTTPS without a key. release.sh (from the commit being
 # deployed) builds it and goes back to the previous release when the new one isn't healthy.
 set -euo pipefail
 
-BASE=/srv/sites/melody
+BASE=/var/www/Projects/melody
 REPO=$BASE/repo.git
 URL=https://github.com/AashitaProd/Melody.git
 export PATH=/usr/local/bin:/usr/bin:/bin

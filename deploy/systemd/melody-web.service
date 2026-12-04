@@ -9,9 +9,9 @@ Wants=network-online.target
 Type=simple
 User=s-melody
 Group=s-melody
-WorkingDirectory=/srv/sites/melody/current/apps/web
+WorkingDirectory=/var/www/Projects/melody/current/apps/web
 Environment=NODE_ENV=production
-ExecStart=/srv/sites/melody/current/node_modules/.bin/next start -H 127.0.0.1 -p 3040
+ExecStart=/var/www/Projects/melody/current/node_modules/.bin/next start -H 127.0.0.1 -p 3040
 Restart=always
 RestartSec=5
 MemoryMax=1G
@@ -21,7 +21,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/srv/sites/melody/releases
+ReadWritePaths=/var/www/Projects/melody/releases
 
 [Install]
 WantedBy=multi-user.target

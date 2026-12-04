@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SHA=$1
-BASE=/srv/sites/melody
+BASE=/var/www/Projects/melody
 REL=$BASE/releases/$SHA
 ENV_FILE=/etc/sites/melody.env
 
