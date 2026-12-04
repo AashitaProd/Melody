@@ -12,6 +12,8 @@ import { Button, Notice, PageHeader, PageSkeleton, Segmented } from "@/component
 import { ConfirmRow } from "@/components/voice/ConfirmRow";
 import { consentUpload } from "@/components/voice/consentUpload";
 import { ButtonRow, Group, LinkRow, Row } from "@/components/voice/Group";
+import { InstallRow } from "@/components/pwa/InstallApp";
+import { NotificationsGroup } from "@/components/pwa/Notifications";
 
 const PRO_PERKS = ["Unlimited songs", "Studio-quality AI voices & stems", "Full coach plan + weekly reports", "Download songs and takes"];
 
@@ -60,6 +62,12 @@ export function SettingsScreen() {
         )}
 
         {billing && <PlanGroup billing={billing} />}
+
+        <Group title="App">
+          <InstallRow />
+        </Group>
+
+        <NotificationsGroup />
 
         <Appearance />
 

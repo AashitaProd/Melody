@@ -51,6 +51,16 @@ export function checkIdeaSave(stored: Idea | null, next: Idea, base: string | nu
 /** A tool run and who it belongs to. */
 export type StoredToolRun = ToolRun & { userId: string };
 
+/** A browser that gets push messages: what PushManager.subscribe() gave it. */
+export interface PushSubscriptionRecord {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+/** The most browsers one user gets push messages on; the ones not seen for longest go first. */
+export const MAX_PUSH_SUBSCRIPTIONS = 10;
+
 export class EmailTakenError extends Error {
   constructor() {
     super('An account with this email already exists.');
@@ -173,6 +183,18 @@ export interface Repo {
   /** False when the run was deleted meanwhile; it is not made again. */
   updateToolRun(run: StoredToolRun): Promise<boolean>;
   deleteToolRun(userId: string, id: string): Promise<void>;
+
+  /** Saves a browser for push messages. Its endpoint moves to this user if someone else had it (a new sign-in there). */
+  savePushSubscription(userId: string, sub: PushSubscriptionRecord): Promise<void>;
+  /** The user's browsers, most recently saved first. */
+  listPushSubscriptions(userId: string): Promise<PushSubscriptionRecord[]>;
+  /** Removes a browser. With `userId`, only if it is that user's. */
+  deletePushSubscription(endpoint: string, userId?: string): Promise<void>;
+
+  /** A setting the server made for itself; undefined when there is none. */
+  getSetting(name: string): Promise<unknown>;
+  /** Stores `value` unless the setting exists already, and returns what is stored (so two servers starting at once agree). */
+  initSetting(name: string, value: unknown): Promise<unknown>;
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -189,6 +211,8 @@ export class MemoryRepo implements Repo {
   private exercises = new Map<string, { userId: string; date: string; ex: Exercise }[]>();
   private jobs = new Map<string, Job>();
   private toolRuns = new Map<string, StoredToolRun>();
+  private push = new Map<string, PushSubscriptionRecord & { userId: string; updatedAt: number }>();
+  private settings = new Map<string, unknown>();
   private creditEvents: { userId: string; songId: string | null; delta: number; idempotencyKey?: string; createdAt: string }[] = [];
 
   constructor(seed: { songs?: Song[]; takes?: Take[] } = {}, private now: () => Date = () => new Date()) {
@@ -271,6 +295,7 @@ export class MemoryRepo implements Repo {
     for (const id of gone) {
       for (const [k, r] of this.songs) if (r.userId === id) await this.deleteSong(id, k);
       this.voice.delete(id);
+      for (const [k, p] of this.push) if (p.userId === id) this.push.delete(k);
       this.users.delete(id);
     }
     return gone.length;
@@ -461,5 +486,31 @@ export class MemoryRepo implements Repo {
   }
   async deleteToolRun(userId: string, id: string) {
     if (this.toolRuns.get(id)?.userId === userId) this.toolRuns.delete(id);
+  }
+
+  private pushClock = 0;
+  async savePushSubscription(userId: string, sub: PushSubscriptionRecord) {
+    // A counter, not the time: two saves in the same millisecond still keep their order.
+    this.push.set(sub.endpoint, { endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth, userId, updatedAt: ++this.pushClock });
+    const mine = [...this.push.values()].filter((p) => p.userId === userId).sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const old of mine.slice(MAX_PUSH_SUBSCRIPTIONS)) this.push.delete(old.endpoint);
+  }
+  async listPushSubscriptions(userId: string) {
+    return [...this.push.values()]
+      .filter((p) => p.userId === userId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map(({ endpoint, p256dh, auth }) => ({ endpoint, p256dh, auth }));
+  }
+  async deletePushSubscription(endpoint: string, userId?: string) {
+    const p = this.push.get(endpoint);
+    if (p && (userId === undefined || p.userId === userId)) this.push.delete(endpoint);
+  }
+
+  async getSetting(name: string) {
+    return clone(this.settings.get(name));
+  }
+  async initSetting(name: string, value: unknown) {
+    if (!this.settings.has(name)) this.settings.set(name, clone(value));
+    return clone(this.settings.get(name));
   }
 }

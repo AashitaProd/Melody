@@ -73,7 +73,7 @@ Every error uses the same shape:
 | 402 | `out_of_credits` (`details`: the `billing` object) | `POST /api/songs/draft` on the free plan with no credits left today |
 | 409 | `idempotency_key_used` | `POST /api/songs/draft` replayed with an `Idempotency-Key` whose song has since been deleted |
 | 401 | `invalid_token` | Bearer token unknown, expired or logged out. Drop it and sign in again (or continue as guest). |
-| 403 | `sign_in_required` | Any `/api/ideas` call without signing in |
+| 403 | `sign_in_required` | Any `/api/ideas` call, or saving a browser for notifications, without signing in |
 | 404 | `not_found` | Unknown song, job, take, exercise or route, or one that belongs to another user |
 | 409 | `song_generating` | Editing a song while its job runs |
 | 409 | `email_taken` | Sign-up with an email that already has an account |
@@ -170,6 +170,13 @@ Starts music generation. The song becomes `generating`. If a job is already runn
 What people write on the Create screen, saved as they type. Signed-in users only: all guests share one account, so theirs stay on the device (403 `sign_in_required`).
 An `Idea` is `{ id, form, songId, createdAt, updatedAt }` (`packages/shared/src/ideas.ts`). `id` is a UUID the client makes, `form` is any JSON object up to 256 KB and is returned exactly as sent.
 PUT sends `{ form, songId, createdAt, updatedAt, baseUpdatedAt }`. `baseUpdatedAt` is the `updatedAt` the client last synced, or `null` for an idea the server has never had. If the stored idea is not that version (or was deleted), nothing is saved: 409 `idea_changed` with `details.current` (the stored idea, or `null`). Sending the same save again is fine. `updatedAt` must be later than `baseUpdatedAt`, so use `max(now, base + 1 ms)`: device clocks differ. `createdAt` keeps its first value. DELETE answers 204 even when the idea is already gone.
+
+### Push notifications (src/push.ts)
+`GET /api/push/key` → `{ publicKey }` · `POST /api/push/subscriptions` (the browser's `PushSubscription.toJSON()`) → 204 · `DELETE /api/push/subscriptions` `{ endpoint }` → 204 · `POST /api/push/test` → `{ sent }`
+
+The owner's browsers are told when a song is ready or failed, and when a catalog import finishes. The message is JSON `{ title, body, url, tag }` (`src/notify.ts`), shown by the website's service worker (`apps/web/public/sw.js`). A browser belongs to whoever saved it last (a new sign-in there takes it over); each user keeps their 10 newest. Only endpoints of the browsers' push services are accepted (FCM, Mozilla, Apple, Windows): the server posts to them. The shared guest can't subscribe (403). The test message is limited to 10 an hour. 503 `push_unavailable` where push is off (the serverless app).
+
+Messages are signed with a VAPID key pair: `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` if set, else one made on the first start and kept in `app_settings`. Keep it: browsers subscribed with one key can't be reached with another. The subject is `VAPID_SUBJECT`, else `PUBLIC_BASE_URL` if https, else https://melody.aashita.ai (Apple refuses localhost).
 
 ### `GET /api/catalog/search?q=…` → `CatalogHit[]`
 Up to 10 existing songs from YouTube for the query (2–120 characters; "song" is added unless the query already says song / lyrics / audio). Each hit: `{ videoId, title, artist, originalTitle, durationMs, thumbnailUrl }`, with the title cleaned of "Full Video", "Lyrical", label names and film credits. Videos over 12 minutes, under a minute, and live streams are left out. 503 `catalog_unavailable` without `STEM_SPLIT_URL`; 502 when yt-dlp fails. See [Catalog songs](#catalog-songs).

@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { GENRES, INSTRUMENTS, LANGUAGES, MOODS, RHYTHMS } from './shared.ts';
 import type { CreateSongInput, PitchSample, SongLyrics, SuggestLyricsInput, VoiceProfile } from './shared.ts';
+import { isPushEndpoint } from './notify.ts';
 
 export const PartSchema = z.enum(['male', 'female', 'both']);
 export const SingChoiceSchema = z.enum(['male', 'female', 'both', 'solo']);
@@ -216,3 +217,16 @@ export const SaveVoiceProfileBodySchema = z
   });
 
 export const ExercisePatchBodySchema = z.object({ done: z.boolean() });
+
+const pushEndpoint = z.string().max(2048).refine(isPushEndpoint, 'Not a push service this server sends to.');
+const base64url = (max: number) => z.string().min(1).max(max).regex(/^[A-Za-z0-9_-]+={0,2}$/, 'Not base64url.');
+
+/** POST /api/push/subscriptions: PushSubscription.toJSON() from the browser, as is. */
+export const PushSubscriptionBodySchema = z.object({
+  endpoint: pushEndpoint,
+  keys: z.object({ p256dh: base64url(200), auth: base64url(100) }),
+  expirationTime: z.number().nullish(),
+});
+
+/** DELETE /api/push/subscriptions. */
+export const PushEndpointBodySchema = z.object({ endpoint: z.string().max(2048) });

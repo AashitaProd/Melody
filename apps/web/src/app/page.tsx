@@ -8,6 +8,7 @@ import { partColor, verdictColor } from "@/lib/theme";
 import { SITE_WITHOUT_OWN_VOICE, SITE_WITHOUT_SEARCH } from "@/components/catalog/available";
 import { PartDot, StudioShot } from "@/components/landing/StudioShot";
 import { RangeKeyboard } from "@/components/landing/RangeKeyboard";
+import { InstallCard } from "@/components/pwa/InstallApp";
 
 /** What the page says about singing: only with song search does it offer any song. */
 const SING = SITE_WITHOUT_SEARCH
@@ -101,7 +102,8 @@ export default function LandingPage() {
                 Create a song
               </LinkButton>
             </div>
-            <p className="mt-6 text-sm text-muted">Works in your browser. Free, no download.</p>
+            <p className="mt-6 text-sm text-muted">Free. Works in your browser, or save it to your phone as an app.</p>
+            <InstallCard className="mt-6 max-w-md" />
           </div>
 
           <StudioShot />

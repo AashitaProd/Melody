@@ -1,9 +1,9 @@
 import pg from 'pg';
 import type { Exercise, Idea, LyricLine, Song, TakeScore, VoiceProfile } from '../shared.ts';
 import type { Job } from '../jobs.ts';
-import { ActiveJobError, checkIdeaSave, EmailTakenError, GUEST_USER_ID, JobFinishedError, practiceDay, sessionExpiry, streakOf } from '../repo.ts';
+import { ActiveJobError, checkIdeaSave, EmailTakenError, GUEST_USER_ID, JobFinishedError, MAX_PUSH_SUBSCRIPTIONS, practiceDay, sessionExpiry, streakOf } from '../repo.ts';
 import { countUse } from './usage.ts';
-import type { DraftSongResult, Repo, SaveIdeaResult, StoredTake, StoredToolRun, User, UserWithSecret } from '../repo.ts';
+import type { DraftSongResult, PushSubscriptionRecord, Repo, SaveIdeaResult, StoredTake, StoredToolRun, User, UserWithSecret } from '../repo.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from '../billing.ts';
 
 // Return `date` columns as 'YYYY-MM-DD' strings instead of local-midnight Date objects.
@@ -640,5 +640,38 @@ export class PgRepo implements Repo {
 
   async deleteToolRun(userId: string, id: string) {
     await this.pool.query('delete from tool_runs where user_id = $1 and id = $2', [userId, id]);
+  }
+
+  async savePushSubscription(userId: string, sub: PushSubscriptionRecord) {
+    await this.pool.query(
+      `insert into push_subscriptions (endpoint, user_id, p256dh, auth) values ($1, $2, $3, $4)
+       on conflict (endpoint) do update set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, updated_at = now()`,
+      [sub.endpoint, userId, sub.p256dh, sub.auth],
+    );
+    await this.pool.query(
+      `delete from push_subscriptions where user_id = $1 and endpoint not in
+         (select endpoint from push_subscriptions where user_id = $1 order by updated_at desc, endpoint limit $2)`,
+      [userId, MAX_PUSH_SUBSCRIPTIONS],
+    );
+  }
+
+  async listPushSubscriptions(userId: string) {
+    const { rows } = await this.pool.query('select endpoint, p256dh, auth from push_subscriptions where user_id = $1 order by updated_at desc, endpoint', [userId]);
+    return rows.map((r): PushSubscriptionRecord => ({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth }));
+  }
+
+  async deletePushSubscription(endpoint: string, userId?: string) {
+    if (userId === undefined) await this.pool.query('delete from push_subscriptions where endpoint = $1', [endpoint]);
+    else await this.pool.query('delete from push_subscriptions where endpoint = $1 and user_id = $2', [endpoint, userId]);
+  }
+
+  async getSetting(name: string) {
+    const { rows } = await this.pool.query('select value from app_settings where name = $1', [name]);
+    return rows[0]?.value;
+  }
+
+  async initSetting(name: string, value: unknown) {
+    await this.pool.query('insert into app_settings (name, value) values ($1, $2) on conflict (name) do nothing', [name, JSON.stringify(value)]);
+    return this.getSetting(name);
   }
 }

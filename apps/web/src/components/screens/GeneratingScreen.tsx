@@ -11,6 +11,7 @@ import { isCatalog, songHref, songSubtitle } from "@/lib/songs";
 import { WithSong } from "@/components/WithSong";
 import { SongCover, EqBars } from "@/components/brand";
 import { Button, Card, LinkButton, Notice, cx } from "@/components/ui";
+import { NotifyWhenReady } from "@/components/pwa/Notifications";
 
 interface Step {
   id: string;
@@ -266,6 +267,7 @@ function Generating({ song, initialJobId }: { song: Song; initialJobId?: string 
           ) : (
             <p className="mt-4 text-center text-[13px] text-muted">This usually takes under a minute.</p>
           )}
+          {!done && <NotifyWhenReady className="mt-4" />}
         </>
       )}
     </div>

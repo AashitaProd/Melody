@@ -11,6 +11,8 @@ import { EmailTakenError, GUEST_USER_ID, sessionExpiry } from './repo.ts';
 import type { Repo, StoredTake, User } from './repo.ts';
 import { hashPassword, hashToken, newSessionToken, NO_PASSWORD_HASH, verifyPassword } from './auth.ts';
 import type { JobRunner } from './jobs.ts';
+import { messages } from './notify.ts';
+import type { Notifier } from './notify.ts';
 import type { AiService, LyricsDraft } from './ai/service.ts';
 import type { Transcriber } from './ai/transcribe.ts';
 import { firstBlock } from './ai/service.ts';
@@ -41,6 +43,8 @@ import {
   ExercisePatchBodySchema,
   IdeaIdSchema,
   LoginBodySchema,
+  PushEndpointBodySchema,
+  PushSubscriptionBodySchema,
   RegenerateSectionBodySchema,
   SaveIdeaBodySchema,
   SaveVoiceProfileBodySchema,
@@ -84,6 +88,8 @@ export interface AppDeps {
   clientIp?: (headers: Headers) => string | undefined;
   /** The most songs and takes one user can keep. Unset: no limit. */
   maxPerUser?: { songs: number; takes: number };
+  /** Push notifications (push.ts). Unset: the push routes answer 503. */
+  push?: Notifier;
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -662,6 +668,43 @@ export function createApp(deps: AppDeps) {
   app.delete('/api/ideas/:id', async (c) => {
     await repo.deleteIdea(uid(c), IdeaIdSchema.parse(c.req.param('id')));
     return c.body(null, 204);
+  });
+
+  // ---------- push notifications ----------
+
+  const pushOr503 = () => {
+    if (!deps.push) throw new HttpError(503, 'push_unavailable', 'Notifications are not available on this server.');
+    return deps.push;
+  };
+
+  app.get('/api/push/key', (c) => c.json({ publicKey: pushOr503().publicKey }));
+
+  // The shared guest is everybody without a token: a message for it would go to all of them.
+  app.use('/api/push/*', async (c, next) => {
+    if (c.req.method !== 'GET' && uid(c) === GUEST_USER_ID) throw new HttpError(403, 'sign_in_required', 'Sign in to get notifications.');
+    return next();
+  });
+
+  // Saves this browser for the caller's notifications; a browser someone else used moves to the caller.
+  app.post('/api/push/subscriptions', async (c) => {
+    pushOr503();
+    const { endpoint, keys } = await body(c, PushSubscriptionBodySchema);
+    await repo.savePushSubscription(uid(c), { endpoint, p256dh: keys.p256dh, auth: keys.auth });
+    return c.body(null, 204);
+  });
+
+  // Also 204 when it is already gone, so a retry is safe.
+  app.delete('/api/push/subscriptions', async (c) => {
+    const { endpoint } = await body(c, PushEndpointBodySchema);
+    await repo.deletePushSubscription(endpoint, uid(c));
+    return c.body(null, 204);
+  });
+
+  // Sends a message to all of the caller's browsers; `sent` is how many took it.
+  app.post('/api/push/test', async (c) => {
+    const push = pushOr503();
+    if ((await repo.countUse(`push-test:${uid(c)}`, 3_600_000)) > 10) throw new HttpError(429, 'too_many_requests', 'That’s a lot of test messages. Try again in an hour.');
+    return c.json({ sent: await push.send(uid(c), messages.test()) });
   });
 
   // ---------- catalog (existing songs for karaoke; YouTube, private testing only) ----------

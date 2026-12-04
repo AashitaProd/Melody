@@ -3,6 +3,8 @@ import type { LyricLine, Song } from './shared.ts';
 import { ActiveJobError, JobFinishedError } from './repo.ts';
 import type { Repo } from './repo.ts';
 import type { GenerationProgress, GenerationStep, MusicProvider } from './music/provider.ts';
+import { messages } from './notify.ts';
+import type { Notifier, PushMessage } from './notify.ts';
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
 
@@ -63,7 +65,18 @@ export class JobRunner {
     private background: (work: Promise<unknown>) => void = () => {},
     /** Give up on jobs that have reported nothing for this long (serverless hosts can stop one midway). Unset: never. */
     private staleAfterMs?: number,
+    /** Tells the owner's devices when a song is ready or failed (push.ts). Unset: nobody is told. */
+    private notifier?: Notifier,
   ) {}
+
+  /** Best effort: a message that can't be sent never changes how the job ended. */
+  private async tell(userId: string, message: PushMessage) {
+    try {
+      await this.notifier?.send(userId, message);
+    } catch (err) {
+      console.warn('[jobs] could not send a notification:', err instanceof Error ? err.message : err);
+    }
+  }
 
   /**
    * Starts a catalog import for a song already saved as `generating` (catalog/index.ts). Free:
@@ -106,8 +119,9 @@ export class JobRunner {
         await outcome.discard().catch((err) => console.warn(`[jobs] ${job.id} cleanup:`, err instanceof Error ? err.message : err));
         return;
       }
-      await this.repo.saveSong(job.userId, { ...latest, ...outcome.patch, status: 'ready' });
+      const ready = await this.repo.saveSong(job.userId, { ...latest, ...outcome.patch, status: 'ready' });
       await this.update(job, { status: 'done', step: 'done', progress: 100 });
+      await this.tell(job.userId, messages.songReady(ready));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[jobs] ${job.id} failed:`, message);
@@ -118,6 +132,7 @@ export class JobRunner {
       delete draft.audio;
       await this.repo.saveSong(job.userId, draft);
       await this.update(job, { status: 'failed', error: message });
+      await this.tell(job.userId, messages.importFailed(latest, message));
     }
   }
 
@@ -185,18 +200,25 @@ export class JobRunner {
       await this.repo.saveSong(job.userId, { ...latest, status: 'ready', audio, lines: withTimes(latest.lines, lines) });
       saved = true;
       await this.update(job, { status: 'done', step: 'done', progress: 100 });
+      await this.tell(job.userId, messages.songReady(latest));
     } catch (err) {
       if (err instanceof JobFinishedError) return; // given up as stuck: the song may have a newer job by now
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[jobs] ${job.id} failed:`, message);
       try {
         // The song is there: only this last write is missing.
-        if (saved) return await this.update(job, { status: 'done', step: 'done', progress: 100 });
+        if (saved) {
+          await this.update(job, { status: 'done', step: 'done', progress: 100 });
+          const ready = await this.repo.getSong(job.userId, song.id);
+          if (ready) await this.tell(job.userId, messages.songReady(ready));
+          return;
+        }
         const latest = await this.repo.getSong(job.userId, song.id);
         if (!latest) return;
         // The job first: if it was given up meanwhile, the song may have a newer one and is left alone.
         await this.update(job, { status: 'failed', error: message });
         await this.repo.saveSong(job.userId, { ...latest, status: song.audio ? 'ready' : 'draft' });
+        await this.tell(job.userId, messages.songFailed(latest));
       } catch (err) {
         if (!(err instanceof JobFinishedError)) console.error(`[jobs] ${job.id} could not be ended:`, err instanceof Error ? err.message : err);
       }

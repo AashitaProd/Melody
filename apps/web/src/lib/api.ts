@@ -442,6 +442,14 @@ export const api = {
   saveIdea: (id: string, input: SaveIdeaInput) => request<Idea>("PUT", `/api/ideas/${enc(id)}`, input),
   deleteIdea: (id: string) => request<void>("DELETE", `/api/ideas/${enc(id)}`),
 
+  // push notifications (503 `push_unavailable` where the server has none; 403 `sign_in_required` for the shared guest)
+  pushKey: () => request<{ publicKey: string }>("GET", "/api/push/key"),
+  /** Saves this browser for the account's notifications (PushSubscription.toJSON()). */
+  savePushSubscription: (sub: PushSubscriptionJSON) => request<void>("POST", "/api/push/subscriptions", sub),
+  deletePushSubscription: (endpoint: string) => request<void>("DELETE", "/api/push/subscriptions", { endpoint }),
+  /** Sends a test notification to all of the account's browsers; `sent` is how many took it. */
+  testPush: () => request<{ sent: number }>("POST", "/api/push/test"),
+
   // voice
   analyzeVoice: (samples: PitchSample[]) => request<VoiceAnalysis>("POST", "/api/voice/analyze", { samples }),
   saveVoiceProfile: (profile: VoiceProfileInput) => request<VoiceProfile>("PUT", "/api/profile/voice", profile),

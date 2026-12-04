@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { migrate } from '../src/db/migrate.ts';
 import { PgRepo } from '../src/db/pg-repo.ts';
-import { EmailTakenError, GUEST_USER_ID, practiceDay } from '../src/repo.ts';
+import { EmailTakenError, GUEST_USER_ID, MAX_PUSH_SUBSCRIPTIONS, practiceDay } from '../src/repo.ts';
 import { OutOfCreditsError, setBillingEnabled } from '../src/billing.ts';
 
 setBillingEnabled(true);
@@ -223,4 +223,34 @@ test('tool runs round-trip, are scoped by user, and survive their song', opts, a
   await repo.deleteToolRun(u.id, 'run-1');
   assert.equal(await repo.updateToolRun(done), false);
   assert.deepEqual(await repo.listToolRuns(u.id), []);
+});
+
+test('push subscriptions move between users, stay capped, and go with their user', opts, async () => {
+  const a = await repo.createUser({ email: 'push-a@example.test', passwordHash: 'h', displayName: 'A' });
+  const guest = await repo.createGuest();
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/one', p256dh: 'BKey', auth: 'Auth' };
+  await repo.savePushSubscription(guest.id, sub);
+  await repo.savePushSubscription(a.id, { ...sub, auth: 'Auth2' });
+  assert.deepEqual(await repo.listPushSubscriptions(guest.id), []);
+  assert.deepEqual(await repo.listPushSubscriptions(a.id), [{ ...sub, auth: 'Auth2' }]);
+
+  for (let i = 0; i < MAX_PUSH_SUBSCRIPTIONS + 2; i++) await repo.savePushSubscription(a.id, { ...sub, endpoint: `${sub.endpoint}-${i}` });
+  assert.equal((await repo.listPushSubscriptions(a.id)).length, MAX_PUSH_SUBSCRIPTIONS);
+
+  await repo.deletePushSubscription(`${sub.endpoint}-${MAX_PUSH_SUBSCRIPTIONS + 1}`, guest.id);
+  assert.equal((await repo.listPushSubscriptions(a.id)).length, MAX_PUSH_SUBSCRIPTIONS, 'only its owner can remove it');
+  await repo.deletePushSubscription(`${sub.endpoint}-${MAX_PUSH_SUBSCRIPTIONS + 1}`);
+  assert.equal((await repo.listPushSubscriptions(a.id)).length, MAX_PUSH_SUBSCRIPTIONS - 1);
+
+  const g2 = await repo.createGuest();
+  await repo.savePushSubscription(g2.id, { ...sub, endpoint: 'https://fcm.googleapis.com/fcm/send/guest' });
+  await pool.query('delete from users where id = $1', [g2.id]);
+  assert.deepEqual(await repo.listPushSubscriptions(g2.id), []);
+});
+
+test('settings are made once', opts, async () => {
+  assert.equal(await repo.getSetting('vapid_keys_test'), undefined);
+  assert.deepEqual(await repo.initSetting('vapid_keys_test', { publicKey: 'a', privateKey: 'b' }), { publicKey: 'a', privateKey: 'b' });
+  assert.deepEqual(await repo.initSetting('vapid_keys_test', { publicKey: 'c', privateKey: 'd' }), { publicKey: 'a', privateKey: 'b' });
+  assert.deepEqual(await repo.getSetting('vapid_keys_test'), { publicKey: 'a', privateKey: 'b' });
 });

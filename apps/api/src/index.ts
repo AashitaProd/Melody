@@ -13,6 +13,7 @@ import type { Repo } from './repo.ts';
 import { PgRepo } from './db/pg-repo.ts';
 import { migrate } from './db/migrate.ts';
 import { JobRunner } from './jobs.ts';
+import { PushNotifier } from './push.ts';
 import { LiveAi, OffAi } from './ai/service.ts';
 import { openAiCaller } from './ai/openai.ts';
 import { openAiTranscriber } from './ai/transcribe.ts';
@@ -85,7 +86,9 @@ const ai = makeAi();
 const transcribe =
   config.aiMode === 'live' && config.openAiApiKey ? openAiTranscriber({ apiKey: config.openAiApiKey, model: config.openAiTranscribeModel }) : undefined;
 
-const jobs = new JobRunner(repo, provider);
+// Phones and browsers are told when a song is ready. Keys: VAPID_* env, else made once and kept in the database.
+const push = await PushNotifier.open(repo);
+const jobs = new JobRunner(repo, provider, undefined, undefined, push);
 
 // Catalog songs (PRIVATE TESTING ONLY: YouTube downloads break its terms and copyright). Needs the
 // stem splitter for stems + vocal pitch, and yt-dlp + ffmpeg on this machine.
@@ -122,6 +125,7 @@ const app = createApp({
   stemVariants,
   tools,
   canSplitFour: stemSplit ? () => stemSplit.canSplitFour() : undefined,
+  push,
   // Same protections as the serverless app. X-Real-IP comes from the proxy (nginx overwrites it), and the
   // server must listen only where that proxy can reach it.
   ...(config.publicServer && {
