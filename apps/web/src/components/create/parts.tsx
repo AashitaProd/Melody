@@ -104,7 +104,7 @@ export function OwnVoiceTile({ value, available, loading, onChange }: { value: b
       role="switch"
       aria-checked={value}
       onClick={() => onChange(!value)}
-      className="flex w-full items-center gap-3.5 rounded-[18px] bg-card p-4 text-left transition-colors duration-150 hover:bg-card-hover"
+      className="flex w-full items-center gap-3.5 rounded-[24px] bg-card p-4 text-left transition-colors duration-150 hover:bg-card-hover"
     >
       <MicVocal className="size-5 shrink-0 text-accent" />
       {text}

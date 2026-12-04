@@ -180,7 +180,7 @@ function Section({ icon, title, sub, count, children }: { icon: React.ReactNode;
   );
 }
 
-const Hint = ({ children }: { children: React.ReactNode }) => <p className="rounded-[18px] bg-card px-5 py-4 text-[15px] text-muted">{children}</p>;
+const Hint = ({ children }: { children: React.ReactNode }) => <p className="rounded-[24px] bg-card px-5 py-4 text-[15px] text-muted">{children}</p>;
 
 /** Whether a song made here matches the words typed: title, style, the thought it came from, or its lyrics. */
 function matches(song: Song, text: string): boolean {
@@ -207,7 +207,7 @@ function MadeWithAi({ songs, text }: { songs: ReturnType<typeof useSongs>; text:
       ) : songs.loading ? (
         <ListSkeleton rows={3} />
       ) : !mine.length ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] bg-card px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] bg-card px-5 py-4">
           <p className="text-[15px] text-muted">No songs made yet. A sentence is enough to make one.</p>
           {create(true)}
         </div>
@@ -275,7 +275,7 @@ function SearchField({
         onKeyDown={(e) => {
           if (e.key === "Escape" && text) onClear?.();
         }}
-        className="h-14 w-full rounded-[18px] bg-card pr-14 pl-12 text-lg font-medium placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent [&::-webkit-search-cancel-button]:hidden"
+        className="h-14 w-full rounded-[24px] bg-card pr-14 pl-12 text-lg font-medium placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent [&::-webkit-search-cancel-button]:hidden"
       />
       {text && onClear && (
         <button type="button" onClick={onClear} aria-label="Clear" className="absolute top-1.5 right-1.5 grid size-11 place-items-center rounded-xl text-faint transition-colors duration-150 hover:text-fg">

@@ -202,7 +202,7 @@ function Review({ take, song }: { take: Take; song: Song }) {
 
 /** One grey card, thin dividers. */
 function Rows({ children }: { children: ReactNode }) {
-  return <ul className="divide-y divide-line overflow-hidden rounded-[18px] bg-card">{children}</ul>;
+  return <ul className="divide-y divide-line overflow-hidden rounded-[24px] bg-card">{children}</ul>;
 }
 
 function Recording({ take }: { take: Take }) {

@@ -112,7 +112,7 @@ export function IdeaHistoryScreen() {
             autoComplete="off"
             aria-label="Search your ideas"
             placeholder="Search ideas and lyrics"
-            className="h-12 w-full rounded-[18px] bg-card pr-4 pl-12 placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
+            className="h-12 w-full rounded-[24px] bg-card pr-4 pl-12 placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
           />
         </div>
       )}

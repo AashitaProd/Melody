@@ -144,7 +144,7 @@ export function StudioTransport({
   const pct = (ms: number) => `${Math.max(0, Math.min(100, (ms / duration) * 100))}%`;
   const side = "flex h-14 w-18 flex-col items-center justify-center gap-1 rounded-[14px] text-xs font-medium text-muted transition-colors duration-150 hover:bg-fg/[0.06] hover:text-fg disabled:pointer-events-none disabled:opacity-40";
   return (
-    <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg px-4 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:static lg:rounded-[18px] lg:border-0 lg:bg-card lg:px-5 lg:py-3">
+    <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg px-4 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:static lg:rounded-[24px] lg:border-0 lg:bg-card lg:px-5 lg:py-3">
       <div className="mx-auto flex max-w-2xl flex-col lg:max-w-none lg:flex-row-reverse lg:items-center lg:gap-6">
         <div className="flex flex-1 items-center gap-3 text-xs text-muted tabular-nums">
           <span className="w-9 text-right">{formatMs(pos)}</span>

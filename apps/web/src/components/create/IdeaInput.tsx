@@ -41,7 +41,7 @@ export function IdeaInput({ value, onChange, onDictating }: { value: string; onC
 
   return (
     <div>
-      <div className="rounded-[18px] bg-card">
+      <div className="rounded-[24px] bg-card">
         <textarea
           ref={box}
           value={value}
@@ -52,7 +52,7 @@ export function IdeaInput({ value, onChange, onDictating }: { value: string; onC
           rows={6}
           aria-label="Your idea"
           placeholder="e.g. We met on a rainy evening in Mumbai and I can't stop thinking about it…"
-          className="block w-full resize-y rounded-[18px] bg-transparent p-5 pb-2 text-lg leading-relaxed placeholder:text-faint"
+          className="block w-full resize-y rounded-[24px] bg-transparent p-5 pb-2 text-lg leading-relaxed placeholder:text-faint"
         />
         <div className="flex min-h-15 items-center justify-end gap-3 px-3 pb-3">
           {status === "idle" && (

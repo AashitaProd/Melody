@@ -21,7 +21,7 @@ export function ListGroup({ children, className }: { children: ReactNode; classN
 }
 
 export function ListSkeleton({ rows = 4 }: { rows?: number }) {
-  return <Skeleton className={rows > 3 ? "h-80 rounded-[18px]" : "h-60 rounded-[18px]"} />;
+  return <Skeleton className={rows > 3 ? "h-80 rounded-[24px]" : "h-60 rounded-[24px]"} />;
 }
 
 export function OwnVoiceBadge() {

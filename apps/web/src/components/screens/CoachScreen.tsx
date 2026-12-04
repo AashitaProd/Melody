@@ -179,7 +179,7 @@ export function CoachScreen() {
         {takesQ.error != null || songsQ.error != null ? (
           <InlineError error={takesQ.error ?? songsQ.error} onRetry={() => Promise.all([takesQ.reload(), songsQ.reload()])} />
         ) : takesQ.loading || songsQ.loading ? (
-          <Skeleton className="h-32 rounded-[18px]" />
+          <Skeleton className="h-32 rounded-[24px]" />
         ) : tricky.length === 0 ? (
           <p className="text-muted">No tricky spots yet. Sing a song and we&apos;ll find the lines worth practising.</p>
         ) : (

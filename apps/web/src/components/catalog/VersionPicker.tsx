@@ -16,7 +16,7 @@ export function VersionPicker({ versions, value, onChange, labelledBy }: { versi
         return (
           <label
             key={v.id}
-            className="flex min-h-[4.5rem] cursor-pointer items-center gap-3.5 px-4 py-3 transition-colors duration-150 hover:bg-card-hover has-focus-visible:rounded-[18px] has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-accent"
+            className="flex min-h-[4.5rem] cursor-pointer items-center gap-3.5 px-4 py-3 transition-colors duration-150 hover:bg-card-hover has-focus-visible:rounded-[24px] has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-accent"
             style={selected ? { background: tint(c.accent, 8) } : undefined}
           >
             <input type="radio" name={name} value={v.id} checked={selected} onChange={() => onChange(v.id)} className="sr-only" aria-describedby={`${name}-${v.id}`} aria-label={v.original && v.choice === "solo" ? `${v.label}, original` : v.label} />

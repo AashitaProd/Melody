@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useSyncExternalStore } from "react";
-import { ChevronRight, Dumbbell, Flame, Mic, Play, Plus, Search } from "lucide-react";
+import { ArrowRight, ChevronRight, Dumbbell, Flame, Play } from "lucide-react";
 import { isApiError } from "@/lib/api";
 import { useAccount, usePlan, useSongs, useTakes } from "@/lib/data";
 import { useHydrated } from "@/lib/store";
@@ -12,6 +12,7 @@ import { useSearchOff } from "@/components/catalog/session";
 import { SongArt } from "@/components/songs/SongArt";
 import { OwnVoiceBadge, StatusBadge } from "@/components/songs/SongRows";
 import { relativeDate, songTarget, statusLabel } from "@/components/songs/songTarget";
+import { CreateArt, PitchLaneArt } from "@/components/site/art";
 import { Card, SectionTitle, Skeleton } from "@/components/ui";
 
 const noop = () => () => {};
@@ -22,10 +23,8 @@ function greeting() {
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
-const FIND = { href: "/app/search", icon: Search, title: "Sing a song", body: "Find one you love" };
-/** The same page, where song search is off: it lists the songs that are ready. */
-const PICK = { href: "/app/search", icon: Mic, title: "Sing a song", body: "Pick one and sing along" };
-const CREATE = { href: "/app/create", icon: Plus, title: "Create a song", body: "Start with a thought" };
+const SING = { href: "/app/search", title: "Sing a song", art: <PitchLaneArt /> };
+const CREATE = { href: "/app/create", title: "Create a song", art: <CreateArt /> };
 
 export function HomeScreen() {
   const account = useAccount();
@@ -80,22 +79,25 @@ export function HomeScreen() {
         )}
       </header>
 
-      <div className="grid grid-cols-2 gap-3 sm:gap-4">
-        {[searchOff ? PICK : FIND, CREATE].map(({ href, icon: Icon, title, body }) => (
-          <Link key={href} href={href} className={`flex flex-col gap-6 rounded-[18px] bg-card p-5 transition-colors duration-150 hover:bg-card-hover sm:p-6 ${focusRing}`}>
-            <span className="grid size-11 place-items-center rounded-full bg-accent text-accent-ink">
-              <Icon className="size-5" strokeWidth={2.25} aria-hidden />
+      {/* The two ways in, each with its landing-page animation and one word of text. */}
+      <div className="motion-always grid gap-3 sm:grid-cols-2 sm:gap-4">
+        {[SING, CREATE].map(({ href, title, art }) => (
+          <Link key={href} href={href} className={`group flex flex-col overflow-hidden rounded-[24px] bg-card p-5 transition-colors duration-150 hover:bg-card-hover sm:p-6 ${focusRing}`}>
+            <span className="flex min-h-24 items-center sm:min-h-32" aria-hidden>
+              <span className="w-full">{art}</span>
             </span>
-            <span>
-              <span className="block text-lg leading-tight font-bold tracking-[-0.02em] sm:text-2xl">{title}</span>
-              <span className="mt-1 block text-sm text-muted sm:text-base">{body}</span>
+            <span className="mt-4 flex items-center justify-between gap-3">
+              <span className="text-xl leading-tight font-bold tracking-[-0.02em] sm:text-2xl">{title}</span>
+              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-accent-ink transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden>
+                <ArrowRight className="size-5" strokeWidth={2.25} />
+              </span>
             </span>
           </Link>
         ))}
       </div>
 
       {songsQ.loading || (takesQ.loading && !takesQ.error) ? (
-        <Skeleton className="h-28 rounded-[18px]" />
+        <Skeleton className="h-28 rounded-[24px]" />
       ) : songsQ.error ? (
         <InlineError error={songsQ.error} onRetry={songsQ.reload} />
       ) : (
@@ -167,7 +169,7 @@ export function HomeScreen() {
         </section>
       )}
 
-      <Link href="/app/coach" className={`flex min-h-16 items-center gap-4 rounded-[18px] bg-card px-4 py-3.5 transition-colors duration-150 hover:bg-card-hover ${focusRing}`}>
+      <Link href="/app/coach" className={`flex min-h-16 items-center gap-4 rounded-[24px] bg-card px-4 py-3.5 transition-colors duration-150 hover:bg-card-hover ${focusRing}`}>
         <Dumbbell className="size-5 shrink-0 text-muted" aria-hidden />
         <span className="min-w-0 flex-1">
           <span className="block font-semibold">Daily practice</span>

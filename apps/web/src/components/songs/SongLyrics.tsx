@@ -90,7 +90,7 @@ export function SongLyrics({ song, choice, audio }: { song: Song; choice: SingCh
   return (
     <div ref={box} className="space-y-4">
       {groupSections(song.lines).map((g) => (
-        <section key={g.items[0].line.id} className="rounded-[18px] bg-card px-4 py-5 sm:px-6">
+        <section key={g.items[0].line.id} className="rounded-[24px] bg-card px-4 py-5 sm:px-6">
           <h3 className="mb-3 text-sm font-semibold text-accent">{SECTION_LABEL[g.section]}</h3>
           <ul>
             {g.items.map(({ line, index }, i) => {

@@ -73,7 +73,7 @@ function Detail({ song }: { song: Song }) {
       </Link>
 
       <header className="flex flex-col items-center gap-6 text-center sm:flex-row sm:items-center sm:gap-8 sm:text-left">
-        <SongArt song={song} size="lg" className="!rounded-[18px]" />
+        <SongArt song={song} size="lg" className="!rounded-[24px]" />
         <div className="min-w-0 flex-1">
           <h1 className="text-[2.125rem] leading-[1.12] font-bold tracking-[-0.03em] break-words sm:text-5xl">{song.title}</h1>
           <p className="mt-2 text-lg font-medium text-accent">{songSubtitle(song)}</p>
