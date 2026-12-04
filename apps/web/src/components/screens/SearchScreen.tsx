@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { CircleX, Disc3, Plus, Search, Sparkles } from "lucide-react";
+import { ArrowRight, CircleX, Plus, Search } from "lucide-react";
 import type { CatalogHit, Song } from "@songmate/shared";
 import { isApiError } from "@/lib/api";
 import { catalogSongFor, useSongs } from "@/lib/data";
@@ -10,7 +10,10 @@ import { isCatalog, songSubtitle } from "@/lib/songs";
 import { ErrorState } from "@/components/ApiState";
 import { CatalogList, CatalogListSkeleton } from "@/components/catalog/CatalogList";
 import { checkSearch, rememberQuery, searchCatalog, useSearchState } from "@/components/catalog/session";
+import Link from "next/link";
+import { EmptyCard } from "@/components/songs/EmptyCard";
 import { ListGroup, ListSkeleton, SongRow } from "@/components/songs/SongRows";
+import { CreateArt, LyricsArt } from "@/components/site/art";
 import { LinkButton, PageHeader, cx } from "@/components/ui";
 
 const PATH = "/app/search";
@@ -31,7 +34,7 @@ function toQuery(text: string) {
 export function SearchScreen() {
   return (
     <div className="mx-auto max-w-2xl">
-      <PageHeader title="Sing a song" sub="Sing a song you made with AI, or find one you know." />
+      <PageHeader title="Sing a song" />
       {/* useSearchParams isn't known while prerendering. */}
       <Suspense fallback={<SearchField text="" disabled />}>
         <SearchBody />
@@ -134,11 +137,11 @@ function SearchBody() {
 
       <MadeWithAi songs={songs} text={text} />
 
-      <Section icon={<Disc3 className="size-5" aria-hidden />} title="Existing songs" sub="Songs by other singers, found by search">
+      <Section title="Existing songs">
         {searchOff ? (
           <>
             {libraryFound.length > 0 && <CatalogList label="Existing songs" rows={libraryFound} />}
-            <Hint>{query ? `Searching existing songs isn’t switched on yet, so nothing was searched for “${query}”.` : "Searching existing songs isn’t switched on yet."}</Hint>
+            <Hint>{query ? `Searching existing songs isn’t on yet, so “${query}” wasn’t searched.` : "Searching existing songs isn’t on yet."}</Hint>
           </>
         ) : error ? (
           <ErrorState error={error} onRetry={retry} title={isApiError(error, "catalog_unavailable") ? "Search isn't working right now" : undefined} />
@@ -146,14 +149,14 @@ function SearchBody() {
           hits.length ? (
             <CatalogList rows={hits} label="Existing songs found" imported={(id) => catalogSongFor(songs.data, id)?.status === "ready"} />
           ) : (
-            <Hint>{`No existing songs found for “${settled?.query}”. Try another spelling or the singer’s name.`}</Hint>
+            <Hint>{`Nothing found for “${settled?.query}”. Try another spelling.`}</Hint>
           )
         ) : loading ? (
           <CatalogListSkeleton label="Searching…" />
         ) : libraryFound.length ? (
           <CatalogList label="Existing songs" rows={libraryFound} />
         ) : (
-          <Hint>Search above for a song you know, like “Tum Hi Ho” or “Arijit Singh”.</Hint>
+          <EmptyCard art={<LyricsArt line="Tum Hi Ho" next="Arijit Singh" />} title="Search for a song you know" />
         )}
       </Section>
 
@@ -162,25 +165,19 @@ function SearchBody() {
   );
 }
 
-function Section({ icon, title, sub, count, children }: { icon: React.ReactNode; title: string; sub: string; count?: number; children: React.ReactNode }) {
+function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
   return (
-    <section className="mb-9" aria-label={title}>
-      <div className="mb-3 flex items-center gap-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-fg/[0.07] text-muted">{icon}</span>
-        <div className="min-w-0">
-          <h2 className="text-xl leading-tight font-semibold tracking-tight">
-            {title}
-            {count != null && <span className="ml-2 text-base font-medium text-faint tabular-nums">{count}</span>}
-          </h2>
-          <p className="text-[13px] text-muted">{sub}</p>
-        </div>
-      </div>
+    <section className="mb-10" aria-label={title}>
+      <h2 className="mb-3 text-xl leading-tight font-bold tracking-[-0.02em]">
+        {title}
+        {count != null && <span className="ml-2 text-base font-semibold text-faint tabular-nums">{count}</span>}
+      </h2>
       {children}
     </section>
   );
 }
 
-const Hint = ({ children }: { children: React.ReactNode }) => <p className="rounded-[24px] bg-card px-5 py-4 text-[15px] text-muted">{children}</p>;
+const Hint = ({ children }: { children: React.ReactNode }) => <p className="rounded-[24px] bg-card px-5 py-4 text-[15px] break-words text-muted">{children}</p>;
 
 /** Whether a song made here matches the words typed: title, style, the thought it came from, or its lyrics. */
 function matches(song: Song, text: string): boolean {
@@ -193,24 +190,32 @@ function matches(song: Song, text: string): boolean {
 /** The songs made with AI that can be sung now, filtered as the user types. */
 function MadeWithAi({ songs, text }: { songs: ReturnType<typeof useSongs>; text: string }) {
   const typed = text.trim();
-  const create = (primary: boolean) => (
-    <LinkButton href="/app/create" variant={primary ? "primary" : "secondary"}>
-      <Plus className="size-5" aria-hidden /> Create a song
-    </LinkButton>
-  );
   const mine = (songs.data ?? []).filter((s) => !isCatalog(s) && s.status === "ready");
   const shown = mine.filter((s) => matches(s, typed));
   return (
-    <Section icon={<Sparkles className="size-5" aria-hidden />} title="Made with AI" sub="Songs you made in SongMate" count={songs.data ? shown.length : undefined}>
+    <Section title="Made with AI" count={songs.data ? shown.length : undefined}>
       {songs.error ? (
         <ErrorState error={songs.error} onRetry={songs.reload} title="Couldn't load your songs" />
       ) : songs.loading ? (
         <ListSkeleton rows={3} />
       ) : !mine.length ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] bg-card px-5 py-4">
-          <p className="text-[15px] text-muted">No songs made yet. A sentence is enough to make one.</p>
-          {create(true)}
-        </div>
+        // Nothing made yet: the way to make one, as a card like Home's.
+        <Link
+          href="/app/create"
+          className="group flex flex-col overflow-hidden rounded-[24px] bg-card p-5 transition-colors duration-150 hover:bg-card-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:p-6"
+        >
+          <span className="motion-always flex min-h-24 items-center sm:min-h-28" aria-hidden>
+            <span className="w-full">
+              <CreateArt />
+            </span>
+          </span>
+          <span className="mt-4 flex items-center justify-between gap-3">
+            <span className="text-xl leading-tight font-bold tracking-[-0.02em]">Create a song</span>
+            <span className="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-accent-ink transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden>
+              <ArrowRight className="size-5" strokeWidth={2.25} />
+            </span>
+          </span>
+        </Link>
       ) : shown.length ? (
         <>
           <ListGroup>
@@ -219,10 +224,9 @@ function MadeWithAi({ songs, text }: { songs: ReturnType<typeof useSongs>; text:
             ))}
           </ListGroup>
           {!typed && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-              <p className="text-muted">Want something new?</p>
-              {create(false)}
-            </div>
+            <LinkButton href="/app/create" variant="secondary" className="mt-4">
+              <Plus className="size-5" aria-hidden /> Create a song
+            </LinkButton>
           )}
         </>
       ) : (
@@ -278,7 +282,7 @@ function SearchField({
         className="h-14 w-full rounded-[24px] bg-card pr-14 pl-12 text-lg font-medium placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent [&::-webkit-search-cancel-button]:hidden"
       />
       {text && onClear && (
-        <button type="button" onClick={onClear} aria-label="Clear" className="absolute top-1.5 right-1.5 grid size-11 place-items-center rounded-xl text-faint transition-colors duration-150 hover:text-fg">
+        <button type="button" onClick={onClear} aria-label="Clear" className="absolute top-1.5 right-1.5 grid size-11 place-items-center rounded-full text-faint transition-colors duration-150 hover:text-fg">
           <CircleX className="size-5" strokeWidth={1.9} />
         </button>
       )}

@@ -1,13 +1,15 @@
 "use client";
 
-import { useState } from "react";
-import { Mic, Music } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import type { Song } from "@songmate/shared";
 import { useSongs, useTakes } from "@/lib/data";
 import { ErrorState } from "@/components/ApiState";
 import { useSearchOff } from "@/components/catalog/session";
+import { EmptyCard } from "@/components/songs/EmptyCard";
 import { ListGroup, ListSkeleton, SongRow, TakeRow } from "@/components/songs/SongRows";
-import { Chip, EmptyState, LinkButton, PageHeader, Segmented } from "@/components/ui";
+import { DuetArt, PitchLaneArt } from "@/components/site/art";
+import { MusicScene } from "@/components/site/MusicScene";
+import { Chip, LinkButton, PageHeader, Segmented } from "@/components/ui";
 
 type Filter = "all" | "duets" | "drafts";
 const FILTERS: { id: Filter; label: string; match: (s: Song) => boolean }[] = [
@@ -16,22 +18,15 @@ const FILTERS: { id: Filter; label: string; match: (s: Song) => boolean }[] = [
   { id: "drafts", label: "Drafts", match: (s) => s.status !== "ready" },
 ];
 
-const EMPTY: Record<Filter, { title: string; body: string }> = {
-  all: { title: "No songs yet", body: "Songs you make or find will show up here." },
-  duets: { title: "No duets yet", body: "Find a duet to sing, or make one." },
-  drafts: { title: "No drafts", body: "Songs you haven't finished show up here." },
-};
-
-/** Where song search is off, songs can be made but not found. */
-const EMPTY_WITHOUT_SEARCH: typeof EMPTY = {
-  ...EMPTY,
-  all: { title: "No songs yet", body: "Songs you make will show up here." },
-  duets: { title: "No duets yet", body: "Make one to sing with someone." },
+/** Each empty list: a few words and a fitting animation. */
+const EMPTY: Record<Filter, { title: string; art: ReactNode }> = {
+  all: { title: "No songs yet", art: <MusicScene height={112} disc="sm" notes /> },
+  duets: { title: "No duets yet", art: <DuetArt /> },
+  drafts: { title: "No drafts", art: <MusicScene height={112} disc="sm" /> },
 };
 
 export function LibraryScreen() {
   const searchOff = useSearchOff();
-  const empty = searchOff ? EMPTY_WITHOUT_SEARCH : EMPTY;
   const songsQ = useSongs();
   const takesQ = useTakes();
   const songs = songsQ.data ?? [];
@@ -72,10 +67,9 @@ export function LibraryScreen() {
                 </div>
               )}
               {shown.length === 0 ? (
-                <EmptyState
-                  icon={<Music className="size-6" />}
-                  title={empty[filter].title}
-                  body={empty[filter].body}
+                <EmptyCard
+                  art={EMPTY[filter].art}
+                  title={EMPTY[filter].title}
                   action={
                     <div className="flex flex-wrap gap-2.5">
                       {!searchOff && <LinkButton href="/app/search">Find a song</LinkButton>}
@@ -102,7 +96,7 @@ export function LibraryScreen() {
           ) : takesQ.loading || songsQ.loading ? (
             <ListSkeleton />
           ) : takes.length === 0 ? (
-            <EmptyState icon={<Mic className="size-6" />} title="No takes yet" body="Open a song and press Start singing to record your first take." />
+            <EmptyCard art={<PitchLaneArt />} title="No takes yet" />
           ) : (
             <ListGroup>
               {takes.map((t) => (

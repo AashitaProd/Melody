@@ -21,7 +21,7 @@ export function CatalogList({ rows, label, imported }: { rows: Row[]; label: str
               >
                 <CatalogThumb url={r.thumbnailUrl} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-semibold">{r.title}</span>
+                  <span className="block truncate font-semibold tracking-[-0.01em]">{r.title}</span>
                   {meta && <span className="mt-0.5 block truncate text-sm text-muted tabular-nums">{meta}</span>}
                 </span>
                 {imported?.(r.videoId) ? (
@@ -46,7 +46,7 @@ export function CatalogListSkeleton({ label }: { label: string }) {
     <Card className="divide-y divide-line" aria-busy="true" aria-label={label} role="status">
       {[0, 1, 2, 3, 4].map((i) => (
         <div key={i} className="flex items-center gap-3.5 p-3">
-          <Skeleton className="size-14" />
+          <Skeleton className="size-14 rounded-[14px]" />
           <div className="flex-1 space-y-2">
             <Skeleton className="h-4 w-2/5" />
             <Skeleton className="h-3.5 w-3/5" />

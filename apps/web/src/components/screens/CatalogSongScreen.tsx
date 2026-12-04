@@ -3,7 +3,7 @@
 import { useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Loader2, Mic, Music } from "lucide-react";
+import { ArrowLeft, Loader2, Mic } from "lucide-react";
 import type { Song } from "@songmate/shared";
 import { api, ApiError, errorMessage, type JobView } from "@/lib/api";
 import { cacheSong, catalogSongFor, keys, useSongs, useVoiceProfile } from "@/lib/data";
@@ -15,7 +15,9 @@ import { CatalogThumb } from "@/components/catalog/CatalogThumb";
 import { ImportProgress } from "@/components/catalog/ImportProgress";
 import { VersionPicker } from "@/components/catalog/VersionPicker";
 import { forgetJob, hitFor, importOnce, isSearchOff, jobFor, searchHref, useSearchOff } from "@/components/catalog/session";
-import { EmptyState, LinkButton, Notice, Skeleton } from "@/components/ui";
+import { EmptyCard } from "@/components/songs/EmptyCard";
+import { MusicScene } from "@/components/site/MusicScene";
+import { LinkButton, Notice, Skeleton } from "@/components/ui";
 
 const JOB_POLL_MS = 1000;
 const SONG_POLL_MS = 2000;
@@ -74,10 +76,9 @@ function CatalogSong({ videoId }: { videoId: string }) {
       const err = failure ?? new Error(song ? IMPORT_FAILED : GONE);
       if (isSearchOff(err))
         return (
-          <EmptyState
-            icon={<Music className="size-6" />}
+          <EmptyCard
+            art={<MusicScene height={112} disc="sm" />}
             title="This song isn't available here"
-            body="Pick another one to sing, or make your own."
             action={
               <div className="flex flex-wrap gap-2.5">
                 <LinkButton href="/app/search">Pick a song</LinkButton>
@@ -113,7 +114,7 @@ function CatalogSong({ videoId }: { videoId: string }) {
         </>
       );
     return (
-      <div role="status" className="flex items-center gap-3 py-6 text-muted">
+      <div role="status" className="flex min-h-11 items-center gap-3 py-6 text-muted">
         <Loader2 className="size-5 animate-spin text-accent" aria-hidden /> Getting the song…
       </div>
     );
@@ -124,21 +125,21 @@ function CatalogSong({ videoId }: { videoId: string }) {
   const artist = song ? song.catalog?.artist : hit?.artist;
   return (
     <div className="animate-fade-up">
-      <Link href={searchHref()} className="-ml-2 inline-flex h-11 items-center gap-1.5 rounded-xl px-2 text-sm text-muted transition-colors duration-150 hover:text-fg">
+      <Link href={searchHref()} className="-ml-2 inline-flex h-11 items-center gap-1.5 rounded-full px-2 text-sm font-medium text-muted transition-colors duration-150 hover:text-fg">
         <ArrowLeft className="size-4" /> {searchOff ? "Songs" : "Search"}
       </Link>
       <div className="mt-2 grid gap-7 lg:grid-cols-2 lg:gap-12">
         <header>
           <CatalogThumb url={song?.catalog?.thumbnailUrl ?? hit?.thumbnailUrl} wide />
           {title ? (
-            <h1 className="mt-5 text-[1.75rem] leading-[1.15] font-bold tracking-[-0.03em]">{title}</h1>
+            <h1 className="mt-5 text-[2rem] leading-[1.1] font-bold tracking-[-0.03em] break-words sm:text-[2.5rem]">{title}</h1>
           ) : (
             <>
               <h1 className="sr-only">Sing this song</h1>
               {!failure && <Skeleton className="mt-5 h-8 w-3/5" />}
             </>
           )}
-          {artist && <p className="mt-1 text-muted">{artist}</p>}
+          {artist && <p className="mt-1 text-lg font-medium text-accent">{artist}</p>}
         </header>
         <div>{body()}</div>
       </div>
@@ -220,11 +221,11 @@ function Ready({ song }: { song: Song }) {
   const version = versions.find((v) => v.id === picked) ?? defaultVersion(song, profile);
   return (
     <section>
-      <h2 id={heading} className="mb-3 text-xl font-semibold tracking-tight">
+      <h2 id={heading} className="mb-3 text-xl font-bold tracking-[-0.02em]">
         Choose your version
       </h2>
       <VersionPicker versions={versions} value={version.id} onChange={setPicked} labelledBy={heading} />
-      {song.lines.length === 0 && <Notice className="mt-3">No synced lyrics for this one yet. You can still sing along to the music.</Notice>}
+      {song.lines.length === 0 && <Notice className="mt-3">No synced lyrics yet. You can still sing along.</Notice>}
       <LinkButton href={singHref(song, version.choice, version.transpose)} size="lg" className="mt-5 w-full">
         <Mic className="size-5" /> Start singing
       </LinkButton>
