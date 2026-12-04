@@ -1,8 +1,8 @@
 import pg from 'pg';
-import type { Exercise, LyricLine, Song, TakeScore, VoiceProfile } from '../shared.ts';
+import type { ArchivedFilter, Exercise, Generation, Idea, LyricLine, Shayari, Song, TakeScore, VoiceProfile } from '../shared.ts';
 import type { Job } from '../jobs.ts';
-import { EmailTakenError } from '../repo.ts';
-import type { DraftSongResult, Repo, StoredTake, User, UserWithSecret } from '../repo.ts';
+import { checkIdeaSave, EmailTakenError, GUEST_USER_ID, withShayariDefaults } from '../repo.ts';
+import type { DraftSongResult, GenerationQuery, Repo, SaveIdeaResult, StoredTake, StoredToolRun, User, UserWithSecret } from '../repo.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from '../billing.ts';
 
 // Return `date` columns as 'YYYY-MM-DD' strings instead of local-midnight Date objects.
@@ -68,6 +68,8 @@ function toSong(r: Row, lines: Row[]): Song {
     createdAt: iso(r.created_at),
     coverGradient: [r.cover_gradient[0], r.cover_gradient[1]],
     status: r.status,
+    archived: r.archived ?? false,
+    picture: r.picture ?? null,
     lines: lines.map(
       (l): LyricLine => ({ id: l.id, section: l.section, text: l.text, part: l.part, startMs: l.start_ms, endMs: l.end_ms, notes: l.notes }),
     ),
@@ -82,6 +84,23 @@ function toTake(r: Row): StoredTake {
   if (r.score) t.score = r.score as TakeScore;
   if (r.audio_url) t.audioUrl = r.audio_url;
   return t;
+}
+
+function toIdea(r: Row): Idea {
+  return { id: r.id, form: r.form, songId: r.song_id, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) };
+}
+
+function toShayari(r: Row): Shayari {
+  return withShayariDefaults({ ...(r.data as Omit<Shayari, 'id' | 'songId' | 'createdAt' | 'updatedAt'>), id: r.id, songId: r.song_id, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) });
+}
+
+function toGeneration(r: Row): Generation {
+  return { id: r.id, kind: r.kind, prompt: r.prompt, output: r.output, songId: r.song_id, archived: r.archived, createdAt: iso(r.created_at) };
+}
+
+/** SQL condition on a boolean `archived` expression for a list asked for with `filter`. */
+function archivedWhere(filter: ArchivedFilter, expr: string): string {
+  return filter === 'include' ? 'true' : filter === 'only' ? expr : `not ${expr}`;
 }
 
 function toExercise(r: Row): Exercise {
@@ -106,6 +125,26 @@ function toJob(r: Row): Job {
   };
   if (r.error) j.error = r.error;
   return j;
+}
+
+function toToolRun(r: Row): StoredToolRun {
+  const run: StoredToolRun = {
+    id: r.id,
+    userId: r.user_id,
+    tool: r.tool,
+    source: r.source,
+    params: r.params,
+    status: r.status,
+    progress: r.progress,
+    step: r.step,
+    outputs: r.outputs,
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+  };
+  if (r.error) run.error = r.error;
+  if (r.info) run.info = r.info;
+  if (r.song_id) run.songId = r.song_id;
+  return run;
 }
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(n)));
@@ -155,6 +194,40 @@ export class PgRepo implements Repo {
       if ((err as { code?: string }).code === '23505') throw new EmailTakenError();
       throw err;
     }
+  }
+
+  async createGuest() {
+    const { rows } = await this.pool.query("insert into users (display_name, is_guest) values ('Guest', true) returning *");
+    const { passwordHash: _, ...user } = toUser(rows[0]);
+    return user;
+  }
+
+  async upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }) {
+    try {
+      const { rows } = await this.pool.query(
+        'update users set email = $2, password_hash = $3, display_name = $4, is_guest = false where id = $1 and is_guest and id <> $5 returning *',
+        [userId, input.email, input.passwordHash, input.displayName, GUEST_USER_ID],
+      );
+      if (!rows[0]) return undefined;
+      const { passwordHash: _, ...user } = toUser(rows[0]);
+      return user;
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') throw new EmailTakenError();
+      throw err;
+    }
+  }
+
+  async touchUser(userId: string) {
+    await this.pool.query("update users set last_seen_at = now() where id = $1 and last_seen_at < now() - interval '1 minute'", [userId]);
+  }
+
+  async staleGuests(before: Date, limit: number) {
+    const { rows } = await this.pool.query('select id from users where is_guest and id <> $1 and last_seen_at < $2 order by last_seen_at limit $3', [GUEST_USER_ID, before, limit]);
+    return rows.map((r) => r.id as string);
+  }
+
+  async deleteUser(userId: string) {
+    await this.pool.query('delete from users where id = $1', [userId]);
   }
 
   async createSession(tokenHash: string, userId: string, expiresAt: Date) {
@@ -225,8 +298,22 @@ export class PgRepo implements Repo {
     return rows.map((r) => toSong(r, bySong.get(r.id) ?? []));
   }
 
-  listSongs(userId: string) {
-    return this.loadSongs(this.pool, 'user_id = $1', [userId]);
+  listSongs(userId: string, archived: ArchivedFilter = 'include') {
+    return this.loadSongs(this.pool, `user_id = $1 and ${archivedWhere(archived, 'archived')}`, [userId]);
+  }
+
+  async setSongArchived(userId: string, id: string, archived: boolean) {
+    const { rowCount } = await this.pool.query('update songs set archived = $3 where user_id = $1 and id = $2', [userId, id, archived]);
+    return rowCount ? this.getSong(userId, id) : undefined;
+  }
+
+  async setSongPicture(userId: string, id: string, picture: Record<string, unknown> | null) {
+    const { rowCount } = await this.pool.query('update songs set picture = $3 where user_id = $1 and id = $2', [
+      userId,
+      id,
+      picture === null ? null : JSON.stringify(picture),
+    ]);
+    return rowCount ? this.getSong(userId, id) : undefined;
   }
 
   async getSong(userId: string, id: string) {
@@ -275,8 +362,8 @@ export class PgRepo implements Repo {
     const { rowCount } = await c.query(
       `insert into songs (id, user_id, title, thoughts, mood, genre, language, bpm, key, duration_ms, is_duet, status, cover_gradient,
                           audio_instrumental, audio_male_vocal, audio_female_vocal, audio_full, created_at, rhythm, light,
-                          source, catalog, instruments, own_voice)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+                          source, catalog, instruments, own_voice, archived, picture)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
        on conflict (id) do update set
          title = excluded.title, thoughts = excluded.thoughts, mood = excluded.mood, genre = excluded.genre,
          language = excluded.language, bpm = excluded.bpm, key = excluded.key, duration_ms = excluded.duration_ms,
@@ -285,6 +372,7 @@ export class PgRepo implements Repo {
          audio_female_vocal = excluded.audio_female_vocal, audio_full = excluded.audio_full,
          rhythm = excluded.rhythm, light = excluded.light, source = excluded.source, catalog = excluded.catalog,
          instruments = excluded.instruments, own_voice = excluded.own_voice
+       -- archived and picture keep what is stored: only setSongArchived / setSongPicture change them.
        where songs.user_id = excluded.user_id`,
       [
         song.id,
@@ -311,6 +399,8 @@ export class PgRepo implements Repo {
         song.catalog ? JSON.stringify(song.catalog) : null,
         song.instruments ?? [],
         song.ownVoice ?? false,
+        song.archived ?? false,
+        song.picture ? JSON.stringify(song.picture) : null,
       ],
     );
     if (!rowCount) throw new Error(`Song ${song.id} belongs to another user.`);
@@ -384,6 +474,111 @@ export class PgRepo implements Repo {
     return toTake(rows[0]);
   }
 
+  // ---------- ideas ----------
+
+  async listIdeas(userId: string) {
+    const { rows } = await this.pool.query('select * from ideas where user_id = $1 order by updated_at desc', [userId]);
+    return rows.map(toIdea);
+  }
+
+  saveIdea(userId: string, idea: Idea, base: string | null): Promise<SaveIdeaResult> {
+    return this.tx(async (c) => {
+      const values = [userId, idea.id, JSON.stringify(idea.form), idea.songId, idea.updatedAt];
+      if (base === null) {
+        const { rows } = await c.query(
+          `insert into ideas (user_id, id, form, song_id, updated_at, created_at) values ($1, $2, $3, $4, $5, $6)
+           on conflict do nothing returning *`,
+          [...values, idea.createdAt],
+        );
+        if (rows[0]) return { status: 'saved', idea: toIdea(rows[0]) };
+      }
+      // Locked, so two devices saving at once are checked one after the other.
+      const { rows } = await c.query('select * from ideas where user_id = $1 and id = $2 for update', [userId, idea.id]);
+      const stored = rows[0] ? toIdea(rows[0]) : null;
+      // Deleted between the insert and the select: refuse, like any other change made elsewhere.
+      if (!stored) return { status: 'conflict', current: null };
+      const check = checkIdeaSave(stored, idea, base);
+      if (check === 'conflict') return { status: 'conflict', current: stored };
+      if (check === 'repeat') return { status: 'saved', idea: stored };
+      const saved = await c.query('update ideas set form = $3, song_id = $4, updated_at = $5 where user_id = $1 and id = $2 returning *', values);
+      return { status: 'saved', idea: toIdea(saved.rows[0]) };
+    });
+  }
+
+  async deleteIdea(userId: string, id: string) {
+    await this.pool.query('delete from ideas where user_id = $1 and id = $2', [userId, id]);
+  }
+
+  // ---------- shayari ----------
+
+  async listShayari(userId: string, archived: ArchivedFilter = 'include') {
+    const flag = "coalesce((data->>'archived')::boolean, false)";
+    const { rows } = await this.pool.query(`select * from shayari where user_id = $1 and ${archivedWhere(archived, flag)} order by updated_at desc`, [userId]);
+    return rows.map(toShayari);
+  }
+
+  async getShayari(userId: string, id: string) {
+    const { rows } = await this.pool.query('select * from shayari where user_id = $1 and id = $2', [userId, id]);
+    return rows[0] ? toShayari(rows[0]) : undefined;
+  }
+
+  async saveShayari(userId: string, shayari: Shayari) {
+    const { id, songId, createdAt, updatedAt, ...data } = shayari;
+    const { rows } = await this.pool.query(
+      `insert into shayari (user_id, id, data, song_id, created_at, updated_at) values ($1, $2, $3, $4, $5, $6)
+       on conflict (user_id, id) do update set data = excluded.data, song_id = excluded.song_id, updated_at = excluded.updated_at
+       returning *`,
+      [userId, id, JSON.stringify(data), songId, createdAt, updatedAt],
+    );
+    return toShayari(rows[0]);
+  }
+
+  async deleteShayari(userId: string, id: string) {
+    await this.pool.query('delete from shayari where user_id = $1 and id = $2', [userId, id]);
+  }
+
+  // data is json (not jsonb), so the flag is changed here rather than in SQL.
+  setShayariArchived(userId: string, id: string, archived: boolean) {
+    return this.tx(async (c) => {
+      const { rows } = await c.query('select data from shayari where user_id = $1 and id = $2 for update', [userId, id]);
+      if (!rows[0]) return undefined;
+      const { rows: saved } = await c.query('update shayari set data = $3 where user_id = $1 and id = $2 returning *', [
+        userId,
+        id,
+        JSON.stringify({ ...rows[0].data, archived }),
+      ]);
+      return toShayari(saved[0]);
+    });
+  }
+
+  // ---------- generations (history) ----------
+
+  async addGeneration(userId: string, g: Generation) {
+    await this.pool.query(
+      'insert into generations (user_id, id, kind, prompt, output, song_id, archived, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [userId, g.id, g.kind, JSON.stringify(g.prompt), JSON.stringify(g.output ?? null), g.songId, g.archived, g.createdAt],
+    );
+  }
+
+  async listGenerations(userId: string, q: GenerationQuery) {
+    const { rows } = await this.pool.query(
+      `select * from generations
+       where user_id = $1 and ($2::text is null or kind = $2) and ($3::timestamptz is null or created_at < $3) and ${archivedWhere(q.archived, 'archived')}
+       order by created_at desc, id desc limit $4`,
+      [userId, q.kind ?? null, q.before ?? null, q.limit],
+    );
+    return rows.map(toGeneration);
+  }
+
+  async linkGenerationSong(userId: string, id: string, songId: string) {
+    await this.pool.query('update generations set song_id = $3 where user_id = $1 and id = $2 and song_id is null', [userId, id, songId]);
+  }
+
+  async setGenerationArchived(userId: string, id: string, archived: boolean) {
+    const { rows } = await this.pool.query('update generations set archived = $3 where user_id = $1 and id = $2 returning *', [userId, id, archived]);
+    return rows[0] ? toGeneration(rows[0]) : undefined;
+  }
+
   // ---------- exercises ----------
 
   async listExercises(userId: string, date: string) {
@@ -444,5 +639,52 @@ export class PgRepo implements Repo {
   async activeJobForSong(songId: string) {
     const { rows } = await this.pool.query(`select * from jobs where song_id = $1 and status in ('queued', 'running') limit 1`, [songId]);
     return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  // ---------- tool runs ----------
+
+  async listToolRuns(userId: string, limit = 100) {
+    const { rows } = await this.pool.query('select * from tool_runs where user_id = $1 order by created_at desc limit $2', [userId, limit]);
+    return rows.map(toToolRun);
+  }
+
+  async getToolRun(userId: string, id: string) {
+    const { rows } = await this.pool.query('select * from tool_runs where user_id = $1 and id = $2', [userId, id]);
+    return rows[0] ? toToolRun(rows[0]) : undefined;
+  }
+
+  async createToolRun(r: StoredToolRun) {
+    await this.pool.query(
+      `insert into tool_runs (id, user_id, tool, source, params, status, progress, step, error, outputs, info, song_id, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [
+        r.id,
+        r.userId,
+        r.tool,
+        JSON.stringify(r.source),
+        JSON.stringify(r.params),
+        r.status,
+        clamp(r.progress, 0, 100),
+        r.step,
+        r.error ?? null,
+        JSON.stringify(r.outputs),
+        r.info ? JSON.stringify(r.info) : null,
+        r.songId ?? null,
+        r.createdAt,
+        r.updatedAt,
+      ],
+    );
+  }
+
+  async updateToolRun(r: StoredToolRun) {
+    const { rowCount } = await this.pool.query(
+      `update tool_runs set status = $2, progress = $3, step = $4, error = $5, outputs = $6, info = $7, song_id = $8, updated_at = $9, params = $10 where id = $1`,
+      [r.id, r.status, clamp(r.progress, 0, 100), r.step, r.error ?? null, JSON.stringify(r.outputs), r.info ? JSON.stringify(r.info) : null, r.songId ?? null, r.updatedAt, JSON.stringify(r.params)],
+    );
+    return rowCount === 1;
+  }
+
+  async deleteToolRun(userId: string, id: string) {
+    await this.pool.query('delete from tool_runs where user_id = $1 and id = $2', [userId, id]);
   }
 }

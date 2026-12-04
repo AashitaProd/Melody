@@ -1,7 +1,7 @@
 /** Zod request schemas. Shapes mirror the @songmate/shared types so clients can send them as-is. */
 import { z } from 'zod';
-import { GENRES, INSTRUMENTS, LANGUAGES, MOODS, RHYTHMS } from './shared.ts';
-import type { CreateSongInput, PitchSample, SongLyrics, SuggestLyricsInput, VoiceProfile } from './shared.ts';
+import { GENRES, INSTRUMENTS, LANGUAGES, MOODS, RHYTHMS, SHAYARI_LANGUAGES, SHAYARI_LIMITS, SHAYARI_STYLES, SHAYARI_THEMES } from './shared.ts';
+import type { ArchivedFilter, CreateSongInput, PitchSample, SaveShayariInput, SongLyrics, SuggestLyricsInput, SuggestShayariInput, VoiceProfile } from './shared.ts';
 
 export const PartSchema = z.enum(['male', 'female', 'both']);
 export const SingChoiceSchema = z.enum(['male', 'female', 'both', 'solo']);
@@ -44,8 +44,91 @@ export const SuggestLyricsBodySchema = z.object({
   genre: z.enum(GENRES),
   language: z.enum(LANGUAGES),
   isDuet: z.boolean(),
-  count: z.number().int().min(4).max(5).default(4),
+  count: z.number().int().min(2).max(5).default(4),
+  /** The song the lyrics are for, if any: kept with the suggestion in the history. */
+  songId: z.string().regex(/^[\w-]{1,100}$/).nullish(),
 }) satisfies z.ZodType<SuggestLyricsInput>;
+
+/** An idea's id, made by the client. Lower case, as Postgres returns it. */
+export const IdeaIdSchema = z.uuid().transform((id) => id.toLowerCase());
+
+/** A time in the one format the server sends back (UTC, milliseconds), so times compare as text. */
+const instant = z.iso.datetime({ offset: true }).transform((t) => new Date(t).toISOString());
+
+/** PUT /api/ideas/:id */
+export const SaveIdeaBodySchema = z
+  .object({
+    form: z.record(z.string(), z.unknown()),
+    songId: z.string().regex(/^[\w-]{1,100}$/).nullable(),
+    createdAt: instant,
+    updatedAt: instant,
+    /** The `updatedAt` this client last synced; null when the server has never had the idea. */
+    baseUpdatedAt: instant.nullable(),
+  })
+  // Each version needs its own time, or another device could not tell that the idea changed.
+  .refine((b) => b.baseUpdatedAt === null || b.updatedAt > b.baseUpdatedAt, { path: ['updatedAt'], message: 'Must be later than baseUpdatedAt.' });
+
+// ---------- shayari ----------
+
+const shayariLength = z.union([z.literal(2), z.literal(4), z.literal(6), z.literal(8)]);
+const penName = z.string().trim().max(SHAYARI_LIMITS.penNameMax).default('');
+
+/** POST /api/shayari/suggest */
+export const SuggestShayariBodySchema = z.object({
+  thoughts: z.string().trim().min(SHAYARI_LIMITS.thoughtsMin, 'Tell us a little more (at least 3 characters).').max(SHAYARI_LIMITS.thoughtsMax),
+  lines: shayariLength,
+  theme: z.enum(SHAYARI_THEMES).default('auto'),
+  style: z.enum(SHAYARI_STYLES).default('simple'),
+  language: z.enum(SHAYARI_LANGUAGES).default('hindi'),
+  ghazal: z.boolean().default(false),
+  penName,
+  count: z.number().int().min(1).max(4).default(3),
+}) satisfies z.ZodType<SuggestShayariInput>;
+
+/** A shayari's id, made by the client. Lower case, as Postgres returns it. */
+export const ShayariIdSchema = z.uuid().transform((id) => id.toLowerCase());
+
+/** PUT /api/shayari/:id */
+export const SaveShayariBodySchema = z.object({
+  title: z.string().trim().max(SHAYARI_LIMITS.titleMax),
+  lines: z.array(z.string().trim().min(1).max(SHAYARI_LIMITS.lineMax)).min(1, 'Write at least one line.').max(SHAYARI_LIMITS.linesMax),
+  glossary: z
+    .array(z.object({ word: z.string().trim().min(1).max(60), meaning: z.string().trim().min(1).max(160) }))
+    .max(SHAYARI_LIMITS.glossMax)
+    .default([]),
+  thoughts: z.string().trim().max(SHAYARI_LIMITS.thoughtsMax).default(''),
+  theme: z.enum(SHAYARI_THEMES),
+  style: z.enum(SHAYARI_STYLES),
+  language: z.enum(SHAYARI_LANGUAGES),
+  ghazal: z.boolean().default(false),
+  penName,
+  highlights: z.array(z.string().trim().min(1).max(SHAYARI_LIMITS.highlightMax)).max(SHAYARI_LIMITS.highlightsMax).default([]),
+  design: z.record(z.string(), z.unknown()).default({}),
+  songId: z.string().regex(/^[\w-]{1,100}$/).nullable().default(null),
+  /** Left out: the stored value, or 'final' / not archived for a new one. */
+  status: z.enum(['draft', 'final']).optional(),
+  archived: z.boolean().optional(),
+}) satisfies z.ZodType<SaveShayariInput, unknown>;
+
+/** PUT /api/songs/:id/archive, /api/shayari/:id/archive, /api/history/:id/archive */
+export const ArchiveBodySchema = z.object({ archived: z.boolean() });
+
+/** `?archived=` on GET /api/songs, /api/shayari, /api/history. Left out: archived ones are left out. */
+export const ArchivedQuerySchema = z.enum(['exclude', 'include', 'only']).default('exclude') satisfies z.ZodType<ArchivedFilter, unknown>;
+
+/** PUT /api/songs/:id/picture: the client's own design (size checked by the route), or null to clear it. */
+export const SongPictureBodySchema = z.object({ picture: z.record(z.string(), z.unknown()).nullable() });
+
+/** A generation's id (made by the server). Lower case, as Postgres returns it. */
+export const GenerationIdSchema = z.uuid().transform((id) => id.toLowerCase());
+
+/** GET /api/history */
+export const HistoryQuerySchema = z.object({
+  kind: z.enum(['lyrics', 'shayari']).optional(),
+  archived: ArchivedQuerySchema,
+  /** Only generations made before this time (the createdAt of the last one on the previous page). */
+  before: instant.optional(),
+});
 
 /** GET /api/catalog/search?q= */
 export const CatalogSearchQuerySchema = z.object({ q: z.string().trim().min(2).max(120) });
@@ -72,7 +155,11 @@ export const VoiceProfileSchema = z
     message: 'low notes must not be above high notes',
   }) satisfies z.ZodType<VoiceProfile>;
 
-export const DraftSongBodySchema = CreateSongInputSchema.extend({ voiceProfile: VoiceProfileSchema.optional() });
+export const DraftSongBodySchema = CreateSongInputSchema.extend({
+  voiceProfile: VoiceProfileSchema.optional(),
+  /** The lyric suggestion (POST /api/songs/suggest's generationId) the song was made from, so History can open the song. */
+  generationId: z.uuid().transform((id) => id.toLowerCase()).optional(),
+});
 
 export const RegenerateSectionBodySchema = z.object({
   section: SectionKindSchema,

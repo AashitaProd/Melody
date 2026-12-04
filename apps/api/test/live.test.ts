@@ -90,7 +90,7 @@ test('live draft: sends the right request and builds the Song from structured ou
   assert.equal(req.body.messages[0].role, 'user', 'no assistant prefill');
   assert.match(req.body.messages[0].content, /<thoughts>\nLate night drives/);
   assert.match(req.body.messages[0].content, /Hinglish/);
-  assert.match(req.body.system, /6–10 syllables/);
+  assert.match(req.body.system, /mukhda = "chorus", antara = "verse"/);
 });
 
 test('live draft: solo forces "both", an invalid key falls back', async () => {

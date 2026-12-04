@@ -69,7 +69,7 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
     <div className="grid min-h-dvh lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
       {/* Left: what an account keeps (wide screens only) */}
       <aside className="hidden flex-col justify-between bg-card px-10 py-8 lg:flex xl:px-14">
-        <Logo />
+        <Logo byline />
         <div className="max-w-sm">
           <h2 className="text-4xl leading-[1.08] font-bold tracking-[-0.03em] text-balance">Your songs and takes on any device.</h2>
           <ul className="mt-8 space-y-3.5">
@@ -89,7 +89,7 @@ export function AuthScreen({ initialMode, next }: { initialMode: Mode; next?: st
       <div className="flex flex-col">
         <header className="flex items-center justify-between gap-4 px-4 py-5 sm:px-8">
           <span className="lg:invisible">
-            <Logo />
+            <Logo byline />
           </span>
           <div className="flex items-center gap-2 sm:gap-4">
             <Link href="/app" className="inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm text-muted transition-colors hover:text-fg">

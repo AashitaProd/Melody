@@ -120,13 +120,31 @@ SingVersion defaultVersionFor(Song song, VoiceProfile? profile) {
   return versions.firstWhere((v) => v.voice == mine, orElse: () => versions.first);
 }
 
+/// What you and the song sing, worded for a song made in SongMate (the
+/// partner is SongMate's voice, not an original singer).
+String songMateVersionCaption(SingVersion v) => switch (v.choice) {
+  SingChoice.male => 'You sing his lines, your partner sings hers',
+  SingChoice.female => 'You sing her lines, your partner sings his',
+  SingChoice.both => 'You sing every line',
+  SingChoice.solo => v.original ? 'Original key' : v.caption,
+};
+
 /// A list of [SingVersion] cards; the selected one has an accent border.
 class VersionPicker extends StatelessWidget {
-  const VersionPicker({super.key, required this.versions, required this.selected, required this.onChanged});
+  const VersionPicker({
+    super.key,
+    required this.versions,
+    required this.selected,
+    required this.onChanged,
+    this.captionOf,
+  });
 
   final List<SingVersion> versions;
   final SingVersion selected;
   final ValueChanged<SingVersion> onChanged;
+
+  /// The line under each label; defaults to [SingVersion.caption].
+  final String Function(SingVersion)? captionOf;
 
   @override
   Widget build(BuildContext context) {
@@ -138,6 +156,7 @@ class VersionPicker extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: AppSpacing.sm),
             child: _VersionCard(
               version: v,
+              caption: captionOf?.call(v) ?? v.caption,
               selected: v.choice == selected.choice && v.transpose == selected.transpose,
               onTap: () => onChanged(v),
             ),
@@ -148,9 +167,10 @@ class VersionPicker extends StatelessWidget {
 }
 
 class _VersionCard extends StatelessWidget {
-  const _VersionCard({required this.version, required this.selected, required this.onTap});
+  const _VersionCard({required this.version, required this.caption, required this.selected, required this.onTap});
 
   final SingVersion version;
+  final String caption;
   final bool selected;
   final VoidCallback onTap;
 
@@ -194,7 +214,7 @@ class _VersionCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 2),
-                  Text(version.caption, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                  Text(caption, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
                 ],
               ),
             ),

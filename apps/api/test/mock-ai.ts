@@ -1,0 +1,120 @@
+/** Test double for the AI: ready-made lyrics, no network. Never used by the server (it writes lyrics with the AI or returns an error). */
+import { firstBlock } from '../src/ai/service.ts';
+import type { AiService, LyricsDraft, RawLine } from '../src/ai/service.ts';
+import type { TrickySpotInfo } from '../src/ai/prompts.ts';
+import { rulePlan } from '../src/coach.ts';
+import { buildLines, newSong, relayoutSong } from '../src/shared.ts';
+import type { CreateSongInput, Exercise, Part, SectionKind, ShayariText, Song, SongLyrics, SuggestLyricsInput, SuggestShayariInput, Take, VoiceProfile } from '../src/shared.ts';
+import { SAMPLE_LYRICS } from './sample-lyrics.ts';
+
+const STOP = new Set(['with', 'that', 'this', 'from', 'about', 'when', 'have', 'been', 'after', 'since', 'still', 'they', 'them', 'were', 'what', 'mein', 'hain']);
+
+function titleFrom(thoughts: string): string {
+  const words = thoughts
+    .replace(/[^\p{L}\s]/gu, '')
+    .split(/\s+/)
+    .filter((w) => w.length > 3 && !STOP.has(w.toLowerCase()))
+    .slice(0, 3);
+  if (words.length === 0) return 'Untitled Song';
+  return words.map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+}
+
+function draftLines(language: CreateSongInput['language'], topic: string): string[] {
+  switch (language) {
+    case 'hindi':
+      return ['Dil mein chhupi hai ik kahaani', 'Thodi nayi, thodi purani', 'Maine bhi sun li woh ankahi', 'Jo baat hothon pe thi ruki', 'Yeh geet hai apna, gaao zara', 'Dil ko dil se milao zara', 'Jo bhi ho, main yahin rahun', 'Har saal yehi geet kahun'];
+    case 'hinglish':
+      return ['Dil mein playing hai ek song', 'Tere bina sab lage wrong', 'Feel mujhe bhi hota hai', 'Dil yeh kahan ab sota hai', 'This is our song, gaao zara', 'Heart se heart milao zara', 'Jo bhi ho, I will be here', 'Gaate rahenge year after year'];
+    case 'punjabi':
+      return ['Dil vich lukki ik kahani', 'Thodi navi, thodi purani', 'Main vi sun layi gall anjaani', 'Bullan te jo si ruk jaani', 'Eh geet hai saada, gaa lo yaar', 'Dil nu dil naal laa lo yaar', 'Jo vi hove, main naal rahaan', 'Har saal eho geet kahaan'];
+    default:
+      return [`I keep on thinking of ${topic}`, 'Every little moment plays again inside my head', 'I feel it too, the words we never said', 'Holding on to every colour, every thread', 'This is our song, sing it out loud', 'Hearts on the beat above the crowd', 'Whatever comes, I will be here', 'And I will sing it year after year'];
+  }
+}
+
+/** A draft with ready-made lines. */
+export function draftSong(input: CreateSongInput): Song {
+  const base = newSong(input);
+  const topic = input.thoughts.trim().split(/[.,!?\n]/)[0].slice(0, 48) || 'this feeling';
+  const [m, f]: [Part, Part] = input.isDuet ? ['male', 'female'] : ['both', 'both'];
+  const parts: Part[] = [m, m, f, f, 'both', 'both', m, f];
+  const raw: RawLine[] = draftLines(input.language, topic.toLowerCase()).map((text, i) => ({ section: i < 4 ? 'verse' : 'chorus', part: parts[i], text }));
+  return relayoutSong({ ...base, title: titleFrom(input.thoughts), lines: buildLines(base.id, raw, base.bpm) });
+}
+
+const SHAYARI_BANK: Record<SuggestShayariInput['language'], { title: string; lines: string[]; gloss: { word: string; meaning: string } }> = {
+  hindi: {
+    title: 'इंतज़ार',
+    lines: ['शाम ढली तो तेरी याद का दिया जला', 'चाय ठंडी हुई और इंतज़ार चला', 'ख़त अधूरा रहा मेज़ पर रात भर', 'चाँद छत पर रुका जैसे तेरी ख़बर'],
+    gloss: { word: 'इंतज़ार', meaning: 'राह देखना' },
+  },
+  urdu: {
+    title: 'انتظار',
+    lines: ['شام ڈھلی تو تیری یاد کا دیا جلا', 'چائے ٹھنڈی ہوئی اور انتظار چلا', 'خط ادھورا رہا میز پر رات بھر', 'چاند چھت پر رکا جیسے تیری خبر'],
+    gloss: { word: 'انتظار', meaning: 'राह देखना' },
+  },
+  roman: {
+    title: 'Intezaar',
+    lines: ['Shaam dhali to teri yaad ka diya jala', 'Chai thandi hui aur intezaar chala', 'Khat adhoora raha mez par raat bhar', 'Chaand chhat par ruka jaise teri khabar'],
+    gloss: { word: 'intezaar', meaning: 'waiting' },
+  },
+  english: {
+    title: 'Waiting',
+    lines: ['The evening fell, your memory lit a lamp', 'The tea went cold, the waiting kept its camp', 'A letter lay unfinished through the night', 'The moon stayed on the roof, as if your light'],
+    gloss: { word: 'camp', meaning: 'stay' },
+  },
+};
+
+export class MockAi implements AiService {
+  readonly mode = 'mock' as const;
+
+  async writeSong(input: CreateSongInput): Promise<LyricsDraft> {
+    const base = draftSong(input);
+    return { title: base.title, key: null, lines: base.lines.map(({ section, text, part }) => ({ section, text, part })) };
+  }
+
+  async suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]> {
+    const topic = (input.thoughts.trim().split(/[.,!?\n]/)[0].slice(0, 40) || 'this feeling').toLowerCase();
+    const base = draftSong({ ...input, tempo: 'medium' }).title;
+    const [m, f]: [Part, Part] = input.isDuet ? ['male', 'female'] : ['both', 'both'];
+    // One template per angle: own title, own hook, own verses, so the takes read as different songs.
+    return SAMPLE_LYRICS[input.language].takes.slice(0, input.count).map((t) => ({
+      title: t.title(base),
+      lines: [
+        ...t.verse1(topic).map((text, i) => ({ section: 'verse' as const, part: i < 2 ? m : f, text })),
+        ...t.chorus.map((text, i) => ({ section: 'chorus' as const, part: i < 2 ? ('both' as const) : i === 2 ? m : f, text })),
+        ...t.verse2.map((text, i) => ({ section: 'verse' as const, part: i < 2 ? f : m, text })),
+        ...t.chorus.map((text) => ({ section: 'chorus' as const, part: 'both' as const, text })),
+      ],
+    }));
+  }
+
+  async suggestShayari(input: SuggestShayariInput & { count: number }): Promise<ShayariText[]> {
+    const bank = SHAYARI_BANK[input.language];
+    return Array.from({ length: input.count }, (_, take) => {
+      const lines = Array.from({ length: input.lines }, (_, i) => bank.lines[(i + take) % bank.lines.length] + (input.penName && i === input.lines - 1 ? ` — ${input.penName}` : ''));
+      // The word the take turns on, as written in its lines.
+      const special = lines.some((l) => l.includes(bank.gloss.word)) ? bank.gloss.word : lines[0].split(' ').at(-1)!;
+      return { title: `${bank.title} ${take + 1}`, lines, glossary: input.style === 'classic' ? [bank.gloss] : [], highlights: [special] };
+    });
+  }
+
+  async rewriteSection(song: Song, section: SectionKind): Promise<Omit<RawLine, 'section'>[]> {
+    const block = firstBlock(song.lines, section);
+    const bank = SAMPLE_LYRICS[song.language].bank[section];
+    const current = new Set(song.lines.map((l) => l.text));
+    // Rotate through the bank, skipping lines already in the song, so repeated calls give new text.
+    const fresh = bank.filter((t) => !current.has(t));
+    const pool = fresh.length >= block.length ? fresh : bank;
+    return block.map((l, i) => ({ part: l.part, text: pool[i % pool.length] }));
+  }
+
+  async takeTips(): Promise<string[] | null> {
+    return null;
+  }
+
+  async dailyPlan(profile: VoiceProfile, takes: Take[], spots: TrickySpotInfo[], songs: Map<string, Song>): Promise<Exercise[]> {
+    return rulePlan(profile, takes, spots, songs);
+  }
+}
+

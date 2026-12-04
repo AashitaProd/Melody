@@ -9,7 +9,7 @@ import { GUEST_USER_ID, MemoryRepo } from '../src/repo.ts';
 import type { Repo } from '../src/repo.ts';
 import type { Job } from '../src/jobs.ts';
 import { JobRunner } from '../src/jobs.ts';
-import { MockAi } from '../src/ai/service.ts';
+import { MockAi } from './mock-ai.ts';
 import { MockMusicProvider } from '../src/music/mock.ts';
 import { MemoryStorage } from '../src/storage/storage.ts';
 import type { SplitAudioResult, VocalF0 } from '../src/music/split.ts';
@@ -153,7 +153,7 @@ function setup(fakes: Fakes = {}, opts: { catalog?: boolean; repo?: Repo } = {})
   };
   const importer = new CatalogImporter({ fetcher, splitter, lyrics, aligner, storage });
   const catalog = opts.catalog === false ? undefined : new YtCatalogService({ ytdlp, repo, jobs, importer });
-  const app = createApp({ repo, ai: new MockAi(), jobs, config: { aiMode: 'mock', musicProvider: 'mock' }, storage, catalog });
+  const app = createApp({ repo, ai: new MockAi(), jobs, config: { aiMode: 'off', musicProvider: 'mock' }, storage, catalog });
 
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await app.request(path, {
@@ -401,6 +401,37 @@ test('deleting the song mid-import throws the finished audio away', async () => 
   await sleep(20);
   assert.equal(storage.objects.size, 0);
   assert.equal(await repo.getSongById(json.song.id), undefined);
+});
+
+test('one library song per video: importing again follows the running job, retries a failed one in place, then refuses', async () => {
+  let release!: () => void;
+  const fakes: Fakes = { splitError: new Error('Stem split failed (HTTP 500).') };
+  const { call, waitJob, calls } = setup(fakes);
+  await call('GET', '/api/catalog/search?q=tum');
+  const first = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  assert.equal((await waitJob(first.json.jobId)).status, 'failed');
+
+  delete fakes.splitError;
+  fakes.splitGate = new Promise<void>((r) => (release = r));
+  const retry = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  assert.equal(retry.status, 201);
+  assert.equal(retry.json.song.id, first.json.song.id);
+  assert.equal(retry.json.song.createdAt, first.json.song.createdAt);
+  assert.equal(retry.json.song.status, 'generating');
+  assert.notEqual(retry.json.jobId, first.json.jobId);
+
+  while (calls.split < 2) await sleep(5);
+  const again = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  assert.equal(again.json.song.id, first.json.song.id);
+  assert.equal(again.json.jobId, retry.json.jobId);
+  release();
+  assert.equal((await waitJob(retry.json.jobId)).status, 'done');
+
+  const done = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  assert.equal(done.status, 409);
+  assert.equal(done.json.error.code, 'already_imported');
+  const mine = (await call('GET', '/api/songs')).json.filter((s: { catalog?: { videoId: string } }) => s.catalog?.videoId === SOLO_ID);
+  assert.equal(mine.length, 1);
 });
 
 /**

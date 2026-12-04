@@ -31,8 +31,13 @@ class WelcomeScreen extends StatelessWidget {
                     const SizedBox(height: AppSpacing.sm),
                     Row(
                       children: [
-                        const AppLogo(),
-                        const Spacer(),
+                        // Takes the room left by the buttons; shrinks on very narrow phones.
+                        const Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(fit: BoxFit.scaleDown, child: AppLogo(byline: true)),
+                          ),
+                        ),
                         TextButton(
                           onPressed: () => AppScope.read(context).completeOnboarding(),
                           child: const Text('Skip for now'),
@@ -48,7 +53,7 @@ class WelcomeScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: AppSpacing.lg),
                     Text(
-                      'Type a feeling. SongMate writes the song, sings the other part with you, '
+                      'Type a feeling. Melody writes the song, sings the other part with you, '
                       'and scores your pitch and timing against your own vocal range.',
                       style: context.text.bodyLarge?.copyWith(color: c.textMuted, height: 1.5),
                     ),

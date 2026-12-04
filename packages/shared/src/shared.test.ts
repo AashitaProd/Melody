@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { detectPitch } from './pitch.ts';
 import { classifyVoice, hzToMidi, midiToHz, midiToName, bestTranspose, transposeKey } from './music.ts';
 import { scoreTake } from './scoring.ts';
-import { mockSongs, draftSong } from './mock.ts';
+import { mockSongs, newSong, buildLines } from './mock.ts';
 import type { PitchSample } from './types.ts';
 
 function sine(hz: number, sr = 44100, n = 2048): Float32Array {
@@ -52,10 +52,10 @@ test('perfect take scores high, silent take scores low', () => {
   assert.ok(silent.lines.every((l) => l.verdict === 'missed'));
 });
 
-test('draft song has parts and melody', () => {
-  const s = draftSong({ thoughts: 'Summer nights with friends', mood: 'happy', genre: 'pop', language: 'english', isDuet: true, tempo: 'medium' });
-  assert.ok(s.lines.some((l) => l.part === 'male'));
-  assert.ok(s.lines.some((l) => l.part === 'female'));
-  assert.ok(s.lines.every((l) => l.notes.length >= 3));
-  assert.equal(s.title, 'Summer Nights Friends');
+test('a new song has no ready-made lyrics; the lines it is given get melody', () => {
+  const s = newSong({ thoughts: 'Summer nights with friends', mood: 'happy', genre: 'pop', language: 'english', isDuet: true, tempo: 'medium' });
+  assert.deepEqual(s.lines, []);
+  assert.equal(s.thoughts, 'Summer nights with friends');
+  const lines = buildLines(s.id, [{ section: 'verse', part: 'male', text: 'Warm streets and open skies' }], s.bpm);
+  assert.ok(lines.every((l) => l.notes.length >= 3));
 });

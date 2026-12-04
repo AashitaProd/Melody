@@ -9,8 +9,9 @@ import 'home_screen.dart';
 import 'library_screen.dart';
 import 'profile_screen.dart';
 import 'search_screen.dart';
+import 'tools/tools_screen.dart';
 
-/// Bottom-nav shell: Home, Search, Create, Library, Profile (see [AppTab]).
+/// Bottom-nav shell: Home, Search, Create, Tools, Library, Profile (see [AppTab]).
 class MainShell extends StatelessWidget {
   const MainShell({super.key});
 
@@ -18,6 +19,7 @@ class MainShell extends StatelessWidget {
     (AppTab.home, Icons.home_outlined, Icons.home_rounded, 'Home'),
     (AppTab.search, Icons.search_rounded, Icons.search_rounded, 'Search'),
     (AppTab.create, Icons.add_circle_outline_rounded, Icons.add_circle_rounded, 'Create'),
+    (AppTab.tools, Icons.tune_rounded, Icons.tune_rounded, 'Tools'),
     (AppTab.library, Icons.library_music_outlined, Icons.library_music_rounded, 'Library'),
     (AppTab.profile, Icons.person_outline_rounded, Icons.person_rounded, 'Profile'),
   ];
@@ -35,7 +37,7 @@ class MainShell extends StatelessWidget {
           bottom: false,
           child: IndexedStack(
             index: tab,
-            children: const [HomeScreen(), SearchScreen(), CreateScreen(), LibraryScreen(), ProfileScreen()],
+            children: const [HomeScreen(), SearchScreen(), CreateScreen(), ToolsScreen(), LibraryScreen(), ProfileScreen()],
           ),
         ),
         // Page-coloured bar with a hairline on top, like Apple Music's tab bar.

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCompositionPlan, composeRequest, ElevenLabsMusicProvider } from '../src/music/elevenlabs.ts';
-import { draftSong, mockSongs } from '../src/shared.ts';
+import { draftSong } from './mock-ai.ts';
+import { mockSongs } from '../src/shared.ts';
 
 const duet = draftSong({ thoughts: 'rain on the window', mood: 'calm', genre: 'lofi', language: 'english', isDuet: true, tempo: 'fast' });
 

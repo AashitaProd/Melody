@@ -24,7 +24,7 @@ class MicBlockedCard extends StatelessWidget {
           IconBadge(Icons.mic_off_rounded, color: c.warning, size: 48),
           const SizedBox(height: AppSpacing.lg),
           Text(
-            denied ? 'SongMate needs your mic' : 'Microphone not available',
+            denied ? 'Melody needs your mic' : 'Microphone not available',
             style: context.text.titleLarge,
             textAlign: TextAlign.center,
           ),

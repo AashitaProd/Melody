@@ -49,6 +49,37 @@ test('users and sessions', opts, async () => {
   assert.equal(await repo.userIdForSession('t1'), undefined);
 });
 
+test('device guests: created, upgraded once (email taken is refused), seen, swept and deleted with their rows', opts, async () => {
+  const g = await repo.createGuest();
+  assert.equal(g.isGuest, true);
+  assert.equal(g.email, null);
+  await repo.saveSong(g.id, { ...mockSongs[0]!, id: 'song-guest', lines: [] });
+  await repo.createUser({ email: 'taken@example.test', passwordHash: 'h', displayName: 'T' });
+  await assert.rejects(repo.upgradeGuest(g.id, { email: 'TAKEN@example.test', passwordHash: 'h', displayName: 'G' }), EmailTakenError);
+  assert.equal(await repo.upgradeGuest(GUEST_USER_ID, { email: 'shared@example.test', passwordHash: 'h', displayName: 'S' }), undefined);
+
+  const old = await repo.createGuest();
+  await pool.query("update users set last_seen_at = now() - interval '200 days' where id = $1", [old.id]);
+  await pool.query("update users set last_seen_at = now() - interval '300 days' where id = $1", [GUEST_USER_ID]);
+  const cutoff = new Date(Date.now() - 100 * 86_400_000);
+  assert.deepEqual(await repo.staleGuests(cutoff, 10), [old.id]);
+  await pool.query("update users set last_seen_at = now() - interval '200 days' where id = $1", [g.id]);
+  await repo.touchUser(g.id);
+  assert.deepEqual(await repo.staleGuests(cutoff, 10), [old.id], 'touched again: not stale');
+
+  const up = await repo.upgradeGuest(g.id, { email: 'g@example.test', passwordHash: 'h2', displayName: 'G' });
+  assert.equal(up?.id, g.id);
+  assert.equal(up?.isGuest, false);
+  assert.equal(await repo.upgradeGuest(g.id, { email: 'g2@example.test', passwordHash: 'h', displayName: 'G' }), undefined, 'only once');
+  assert.equal((await repo.getSong(g.id, 'song-guest'))?.id, 'song-guest');
+
+  await repo.saveSong(old.id, { ...mockSongs[0]!, id: 'song-old', lines: [] });
+  await repo.deleteUser(old.id);
+  assert.equal(await repo.getUser(old.id), undefined);
+  assert.equal(await repo.getSongById('song-old'), undefined);
+  await repo.deleteSong(g.id, 'song-guest');
+});
+
 test('songs round-trip exactly, are scoped by user, and cascade on delete', opts, async () => {
   const u = await repo.createUser({ email: 's@example.test', passwordHash: 'h', displayName: 'S' });
   const song: Song = { ...structuredClone(mockSongs[0]), audio: { full: 'http://x/full.wav', maleVocal: 'http://x/m.wav' } };
@@ -69,6 +100,35 @@ test('songs round-trip exactly, are scoped by user, and cascade on delete', opts
   assert.equal(await repo.deleteSong(GUEST_USER_ID, song.id), false);
   assert.equal(await repo.deleteSong(u.id, song.id), true);
   assert.equal(await repo.getTake(u.id, 'take-1'), undefined);
+});
+
+test('ideas: kept exactly as sent, guarded by version, scoped by user', opts, async () => {
+  const u = await repo.createUser({ email: 'i@example.test', passwordHash: 'h', displayName: 'I' });
+  const id = '6f1c1c1e-3c55-4b0e-9d3a-0a2f3b4c5d6e';
+  const at = (ms: number) => new Date(Date.UTC(2026, 11, 3) + ms).toISOString();
+  // Half an emoji and a NUL: jsonb would refuse both.
+  const idea = { id, form: { z: 'बारिश \ud83d \u0000', a: [1, { b: null }] }, songId: null, createdAt: at(0), updatedAt: at(1) };
+  assert.deepEqual(await repo.saveIdea(u.id, idea, null), { status: 'saved', idea });
+  assert.deepEqual(await repo.listIdeas(u.id), [idea]);
+  assert.deepEqual(await repo.listIdeas(GUEST_USER_ID), []);
+
+  // A repeat changes nothing; an unseen version is refused; the first createdAt stays.
+  assert.deepEqual(await repo.saveIdea(u.id, idea, null), { status: 'saved', idea });
+  assert.deepEqual(await repo.saveIdea(u.id, { ...idea, form: {}, updatedAt: at(2) }, null), { status: 'conflict', current: idea });
+  const next = { ...idea, form: { a: 2 }, songId: 'song-x', updatedAt: at(2) };
+  assert.deepEqual(await repo.saveIdea(u.id, { ...next, createdAt: at(9) }, at(1)), { status: 'saved', idea: next });
+
+  // Two devices save from the same version at once: one wins. The same for a first save.
+  const race = async (ideaId: string, base: string | null) =>
+    (await Promise.all([3, 4, 5, 6].map((n) => repo.saveIdea(u.id, { ...next, id: ideaId, form: { n }, updatedAt: at(n) }, base)))).filter((r) => r.status === 'saved').length;
+  assert.equal(await race(id, at(2)), 1);
+  assert.equal(await race(id.replace('6f', '7f'), null), 1);
+
+  await repo.deleteIdea(GUEST_USER_ID, id);
+  assert.equal((await repo.listIdeas(u.id)).length, 2);
+  await repo.deleteIdea(u.id, id);
+  assert.deepEqual(await repo.saveIdea(u.id, { ...next, updatedAt: at(9) }, at(2)), { status: 'conflict', current: null });
+  assert.equal((await repo.listIdeas(u.id)).length, 1);
 });
 
 test('voice profile upsert and exercises', opts, async () => {
@@ -143,4 +203,124 @@ test('createDraftSong: spends atomically, tops up daily, replays idempotency key
   assert.equal((await repo.getUser(u.id))?.songCredits, 2);
   const { rows } = await pool.query('select delta from credit_events where user_id = $1 order by id', [u.id]);
   assert.deepEqual(rows.map((r) => r.delta), [-1, -1, -1, -1, 0]);
+});
+
+test('tool runs round-trip, are scoped by user, and survive their song', opts, async () => {
+  const u = await repo.createUser({ email: 'tools@example.test', passwordHash: 'h', displayName: 'T' });
+  const song: Song = { ...structuredClone(mockSongs[0]), id: 'song-tools' };
+  await repo.saveSong(u.id, song);
+  const at = '2026-12-03T10:00:00.000Z';
+  const run = { id: 'run-1', userId: u.id, tool: 'master' as const, source: { kind: 'song' as const, songId: song.id, name: 'half \ud83d emoji' }, params: { preset: 'warm' }, status: 'running' as const, progress: 10, step: 'Measuring', outputs: [], createdAt: at, updatedAt: at };
+  await repo.createToolRun(run);
+  assert.deepEqual(await repo.getToolRun(u.id, 'run-1'), run);
+  assert.equal(await repo.getToolRun(GUEST_USER_ID, 'run-1'), undefined);
+  const done = { ...run, status: 'done' as const, progress: 100, outputs: [{ id: 'master', label: 'Mastered', kind: 'audio' as const, url: 'http://x/a.flac' }], info: { after: { lufs: -14 } }, songId: song.id, updatedAt: '2026-12-03T10:01:00.000Z' };
+  assert.equal(await repo.updateToolRun(done), true);
+  assert.deepEqual(await repo.listToolRuns(u.id), [done]);
+  await repo.deleteSong(u.id, song.id);
+  assert.equal((await repo.getToolRun(u.id, 'run-1'))!.songId, undefined);
+  await repo.deleteToolRun(GUEST_USER_ID, 'run-1');
+  assert.equal((await repo.listToolRuns(u.id)).length, 1);
+  await repo.deleteToolRun(u.id, 'run-1');
+  assert.equal(await repo.updateToolRun(done), false);
+  assert.deepEqual(await repo.listToolRuns(u.id), []);
+});
+
+test('shayari: round-trip, upsert keeps createdAt, scoped by user, cascade on delete', opts, async () => {
+  const a = await repo.createUser({ email: 'shayar@example.test', passwordHash: 'h', displayName: 'S' });
+  const b = await repo.createUser({ email: 'other-shayar@example.test', passwordHash: 'h', displayName: 'O' });
+  const id = '9c2c1c1e-3c55-4b0e-9d3a-0a2f3b4c5d6e';
+  const s = {
+    id,
+    title: 'इंतज़ार',
+    lines: ['शाम ढली तो तेरी याद का दिया जला', 'چائے ٹھنڈی ہوئی 🙂'],
+    glossary: [{ word: 'इंतज़ार', meaning: 'राह देखना' }],
+    thoughts: 'Rain',
+    theme: 'missing' as const,
+    style: 'classic' as const,
+    language: 'hindi' as const,
+    ghazal: false,
+    penName: '',
+    design: { background: 'night' },
+    songId: null,
+    highlights: ['दिया'],
+    status: 'final' as const,
+    archived: false,
+    createdAt: '2026-12-04T10:00:00.000Z',
+    updatedAt: '2026-12-04T10:00:00.000Z',
+  };
+  assert.deepEqual(await repo.saveShayari(a.id, s), s);
+  const changed = await repo.saveShayari(a.id, { ...s, title: 'Baarish', songId: 'song-1', createdAt: '2026-12-04T11:00:00.000Z', updatedAt: '2026-12-04T11:00:00.000Z' });
+  assert.equal(changed.title, 'Baarish');
+  assert.equal(changed.createdAt, s.createdAt);
+  assert.equal(changed.updatedAt, '2026-12-04T11:00:00.000Z');
+  assert.deepEqual(await repo.getShayari(a.id, id), changed);
+  assert.equal(await repo.getShayari(b.id, id), undefined);
+  assert.deepEqual(await repo.listShayari(b.id), []);
+  await repo.deleteShayari(a.id, id);
+  assert.deepEqual(await repo.listShayari(a.id), []);
+  await repo.saveShayari(a.id, s);
+
+  // Archiving changes only the flag; lists leave archived ones out when asked to.
+  const archived = await repo.setShayariArchived(a.id, id, true);
+  assert.deepEqual(archived, { ...s, archived: true });
+  assert.equal(await repo.setShayariArchived(b.id, id, true), undefined);
+  assert.deepEqual(await repo.listShayari(a.id, 'exclude'), []);
+  assert.deepEqual((await repo.listShayari(a.id, 'only')).map((x) => x.id), [id]);
+  assert.deepEqual((await repo.listShayari(a.id)).map((x) => x.id), [id]);
+  // Stored before status/archived/highlights existed: filled in.
+  await pool.query(`update shayari set data = $2 where id = $1`, [id, JSON.stringify({ title: 'Old', lines: ['a', 'b'], glossary: [] })]);
+  const old = await repo.getShayari(a.id, id);
+  assert.equal(old?.status, 'final');
+  assert.equal(old?.archived, false);
+  assert.deepEqual(old?.highlights, []);
+  assert.deepEqual((await repo.listShayari(a.id, 'exclude')).map((x) => x.id), [id]);
+
+  await repo.deleteUser(a.id);
+  assert.equal((await pool.query('select count(*)::int as n from shayari')).rows[0].n, 0);
+});
+
+test('songs: archived and picture are kept by saveSong and set on their own', opts, async () => {
+  const u = await repo.createUser({ email: 'archiver@example.test', passwordHash: 'h', displayName: 'A' });
+  const song: Song = { ...mockSongs[1]!, id: 'song-archive', lines: [] };
+  const saved = await repo.saveSong(u.id, song);
+  assert.equal(saved.archived, false);
+  assert.equal(saved.picture, null);
+  const picture = { layout: 'poster', text: 'चाँद 🙂', colors: ['#000', '#fff'] };
+  assert.deepEqual((await repo.setSongPicture(u.id, song.id, picture))?.picture, picture);
+  assert.equal((await repo.setSongArchived(u.id, song.id, true))?.archived, true);
+  // A later save of an older copy (e.g. by the job runner) changes neither.
+  const resaved = await repo.saveSong(u.id, { ...song, title: 'Renamed' });
+  assert.equal(resaved.title, 'Renamed');
+  assert.equal(resaved.archived, true);
+  assert.deepEqual(resaved.picture, picture);
+  assert.deepEqual((await repo.listSongs(u.id, 'exclude')).map((x) => x.id), []);
+  assert.deepEqual((await repo.listSongs(u.id, 'only')).map((x) => x.id), [song.id]);
+  assert.deepEqual((await repo.listSongs(u.id)).map((x) => x.id), [song.id]);
+  assert.equal(await repo.setSongArchived(GUEST_USER_ID, song.id, false), undefined);
+  assert.equal((await repo.setSongPicture(u.id, song.id, null))?.picture, null);
+  await repo.deleteUser(u.id);
+});
+
+test('generations: recorded, listed newest first by kind and archive state, paged, archived, private', opts, async () => {
+  const a = await repo.createUser({ email: 'history@example.test', passwordHash: 'h', displayName: 'H' });
+  const b = await repo.createUser({ email: 'history-b@example.test', passwordHash: 'h', displayName: 'B' });
+  const ids = ['1a2c1c1e-3c55-4b0e-9d3a-0a2f3b4c5d6e', '2a2c1c1e-3c55-4b0e-9d3a-0a2f3b4c5d6e', '3a2c1c1e-3c55-4b0e-9d3a-0a2f3b4c5d6e'];
+  const at = (m: number) => `2026-12-04T10:0${m}:00.000Z`;
+  await repo.addGeneration(a.id, { id: ids[0]!, kind: 'lyrics', prompt: { thoughts: 'rain' }, output: { suggestions: [{ title: 'T', lines: [] }] }, songId: 'song-1', archived: false, createdAt: at(1) });
+  await repo.addGeneration(a.id, { id: ids[1]!, kind: 'shayari', prompt: { thoughts: 'चाँद 🙂' }, output: { suggestions: [] }, songId: null, archived: false, createdAt: at(2) });
+  await repo.addGeneration(a.id, { id: ids[2]!, kind: 'shayari', prompt: { thoughts: 'x' }, output: { suggestions: [] }, songId: null, archived: false, createdAt: at(3) });
+  const all = await repo.listGenerations(a.id, { archived: 'exclude', limit: 100 });
+  assert.deepEqual(all.map((g) => g.id), [ids[2], ids[1], ids[0]]);
+  assert.deepEqual(all[2], { id: ids[0], kind: 'lyrics', prompt: { thoughts: 'rain' }, output: { suggestions: [{ title: 'T', lines: [] }] }, songId: 'song-1', archived: false, createdAt: at(1) });
+  assert.deepEqual((await repo.listGenerations(a.id, { kind: 'shayari', archived: 'exclude', limit: 1 })).map((g) => g.id), [ids[2]]);
+  assert.deepEqual((await repo.listGenerations(a.id, { archived: 'exclude', before: at(3), limit: 100 })).map((g) => g.id), [ids[1], ids[0]]);
+  assert.equal((await repo.setGenerationArchived(a.id, ids[1]!, true))?.archived, true);
+  assert.equal(await repo.setGenerationArchived(b.id, ids[1]!, true), undefined);
+  assert.deepEqual((await repo.listGenerations(a.id, { archived: 'only', limit: 100 })).map((g) => g.id), [ids[1]]);
+  assert.deepEqual((await repo.listGenerations(a.id, { archived: 'exclude', limit: 100 })).map((g) => g.id), [ids[2], ids[0]]);
+  assert.equal((await repo.listGenerations(a.id, { archived: 'include', limit: 100 })).length, 3);
+  assert.deepEqual(await repo.listGenerations(b.id, { archived: 'include', limit: 100 }), []);
+  await repo.deleteUser(a.id);
+  assert.equal((await pool.query('select count(*)::int as n from generations')).rows[0].n, 0);
 });

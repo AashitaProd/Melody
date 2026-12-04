@@ -314,3 +314,96 @@ class VoiceAnalysis {
     profile: VoiceProfile.fromJson(j['profile'] as Map<String, dynamic>),
   );
 }
+
+/// One AI generation from `GET /api/history`: what was asked ([prompt], the
+/// request body) and what came back ([output], what the suggest endpoint
+/// returned). Parsed leniently: missing fields take defaults.
+class Generation {
+  const Generation({
+    required this.id,
+    required this.kind,
+    required this.prompt,
+    required this.output,
+    required this.songId,
+    required this.archived,
+    required this.createdAt,
+  });
+
+  final String id;
+
+  /// `'lyrics'` (song lyrics) or `'shayari'`.
+  final String kind;
+  final Map<String, dynamic> prompt;
+  final Object? output;
+  final String? songId;
+  final bool archived;
+
+  /// ISO time; also the `before` cursor for the next page.
+  final String createdAt;
+
+  bool get isShayari => kind == 'shayari';
+
+  /// The thoughts the user wrote.
+  String get thoughts => (prompt['thoughts'] as String?)?.trim() ?? '';
+
+  /// What came back, as titled texts: each suggestion's title and lines.
+  List<GeneratedText> get texts {
+    final o = output;
+    final raw = o is Map ? o['suggestions'] : (o is List ? o : null);
+    if (raw is! List) return const [];
+    final out = <GeneratedText>[];
+    for (final s in raw) {
+      if (s is! Map) continue;
+      final lines = s['lines'];
+      out.add(
+        GeneratedText(
+          title: (s['title'] as String?)?.trim() ?? '',
+          lines: [
+            if (lines is List)
+              for (final l in lines)
+                if (l is String)
+                  (section: null, text: l)
+                else if (l is Map && l['text'] is String)
+                  (section: l['section'] as String?, text: l['text'] as String),
+          ],
+        ),
+      );
+    }
+    return out;
+  }
+
+  Generation copyWith({bool? archived}) => Generation(
+    id: id,
+    kind: kind,
+    prompt: prompt,
+    output: output,
+    songId: songId,
+    archived: archived ?? this.archived,
+    createdAt: createdAt,
+  );
+
+  factory Generation.fromJson(Map<String, dynamic> j) {
+    final prompt = j['prompt'];
+    return Generation(
+      id: j['id'] as String,
+      kind: (j['kind'] as String?) ?? 'lyrics',
+      prompt: prompt is Map ? prompt.cast<String, dynamic>() : const {},
+      output: j['output'],
+      songId: j['songId'] as String?,
+      archived: (j['archived'] as bool?) ?? false,
+      createdAt: (j['createdAt'] as String?) ?? '',
+    );
+  }
+}
+
+/// One suggestion inside a [Generation]: its title and lines (with the song
+/// section, when the lines have one).
+class GeneratedText {
+  const GeneratedText({required this.title, required this.lines});
+
+  final String title;
+  final List<({String? section, String text})> lines;
+}
+
+/// Which songs or generations a list holds: not archived (the default), all, or only archived ones.
+enum SongArchiveFilter { exclude, include, only }

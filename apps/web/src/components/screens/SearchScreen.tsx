@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { CircleX, CloudOff, Music, Search, SearchX } from "lucide-react";
-import type { CatalogHit } from "@songmate/shared";
+import type { CatalogHit, Song } from "@songmate/shared";
 import { isApiError } from "@/lib/api";
 import { catalogSongFor, useSongs } from "@/lib/data";
 import { ErrorState } from "@/components/ApiState";
@@ -134,7 +134,7 @@ function SearchBody() {
       ) : loading || songs.loading ? (
         <CatalogListSkeleton label={loading ? "Searching…" : "Loading"} />
       ) : (
-        <Idle found={(songs.data ?? []).filter((s) => s.catalog).slice(0, 10)} />
+        <Idle found={foundSongs(songs.data)} />
       )}
 
       <p className="mt-8 text-center text-[13px] text-faint">Private test: songs come from YouTube.</p>
@@ -142,8 +142,14 @@ function SearchBody() {
   );
 }
 
+/** Up to 10 videos found earlier, each once (older servers made a library copy per import try). */
+function foundSongs(songs: Song[] | undefined): Song[] {
+  const videos = [...new Set((songs ?? []).flatMap((s) => (s.source === "catalog" && s.catalog ? [s.catalog.videoId] : [])))];
+  return videos.slice(0, 10).map((v) => catalogSongFor(songs, v)!);
+}
+
 /** Before a search: the songs found earlier, or a hint. */
-function Idle({ found }: { found: NonNullable<ReturnType<typeof useSongs>["data"]> }) {
+function Idle({ found }: { found: Song[] }) {
   if (!found.length) return <EmptyState icon={<Music className="size-6" />} title="Find a song to sing" body="Search by song or singer, like “Tum Hi Ho” or “Arijit Singh”." />;
   return (
     <section>

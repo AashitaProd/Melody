@@ -11,6 +11,8 @@ const KEYLEN = 64;
 const MAXMEM = 64 * 1024 * 1024;
 
 export const SESSION_DAYS = 30;
+/** Longer than accounts.ts GUEST_KEEP_DAYS: a guest in use never loses its session. */
+export const GUEST_SESSION_DAYS = 400;
 
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);

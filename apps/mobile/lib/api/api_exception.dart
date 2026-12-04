@@ -26,7 +26,7 @@ class ApiException implements Exception {
   /// 402 from `POST /api/songs/draft`: no song credits left today (only while billing is on).
   static const outOfCredits = 'out_of_credits';
   static const unreachableMessage =
-      "Can't reach the SongMate server. Check your connection and try again.";
+      "Can't reach the Melody server. Check your connection and try again.";
 
   /// Machine-readable code, e.g. `validation_error`, `ai_refused`, `not_found`.
   final String code;

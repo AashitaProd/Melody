@@ -116,6 +116,12 @@ export function setQueryData<T>(key: string, value: T | ((prev: T | undefined) =
   const prev = cache.get(key)?.data as T | undefined;
   const next = typeof value === "function" ? (value as (p: T | undefined) => T | undefined)(prev) : value;
   latest.delete(key); // a mutation result wins over any request still in flight
+  if (next === undefined) {
+    // Nothing known yet to change: the next watcher has to fetch it.
+    removeQuery(key);
+    if (watched(key)) void load(key);
+    return;
+  }
   write(key, { data: next, error: undefined, stale: false, fetching: false });
 }
 

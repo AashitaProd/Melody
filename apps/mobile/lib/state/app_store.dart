@@ -8,9 +8,11 @@ import '../api/api_config.dart';
 import '../api/kv_store.dart';
 import '../audio/temp_wav_stub.dart' if (dart.library.io) '../audio/temp_wav_io.dart';
 import '../core/core.dart';
+import 'create_song_form.dart';
+import 'ideas_store.dart';
 
 export '../api/api_exception.dart';
-export '../api/api_client.dart' show newIdempotencyKey;
+export '../api/api_client.dart' show StyleSamples, newIdempotencyKey;
 export '../api/api_models.dart';
 
 enum LoadState { idle, loading, ready, error }
@@ -69,6 +71,12 @@ class AppStore extends ChangeNotifier {
 
   final ApiClient api;
   final KeyValueStore _storage;
+
+  /// Ideas written on the Create screen (kept on the device, synced to the account).
+  late final ideas = IdeasStore(api: api, storage: _storage);
+
+  /// The idea open on the Create screen.
+  late final createIdea = CreateIdea(ideas);
 
   final List<Song> _songs = [];
   final List<Take> _takes = [];
@@ -188,6 +196,7 @@ class AppStore extends ChangeNotifier {
     themeMode = AppThemeMode.parse(await _storage.get(themeModeKey));
     if (themeMode != AppThemeMode.light) notifyListeners();
     await api.init();
+    unawaited(ideas.init());
     onboarded = api.hasToken || await _storage.get(onboardedKey) == '1';
     booted = true;
     notifyListeners();
@@ -252,6 +261,7 @@ class AppStore extends ChangeNotifier {
       if (stale()) return;
       _meMissing = false;
       user = res.user;
+      if (!res.user.isGuest) unawaited(ideas.signedIn(res.user.id));
       billing = res.billing;
       _profile = res.voiceProfile;
     } on ApiException catch (e) {
@@ -270,6 +280,14 @@ class AppStore extends ChangeNotifier {
       );
     }
   }, silent: silent);
+
+  Future<StyleSamples>? _styleSamples;
+
+  /// The samples to listen to while choosing a style, asked for once (again after a failure).
+  Future<StyleSamples> styleSamples() => _styleSamples ??= api.styleSamples().onError((Object e, StackTrace st) {
+    _styleSamples = null;
+    Error.throwWithStackTrace(e, st);
+  });
 
   Future<void> loadSongs({bool silent = false}) => _load(songsRes, (stale) async {
     final list = await api.listSongs();
@@ -347,7 +365,9 @@ class AppStore extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    await ideas.flush(); // while the token still works
     await api.logout();
+    unawaited(ideas.signedOut());
     _resetData();
     unawaited(refreshAll());
   }
@@ -355,6 +375,7 @@ class AppStore extends ChangeNotifier {
   void _afterAuth(ApiUser u) {
     _resetData();
     user = u;
+    if (!u.isGuest) unawaited(ideas.signedIn(u.id));
     onboarded = true;
     unawaited(_storage.set(onboardedKey, '1'));
     unawaited(refreshAll());
@@ -363,6 +384,17 @@ class AppStore extends ChangeNotifier {
   void _onSessionExpired() {
     _resetData();
     unawaited(refreshAll());
+  }
+
+  /// "Clear this phone": drops take recordings, an unsent voice-test
+  /// recording and every cached list, then loads the account again. The
+  /// saved sign-in is kept, and so is the signed-in user while it reloads.
+  Future<void> clearLocalData() async {
+    final keep = user;
+    _resetData();
+    user = keep;
+    notifyListeners();
+    await refreshAll();
   }
 
   void _resetData() {

@@ -11,7 +11,39 @@ class WavPlayer {
   /// [takesFocus] false is for extra tracks played alongside a main one:
   /// on Android every player that requests audio focus takes it from the
   /// others, which then pause for good, so only the main track may ask.
-  WavPlayer({this.takesFocus = true}) : _player = AudioPlayer();
+  WavPlayer({this.takesFocus = true}) : _player = AudioPlayer() {
+    _live.add(_player);
+  }
+
+  /// Every sound the app plays: WavPlayers, plus other [AudioPlayer]s added with [track].
+  static final Set<AudioPlayer> _live = {};
+  static int _holds = 0;
+
+  /// Adds a player made outside WavPlayer to [pauseAll]; [untrack] it on dispose.
+  static void track(AudioPlayer p) => _live.add(p);
+  static void untrack(AudioPlayer p) => _live.remove(p);
+
+  /// Pauses every sound the app plays (nothing starts again by itself).
+  static Future<void> pauseAll() async {
+    await Future.wait([
+      for (final p in [..._live])
+        if (p.state == PlayerState.playing)
+          p.pause().catchError((Object _) {}),
+    ]);
+  }
+
+  /// While the mic listens to someone speaking: pauses every sound and keeps
+  /// WavPlayers from starting until the returned release runs.
+  static VoidCallback holdSounds() {
+    _holds++;
+    unawaited(pauseAll());
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      _holds--;
+    };
+  }
 
   final AudioPlayer _player;
   final bool takesFocus;
@@ -102,7 +134,7 @@ class WavPlayer {
   }
 
   Future<void> playFrom(Duration position) async {
-    if (!_loaded) return;
+    if (!_loaded || _holds > 0) return;
     try {
       await _player.seek(position);
       await _player.resume();
@@ -145,6 +177,7 @@ class WavPlayer {
   }
 
   Future<void> dispose() async {
+    _live.remove(_player);
     try {
       await _player.dispose();
     } catch (_) {}

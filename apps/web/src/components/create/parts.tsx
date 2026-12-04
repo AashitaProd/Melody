@@ -1,8 +1,9 @@
 "use client";
 
 import type { ReactNode, Ref } from "react";
-import { ChevronLeft, MicVocal } from "lucide-react";
-import { Card, Chip, LinkButton, cx } from "@/components/ui";
+import { useRouter } from "next/navigation";
+import { ChevronLeft, Feather, MicVocal, Music } from "lucide-react";
+import { Card, Chip, LinkButton, Segmented, cx } from "@/components/ui";
 
 /** Title block of a Create step: "Step n of 3", a big title and one muted line. */
 export function StepHeader({
@@ -112,5 +113,23 @@ export function OwnVoiceTile({ value, available, loading, onChange }: { value: b
         <span className={cx("absolute top-0.5 left-0.5 size-6 rounded-full bg-accent-ink transition-transform duration-150", value && "translate-x-5")} />
       </span>
     </button>
+  );
+}
+
+/** "Music | Shayari" at the top of Create: each is its own page. */
+export function CreateKindSwitch({ value }: { value: "music" | "shayari" }) {
+  const router = useRouter();
+  return (
+    <div className="mb-6">
+      <Segmented
+        label="What to create"
+        value={value}
+        onChange={(v) => v !== value && router.push(v === "music" ? "/app/create" : "/app/create/shayari")}
+        options={[
+          { value: "music", label: "Music", caption: "a song from your idea", icon: <Music className="size-4" aria-hidden /> },
+          { value: "shayari", label: "Shayari", caption: "poetry to share", icon: <Feather className="size-4" aria-hidden /> },
+        ]}
+      />
+    </div>
   );
 }

@@ -13,6 +13,7 @@
  * for every melody note.
  */
 import { isUserLine, midiToHz, type Part, type SingChoice, type Song } from "@songmate/shared";
+import { onSilence } from "./appSounds";
 import { getAudioContext } from "./mic";
 
 export type Timbre = Part | "pure";
@@ -143,6 +144,10 @@ export class SongPlayer {
   playing = false;
   /** What the last play() used. */
   source: PlaybackSource = "synth";
+  /** Stops when the mic listens to someone speaking (appSounds). */
+  private unsilence = onSilence(() => {
+    if (this.playing) this.pause();
+  });
 
   constructor(
     private song: Song,
@@ -308,6 +313,7 @@ export class SongPlayer {
   }
 
   dispose() {
+    this.unsilence();
     this.playing = false;
     if (this.variantTimer) clearTimeout(this.variantTimer);
     this.silence();

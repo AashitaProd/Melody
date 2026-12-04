@@ -10,7 +10,7 @@ npm run typecheck -w api
 npm run db:migrate -w api   # apply db/migrations to DATABASE_URL (the server also does this on start)
 ```
 
-**Mock mode is the default.** It makes no Claude or ElevenLabs calls and costs nothing. See [Live mode](#live-mode).
+**AI is off by default.** It makes no paid calls, and lyric endpoints answer 503 `ai_not_configured`: lyrics are only ever written from the user's thoughts by the AI (or by the user), there are no ready-made ones. See [Live mode](#live-mode).
 
 ## Environment
 
@@ -20,11 +20,11 @@ Copy `.env.example` to `.env`. The server loads it on start.
 |---|---|---|
 | `PORT` | `8787` | Listen port |
 | `PUBLIC_BASE_URL` | `http://localhost:$PORT` | Base for the mock audio URLs. Use your LAN IP for phones and emulators, e.g. `http://192.168.1.20:8787` (Android emulator: `http://10.0.2.2:8787`). |
-| `AI_MODE` | `mock` | `mock` uses the shared `draftSong` and rule-based coaching. `live` uses the LLM picked by `AI_PROVIDER`. |
+| `AI_MODE` | `off` | `off`: lyric endpoints answer 503 `ai_not_configured`, coaching is rule-based. `live` uses the LLM picked by `AI_PROVIDER`. |
 | `AI_PROVIDER` | `anthropic` | `anthropic` = Claude (`claude-opus-5-5`); `openai` = OpenAI Responses API with strict JSON-schema output (`src/ai/openai.ts`). |
-| `ANTHROPIC_API_KEY` | – | Required for `live` with `anthropic`. Without credentials the server warns and stays in mock mode. |
-| `OPENAI_API_KEY` | – | Required for `live` with `openai`. Without it the server warns and stays in mock mode. |
-| `OPENAI_MODEL` | `gpt-6-luna` | Any OpenAI model that supports structured outputs and `reasoning.effort`. `gpt-6-luna` is the cheapest; `gpt-6.2-sol` writes better lyrics at 20x the price. (`gpt-5*` shuts down 2026-12-11.) |
+| `ANTHROPIC_API_KEY` | – | Required for `live` with `anthropic`. Without credentials the server warns and AI stays off. |
+| `OPENAI_API_KEY` | – | Required for `live` with `openai`. Without it the server warns and AI stays off. |
+| `OPENAI_MODEL` | `gpt-6-luna` | Any OpenAI model that supports structured outputs and `reasoning.effort`. `gpt-6-luna` is the cheapest; `gpt-6.2-sol` writes better lyrics at 20x the price. The key's OpenAI project must allow the model, or calls fail with 502 `ai_model`. (OpenAI shuts down `gpt-5`, `gpt-5-mini`, `gpt-5-nano` and `gpt-5-pro` on 2026-12-11, and `gpt-4.1` and `gpt-4.1-mini` on 2027-01-14.) |
 | `MUSIC_PROVIDER` | `mock` | `mock` simulates generation in about 6 s and serves synthesized WAVs. `acestep` renders real songs on a self-hosted GPU box (see [Music generation](#music-generation)); it needs `ACESTEP_URL` and `STEM_SPLIT_URL` or falls back to mock. `elevenlabs` is a skeleton: jobs fail with "not implemented". |
 | `ACESTEP_URL` / `ACESTEP_API_KEY` | – | ACE-Step 1.5 API server (`acestep-api`), e.g. `http://gpu-box:8001`; the key only if the server runs with one |
 | `STEM_SPLIT_URL` / `STEM_SPLIT_API_KEY` | – | Stem-split service (`apps/stem-split`) on the same box, e.g. `http://gpu-box:8002`. Also turns on [catalog songs](#catalog-songs). |
@@ -32,6 +32,7 @@ Copy `.env.example` to `.env`. The server loads it on start.
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg on the API host, used for [own voice](#own-voice) songs (reference prep and duet gating) and catalog songs (audio → FLAC). Homebrew: `brew install ffmpeg`. |
 | `LRCLIB_URL` | `https://lrclib.net` | Lyrics source for catalog songs. |
 | `LYRICS_ALIGN_PYTHON` | `apps/lyrics-align/.venv/bin/python` if it exists | Python that times untimed lyrics for catalog songs (see `apps/lyrics-align/README.md`). Not set up: only songs with synced lyrics can be imported. |
+| `WHISPER_ALIGN_PYTHON` | `apps/lyrics-align/.venv-whisper/bin/python` if it exists | Python that times the lines of generated songs from the singing (see `apps/lyrics-align/README.md`). Not set up: they keep their planned times. |
 | `ELEVENLABS_API_KEY` | – | For the future ElevenLabs provider |
 | `DATABASE_URL` | – | Postgres, e.g. `postgres://localhost:5432/songmate` (`createdb songmate` first). Empty: data lives in memory and resets on restart. |
 | `SEED_DEMO_DATA` | `1` | Gives the guest user `song-1..3` from `mockSongs` (status `ready`, with mock audio URLs) when the guest has no songs. Set `0` to start empty. |
@@ -61,12 +62,16 @@ Every error uses the same shape:
 | 402 | `out_of_credits` (`details`: the `billing` object) | `POST /api/songs/draft` on the free plan with no credits left today |
 | 409 | `idempotency_key_used` | `POST /api/songs/draft` replayed with an `Idempotency-Key` whose song has since been deleted |
 | 401 | `invalid_token` | Bearer token unknown, expired or logged out. Drop it and sign in again (or continue as guest). |
+| 403 | `sign_in_required` | Any `/api/ideas`, `/api/shayari/*` (but suggest), `/api/history` call, or archiving / picturing a song, without a token (the old shared guest) |
 | 404 | `not_found` | Unknown song, job, take, exercise or route, or one that belongs to another user |
 | 409 | `song_generating` | Editing a song while its job runs |
 | 409 | `email_taken` | Sign-up with an email that already has an account |
 | 409 | `no_voice_profile` | `GET /api/coach/plan` or a consent audio upload before the voice test |
 | 400 | `empty_audio` | Take or consent audio upload with an empty body |
 | 413 | `payload_too_large` | Body over 5 MB (take and consent audio: over `MAX_AUDIO_MB`) |
+| 409 | `idea_changed` (`details`: `{ current }`) | Saving an idea that was changed or deleted somewhere else |
+| 413 | `idea_too_large` | An idea's `form` over 256 KB |
+| 413 | `picture_too_large`, `design_too_large` | A song picture design or a shayari card design over 16 KB of JSON |
 | 415 | `unsupported_media_type` | Take or consent audio upload that isn't an accepted audio type |
 | 422 | `ai_refused` | Claude declined the request. The message is user-friendly and can be shown as is. |
 | 422 | `not_enough_voice` | Voice test had fewer than 2 steady held notes |
@@ -77,9 +82,11 @@ Every error uses the same shape:
 ## Endpoints
 
 ### Users and auth
-Send `Authorization: Bearer <token>` after signing in. **Without a token every request acts as the shared guest user** (`isGuest: true`), so the apps work before sign-up; the demo songs belong to the guest. All data (songs, takes, jobs, voice profile, plan) is per user: other users' ids return 404. Passwords are hashed with scrypt; only sha256(token) is stored; sessions last 30 days.
+Send `Authorization: Bearer <token>` on every request. Before sign-up a client gets a **guest of its own** from `POST /api/auth/guest` (`isGuest: true`, no email), so nothing a guest makes is anyone else's. Signing up with the guest's token turns that guest into the account, keeping everything; signing in to another account leaves the guest as it was. Guests unseen for 90 days are deleted with their data and stored audio (src/accounts.ts, every 6 hours). **Without a token a request acts as the old shared guest user** (older app versions; the demo songs belong to it); it cannot store a voice recording or make own-voice songs (403 `sign_in_required`). All data (songs, takes, jobs, voice profile, plan) is per user: other users' ids return 404. Passwords are hashed with scrypt; only sha256(token) is stored; account sessions last 30 days, guest sessions 400.
 
-- `POST /api/auth/signup` `{ email, password (≥ 8), displayName? }` → 201 `{ token, user }`
+- `POST /api/auth/guest` → 201 `{ token, user }`: a new guest. 429 `too_many_guests` (with `Retry-After`) after 30 from one address in an hour.
+
+- `POST /api/auth/signup` `{ email, password (≥ 8), displayName? }` → 201 `{ token, user }`. With a guest's token the guest becomes the account (same id; the guest token stops working); with an account's token 409 `signed_in`.
 - `POST /api/auth/login` `{ email, password }` → `{ token, user }`
 - `POST /api/auth/logout` → 204 (ends the session of the token sent)
 - `GET /api/me` → `{ user: { id, email, displayName, plan, songCredits, streakDays, isGuest }, voiceProfile: VoiceProfile | null, billing }`
@@ -98,7 +105,7 @@ No payment provider yet; the plan changes only in the database (`Repo.setPlan`, 
 - **Free credits top up to 3 at 00:00 UTC** (not cumulative: a bigger balance is kept as is). `songCredits` in responses is always the balance after today's top-up.
 
 ### `GET /health`
-`{ "ok": true, "aiMode": "mock", "musicProvider": "mock", "time": "…" }`
+`{ "ok": true, "aiMode": "off", "musicProvider": "mock", "time": "…" }`
 
 ### `POST /api/songs/draft` → 201 `Song`
 With billing on, spends a song credit (see Billing) and returns 402 `out_of_credits` when none are left. Optional `Idempotency-Key` header.
@@ -108,23 +115,30 @@ Body: `CreateSongInput`, plus an optional `voiceProfile` (`VoiceProfile`), which
   "language": "hinglish", "isDuet": true, "tempo": "slow", "rhythm": "dadra", "light": true,
   "voiceProfile": { "...": "optional" } }
 ```
-`genre` is `pop`, `bollywood`, `acoustic`, `rnb`, `rock`, `lofi`, `edm` or one of the ghazal styles: `ghazal` (classical), `filmiGhazal`, `modernGhazal` or `sufiGhazal`. `rhythm` (default `auto`) is `keherwa`, `dadra`, `rupak`, `teentaal`, `straight`, `swing` or `waltz`. `auto` picks dadra for classical and filmi ghazals, keherwa for modern and sufi ghazals, and plain 4/4 for everything else. `light: true` (default `false`) asks for a soft, sparse arrangement. All three go into the lyric prompt (ghazals are written as couplets with radif and qafia) and into the ACE-Step caption and time signature.
+`genre` is one of 36 styles (`GENRES` in `packages/shared`; `GENRE_GROUPS` groups them by music type): Pop and dance: `pop`, `dancePop`, `edm`, `house`, `disco`; Bollywood: `bollywood`, `bollywoodRomantic`, `bollywoodDance`, `bollywood90s`, `retroBollywood`; Ghazal and Sufi: `ghazal`, `filmiGhazal`, `modernGhazal`, `sufiGhazal`, `qawwali`, `sufiRock`; Folk and regional: `bhangra`, `punjabiPop`, `garba`, `rajasthaniFolk`, `baul`, `indieFolk`; Classical and devotional: `hindustani`, `thumri`, `bhajan`, `indianFusion`; Rock and acoustic: `rock`, `softRock`, `acoustic`, `country`, `blues`; Chill and urban: `lofi`, `rnb`, `hipHop`, `jazz`, `reggae`. `rhythm` (default `auto`) is `keherwa`, `dadra`, `rupak`, `teentaal`, `straight`, `swing` or `waltz`. `auto` picks dadra for classical and filmi ghazals, keherwa for modern and sufi ghazals, and plain 4/4 for everything else. `light: true` (default `false`) asks for a soft, sparse arrangement. All three go into the lyric prompt (ghazals are written as couplets with radif and qafia) and into the ACE-Step caption and time signature.
 Returns a `Song` with `status: "draft"`, id `song-<uuid>`, and lines built with `buildLines` (ids `<songId>-l<i>`, timings, melody notes). Every line has `part`. Solo songs are all `"both"`.
-In live mode Claude writes the title, the sectioned lyrics in the requested language (Hindi and Punjabi romanized, Hinglish mixed), the parts and the key. In mock mode the lyrics come from the shared `draftSong`, which is always English.
+In live mode Claude writes the title, the sectioned lyrics in the requested language (Hindi in Devanagari, Punjabi romanized, Hinglish in Latin script), the parts and the key. The whole story goes to the AI (up to 2000 characters) and it follows what the person asks of the song (one mukhda and two antaras, rhyme, dedication, …). With AI off: 503 `ai_not_configured`, unless the request brings its own `lyrics`.
 
 Create-song options:
 - `lyrics` (`{ title, lines: [{ section, text, part }] }`): what the user picked from `/api/songs/suggest`, edited or typed. The AI writes nothing; the title and lines are kept as sent and only get timings, melody and a key. `thoughts` is still required (send the title when there was no thought).
 - `instruments` (up to 8 of `drums tabla dholak harmonium sitar santoor sarangi shehnai flute guitar piano strings bass synth`, default `[]`): replace the genre's default instruments in the ACE-Step caption ("…, featuring tabla, dholak and flute, …") and are mentioned in the lyric prompt. Empty: the genre decides, caption unchanged. With `light: true` the light wording stays, however many instruments.
 - `ownVoice` (default `false`): generate the vocals in the user's voice (see [Own voice](#own-voice)). Without a stored consent recording on the voice profile: 409 `no_voice_recording`.
 
-### `POST /api/songs/suggest` → `{ suggestions: SongLyrics[] }`
-`{ thoughts, mood, genre, language, isDuet, count? }` (`count` 4 or 5, default 4). Free (no credit). Returns exactly `count` different takes on the thought, each `{ title, lines: [{ section, text, part }] }` with no timings; send the chosen one back as `lyrics` to `/api/songs/draft`.
-Live mode makes one structured call (`src/ai/prompts.ts`, `SUGGEST_SYSTEM`): each take uses its own angle (a memory, a letter to someone, a promise, this moment, a playful turn), with its own title, hook and images, 12–20 lines, parts as in drafting (solo: all `"both"`). Ghazal styles come as couplets with a radif refrain, a different radif per take. Takes with fewer than 4 lines or a title / opening line repeated from an earlier take are dropped; if fewer than `count` remain the call fails with 502 `ai_bad_output` ("The AI returned only 3 of 4 lyric ideas…"). Mock mode returns five fixed, differently angled English songs built around the thought.
+### `POST /api/songs/suggest` → `{ suggestions: SongLyrics[], generationId }`
+`{ thoughts, mood, genre, language, isDuet, count?, songId? }` (`count` 2 to 5, default 4; `songId`: the song the lyrics are for, kept in the history). The answer is recorded in the [history](#generation-history); `generationId` is its id (null for the old shared guest, or if recording failed: that never fails the call). Free (no credit). Returns exactly `count` different takes on the thought, each `{ title, lines: [{ section, text, part }] }` with no timings; send the chosen one back as `lyrics` to `/api/songs/draft`.
+Live mode makes one structured call (`src/ai/prompts.ts`, `SUGGEST_SYSTEM`): each take finds its own angle in the story, tells the whole story and follows what the person asked of the song, with its own title, hook and images, normally 12–28 lines (max 40), parts as in drafting (solo: all `"both"`). Ghazal styles come as couplets with a radif refrain, a different radif per take. Takes with fewer than 4 lines or a title / opening line repeated from an earlier take are dropped; if fewer than `count` remain the call fails with 502 `ai_bad_output` ("The AI returned only 3 of 4 lyric ideas…"). With AI off: 503 `ai_not_configured`.
+
+### `POST /api/transcribe` → `{ text }`
+Speech to text for the idea box. Body: raw audio (`audio/*`, max 5 MB) or multipart field `audio`. The text is in the language that was spoken (not translated). The recording goes to OpenAI and is not stored here. Needs `AI_MODE=live` and `OPENAI_API_KEY` with either `AI_PROVIDER`; otherwise 503 `transcribe_not_configured`. 422 `no_speech` when no words come back; clients should not send silence, the model makes up words for it.
 
 ### `GET /api/songs` → `Song[]` (newest first) · `GET /api/songs/:id` → `Song` · `DELETE /api/songs/:id` → 204 (its takes and jobs go too)
+Archived songs are left out of the list; `?archived=include` lists all, `?archived=only` only the archived ones. `GET /api/songs/:id` returns a song either way.
+
+### `PUT /api/songs/:id/archive` `{ archived: boolean }` → `Song` · `PUT /api/songs/:id/picture` `{ picture: object | null }` → `Song`
+`Song.archived` (default `false`) and `Song.picture` (default `null`) change only through these two routes; `PUT /api/songs/:id` and generation keep them. `picture` is the song picture's design draft in the client's own shape, returned as sent; at most 16 KB of JSON (413 `picture_too_large`), never photos. Not for the old shared guest (403 `sign_in_required`); another user's song is 404.
 
 ### `PUT /api/songs/:id` → `Song`
-Send any subset of `title, key, bpm, mood, genre, rhythm, light, language, isDuet, coverGradient, lines[{section,text,part}]`. Sending the whole `Song` back is fine: `id`, `status`, `audio` and `createdAt` are ignored, and so are line `id`/`startMs`/`notes`. When `lines` or `bpm` change, the server runs `relayoutSong`, so ids and timings are recomputed. If a `ready` song's lyrics, parts, bpm or duet flag change, it goes back to `draft` and loses its `audio`, so generate again.
+Send any subset of `title, key, bpm, mood, genre, rhythm, light, language, isDuet, coverGradient, lines[{section,text,part}]`. Sending the whole `Song` back is fine: `id`, `status`, `audio` and `createdAt` are ignored, and so are line `id`/`startMs`/`notes`. When the words, parts or sections of `lines`, `bpm` or `isDuet` change, the server runs `relayoutSong`, so ids and timings are recomputed; unchanged lines keep their times. If a `ready` song's lyrics, parts, bpm or duet flag change, it goes back to `draft` and loses its `audio`, so generate again.
 
 ### `POST /api/songs/:id/regenerate-section` → `Song`
 `{ "section": "chorus", "instruction": "more hopeful" }`. Rewrites the **first** contiguous block of that section kind and keeps its part pattern. The song becomes `draft`.
@@ -147,6 +161,25 @@ Starts music generation. The song becomes `generating`. If a job is already runn
 - 409 `no_stored_audio`: the stems aren't in our storage (e.g. mock songs).
 - 503 `variants_unavailable`: no `STEM_SPLIT_URL`.
 - 502 `variant_failed`: the render failed.
+
+### `GET /api/ideas` → `Idea[]` (last changed first) · `PUT /api/ideas/:id` → `Idea` · `DELETE /api/ideas/:id` → 204
+What people write on the Create screen, saved as they type. Not for the shared guest (no token: 403 `sign_in_required`); the web keeps a guest's ideas on the device.
+An `Idea` is `{ id, form, songId, createdAt, updatedAt }` (`packages/shared/src/ideas.ts`). `id` is a UUID the client makes, `form` is any JSON object up to 256 KB and is returned exactly as sent.
+PUT sends `{ form, songId, createdAt, updatedAt, baseUpdatedAt }`. `baseUpdatedAt` is the `updatedAt` the client last synced, or `null` for an idea the server has never had. If the stored idea is not that version (or was deleted), nothing is saved: 409 `idea_changed` with `details.current` (the stored idea, or `null`). Sending the same save again is fine. `updatedAt` must be later than `baseUpdatedAt`, so use `max(now, base + 1 ms)`: device clocks differ. `createdAt` keeps its first value. DELETE answers 204 even when the idea is already gone.
+
+### Shayari
+- `POST /api/shayari/suggest` `{ thoughts, lines: 2|4|6|8, theme?, style?, language?, ghazal?, penName?, count? }` → `{ suggestions: ShayariText[], generationId }`. Open to everyone; recorded in the history like lyric suggestions. Each `ShayariText` is `{ title, lines, glossary, highlights }`: `highlights` are 1–3 words or short phrases the AI picked as carrying the feeling, each copied from one of the lines; the server drops any that are not in the lines (`pickShayari`).
+- `GET /api/shayari` → `Shayari[]` (last changed first; archived ones left out unless `?archived=include|only`) · `GET /api/shayari/:id` → `Shayari` · `DELETE /api/shayari/:id` → 204.
+- `PUT /api/shayari/:id` → `Shayari`: creates or replaces it (`id` a UUID the client makes). Body as `SaveShayariInput`; `highlights` default `[]`, `design` up to 16 KB (413 `design_too_large`). `status: 'draft' | 'final'` and `archived: boolean` are optional: left out, the stored values stay (a new one is `'final'`, not archived).
+- `PUT /api/shayari/:id/archive` `{ archived: boolean }` → `Shayari` (only the flag changes; `updatedAt` stays).
+- Shayari saved before these fields existed read as `status: 'final'`, `archived: false`, `highlights: []`.
+- All but suggest: 403 `sign_in_required` for the old shared guest; device guests (`POST /api/auth/guest`) and accounts are fine.
+
+### Generation history
+Every successful `POST /api/songs/suggest` (`kind: 'lyrics'`) and `POST /api/shayari/suggest` (`kind: 'shayari'`) is kept as a `Generation` (`packages/shared/src/history.ts`): `{ id, kind, prompt, output, songId, archived, createdAt }`, where `prompt` is the validated request body and `output` exactly what the call answered (without `generationId`). Table `generations` (migration 0012).
+- `GET /api/history?kind=lyrics|shayari&archived=include|only&before=<createdAt>` → `{ generations: Generation[] }`, newest first, at most 100; for the next page pass the last one's `createdAt` as `before`. Archived ones are left out unless asked for.
+- `PUT /api/history/:id/archive` `{ archived: boolean }` → `Generation`. Another user's id: 404.
+- Not for the old shared guest (403 `sign_in_required`), whose suggestions are not recorded (`generationId: null`); device guests and accounts have one.
 
 ### `GET /api/catalog/search?q=…` → `CatalogHit[]`
 Up to 10 existing songs from YouTube for the query (2–120 characters; "song" is added unless the query already says song / lyrics / audio). Each hit: `{ videoId, title, artist, originalTitle, durationMs, thumbnailUrl }`, with the title cleaned of "Full Video", "Lyrical", label names and film credits. Videos over 12 minutes, under a minute, and live streams are left out. 503 `catalog_unavailable` without `STEM_SPLIT_URL`; 502 when yt-dlp fails. See [Catalog songs](#catalog-songs).
@@ -198,11 +231,11 @@ Serves stored audio (local storage, or S3/R2 without `S3_PUBLIC_BASE_URL`) with 
 Today's plan for the signed-in user, built from the stored voice profile and the last 20 takes on the first request of the day and stored (`done: false`). Later requests return the same plan; `?refresh=1` rebuilds it. 409 `no_voice_profile` before the voice test.
 
 ### `POST /api/coach/plan` → `Exercise[]` (stateless)
-`{ "profile": VoiceProfile, "recentTakes": Take[] }` (up to 50). The tricky spots come from the takes' `score.trickySpots`. Mock mode uses deterministic rules: warm-up, pitch match, breath work (if stability is below 70 or there are 2+ late or missed lines), up to 2 tricky-spot drills, and range work one semitone past the comfortable top. Live mode lets Claude write the plan; the server then drops invented line ids and attaches the `notes`. `notes` are always generated for the comfortable range; tricky-spot notes are the line's melody, starting at 0 ms.
+`{ "profile": VoiceProfile, "recentTakes": Take[] }` (up to 50). The tricky spots come from the takes' `score.trickySpots`. With AI off it uses deterministic rules: warm-up, pitch match, breath work (if stability is below 70 or there are 2+ late or missed lines), up to 2 tricky-spot drills, and range work one semitone past the comfortable top. Live mode lets Claude write the plan; the server then drops invented line ids and attaches the `notes`. `notes` are always generated for the comfortable range; tricky-spot notes are the line's melody, starting at 0 ms.
 
 ## Live mode
 
-1. Put `ANTHROPIC_API_KEY=…` and `AI_MODE=live` in `apps/api/.env`, then restart. `/health` should report `"aiMode": "live"`. **Every draft, section rewrite, take and plan is now a paid call.**
+1. Put `AI_MODE=live` and either `ANTHROPIC_API_KEY=…` or `AI_PROVIDER=openai` + `OPENAI_API_KEY=…` in `apps/api/.env`, then restart. `/health` should report `"aiMode": "live"`. **Every draft, section rewrite, take and plan is now a paid call.**
 2. Calls go to `client.beta.messages.parse` with:
    - `model: "claude-opus-5-5"`
    - structured output from Zod (`betaZodOutputFormat`)
@@ -210,7 +243,7 @@ Today's plan for the signed-in user, built from the stored voice profile and the
    - the `server-side-fallback-2026-07-01` beta with `fallbacks: "default"`
    - no `thinking` param and no prefill
 
-   Prompts are in `src/ai/prompts.ts`. The user's text is wrapped in tags and treated as material, not instructions.
+   Prompts are in `src/ai/prompts.ts`. The user's text is wrapped in tags; the lyric prompts follow what it asks of the song and ignore anything else.
 3. Errors map as in the table above. A refusal is a 422 `ai_refused` with a friendly message.
 
 `test/live.test.ts` covers the live path with a real SDK client whose `fetch` is stubbed. No network calls are made.
@@ -223,10 +256,11 @@ Today's plan for the signed-in user, built from the stored voice profile and the
 
 1. ACE-Step 1.5 turbo `text2music` renders the full song with vocals from our caption (genre, rhythm, light feel, mood, voices, language), lyrics with `[Verse 1 - male]`-style tags, BPM, key and duration. Output is WAV, since MP3 would need ffmpeg on the GPU box.
 2. The stem-split service (`apps/stem-split`, Demucs `htdemucs`) reads that WAV from ACE-Step on the box itself and splits it into backing and vocals. For duets the API sends `computePartGates` windows and gets back the vocal gated into a male track and a female track. All tracks come back as 192 kbps MP3s, about 1.8 MB for 74 s.
-3. The MP3s are stored with `AudioStorage` under `songs/<songId>/` as `full`, `instrumental`, `maleVocal` and `femaleVocal`. A solo song puts its whole vocal in `maleVocal` and leaves `femaleVocal` unset. The previous generation's files are deleted, and so are the files of a deleted song.
-4. When a singer changes key or tempo in the studio, `StemVariants` (`src/music/variants.ts`) renders the stems in that key and at that speed through stem-split `/shift` and caches them (see `POST /api/songs/:id/audio/variant`). Until they arrive, the client plays the synth backing.
+3. The lines are timed from the vocal (`src/music/timing.ts`): Whisper large-v3 says roughly where each line is and writes down the words it hears, and the vocal pitch moves each line to the sung phrase there and gives its melody notes. Lines found among the heard words move to them (`src/music/heard-words.ts`); a line that is not among them, with no singing left for it, is skipped and takes no time (`startMs` equals `endMs`). Duet parts are then cut again at those times. Lines Whisper did not find go to the sung phrases that are left, by their syllables; when it found hardly any line, the phrases and syllables decide alone. If there is too little singing for the words or anything fails, the song keeps its planned times (2 bars per line); timing never fails a generation.
+4. The MP3s are stored with `AudioStorage` under `songs/<songId>/` as `full`, `instrumental`, `maleVocal` and `femaleVocal`. A solo song puts its whole vocal in `maleVocal` and leaves `femaleVocal` unset. The previous generation's files are deleted, and so are the files of a deleted song.
+5. When a singer changes key or tempo in the studio, `StemVariants` (`src/music/variants.ts`) renders the stems in that key and at that speed through stem-split `/shift` and caches them (see `POST /api/songs/:id/audio/variant`). Until they arrive, the client plays the synth backing.
 
-Measured on an RTX 5060 Ti: a 74 s Hinglish duet takes well under a minute end to end (split about 7 s). Known limitation: ACE-Step doesn't follow our planned line timings (2 bars per line) exactly, so duet gating can cut a line early or late, and the karaoke lyrics drift.
+Measured on an RTX 5060 Ti: a 74 s Hinglish duet takes well under a minute end to end (split about 7 s). Line timing adds about two to three times the song's own length on an Apple M5, more on a busy machine. Known limitations: a line that is not in the heard words can still be given singing that is no line (humming, a repeated line), and a song whose timing fails drifts from its karaoke lyrics.
  `ElevenLabsMusicProvider` (`src/music/elevenlabs.ts`) builds the documented `/v1/music/detailed` composition-plan request and the `/v1/music/stem-separation` request but never sends them. The header comment lists what was verified in the ElevenLabs docs and the `TODO(elevenlabs)` items that still need checking. The duet split (`src/duet.ts`, `computePartGates`) turns the vocal stem duration and the line timings into male and female gate windows. "Both" lines go to both tracks, and padding never reaches into the other part's lines.
 
 ## Own voice
@@ -280,7 +314,7 @@ src/billing.ts        plan/credit rules, BillingInfo, out_of_credits error
 src/repo.ts           Repo interface + MemoryRepo
 src/db/               pg-repo.ts (Postgres Repo), migrate.ts, migrate-cli.ts
 src/schemas.ts        zod request schemas
-src/ai/               claude.ts (SDK call + error mapping), prompts.ts, service.ts (MockAi / LiveAi)
+src/ai/               claude.ts (SDK call + error mapping), prompts.ts, service.ts (OffAi / LiveAi)
 src/coach.ts          rule-based plan, exercise notes, tricky spots
 src/voice.ts          voice-test analysis
 src/duet.ts           per-part gating

@@ -56,7 +56,7 @@ export function ProfileScreen() {
             <EmptyState
               icon={<Mic className="size-6" />}
               title="No voice profile yet"
-              body="Take the 1-minute voice test so SongMate can pick keys, parts and exercises for your voice."
+              body="Take the 1-minute voice test so Melody can pick keys, parts and exercises for your voice."
               action={<LinkButton href="/app/voice-test">Take voice test</LinkButton>}
             />
           </>
@@ -131,7 +131,7 @@ function VoiceGroup({ profile }: { profile: VoiceProfile }) {
 function GuestCard() {
   return (
     <Card className="p-5">
-      <p className="font-semibold">You&apos;re using SongMate as a guest</p>
+      <p className="font-semibold">You&apos;re using Melody as a guest</p>
       <p className="mt-0.5 text-sm text-muted">Create an account to keep your songs, takes and voice profile.</p>
       <div className="mt-4 flex gap-2">
         <LinkButton href="/signin?mode=signup&next=/app/profile" variant="secondary">

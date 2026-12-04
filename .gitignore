@@ -18,3 +18,7 @@ apps/stem-split/out/
 
 # Python (apps/lyrics-align)
 apps/lyrics-align/.venv/
+apps/lyrics-align/.venv-whisper/
+
+# Local agent worktrees
+.claude/worktrees/

@@ -4,14 +4,17 @@ import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { bestTranspose, buildLines, draftSong, relayoutSong, scoreTake, transposeKey } from './shared.ts';
-import type { CreateSongInput, Exercise, ProgressPoint, Song, VoiceProfile } from './shared.ts';
+import { bestTranspose, buildLines, HISTORY_PAGE_SIZE, newSong, relayoutSong, scoreTake, SHAYARI_LIMITS, transposeKey } from './shared.ts';
+import type { CreateSongInput, Exercise, Generation, GenerationKind, ProgressPoint, Song, VoiceProfile } from './shared.ts';
 import type { Config } from './config.ts';
 import { EmailTakenError, GUEST_USER_ID } from './repo.ts';
 import type { Repo, StoredTake, User } from './repo.ts';
-import { hashPassword, hashToken, newSessionToken, SESSION_DAYS, verifyPassword } from './auth.ts';
+import { GUEST_SESSION_DAYS, hashPassword, hashToken, newSessionToken, SESSION_DAYS, verifyPassword } from './auth.ts';
+import { Accounts } from './accounts.ts';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import type { JobRunner } from './jobs.ts';
 import type { AiService, LyricsDraft } from './ai/service.ts';
+import { isSpeechScript, type Transcriber } from './ai/transcribe.ts';
 import { firstBlock } from './ai/service.ts';
 import { collectTrickySpots } from './coach.ts';
 import { HttpError, notFound } from './errors.ts';
@@ -21,11 +24,16 @@ import { renderMockTrack } from './music/synth.ts';
 import type { MockTrack } from './music/synth.ts';
 import { AUDIO_TYPES, baseContentType, isValidKey, MEDIA_ROUTE_PREFIX, MemoryStorage } from './storage/storage.ts';
 import type { AudioStorage } from './storage/storage.ts';
-import { songAudioPrefix } from './music/acestep.ts';
+import { listSamples } from './music/style-samples.ts';
 import { NoStoredAudioError, roundTempo } from './music/variants.ts';
 import type { StemVariants } from './music/variants.ts';
 import type { CatalogService } from './catalog/service.ts';
+import { toolRoutes } from './tools/routes.ts';
+import type { ToolRunner } from './tools/runner.ts';
+import { listVoices } from './tools/voices.ts';
 import {
+  ArchiveBodySchema,
+  ArchivedQuerySchema,
   AudioVariantBodySchema,
   CatalogImportBodySchema,
   CatalogSearchQuerySchema,
@@ -33,10 +41,18 @@ import {
   CreateTakeBodySchema,
   DraftSongBodySchema,
   ExercisePatchBodySchema,
+  GenerationIdSchema,
+  HistoryQuerySchema,
+  IdeaIdSchema,
   LoginBodySchema,
   RegenerateSectionBodySchema,
+  SaveIdeaBodySchema,
+  SaveShayariBodySchema,
+  ShayariIdSchema,
+  SuggestShayariBodySchema,
   SaveVoiceProfileBodySchema,
   SignupBodySchema,
+  SongPictureBodySchema,
   SuggestLyricsBodySchema,
   UpdateSongBodySchema,
   VoiceAnalyzeBodySchema,
@@ -45,6 +61,8 @@ import {
 export interface AppDeps {
   repo: Repo;
   ai: AiService;
+  /** Speech to text. Unset: POST /api/transcribe answers 503. */
+  transcribe?: Transcriber;
   jobs: JobRunner;
   config: Pick<Config, 'aiMode' | 'musicProvider'>;
   /** Music provider name for /health. */
@@ -57,17 +75,31 @@ export interface AppDeps {
   now?: () => Date;
   /** Key / tempo variants of generated stems (needs the stem-split service). Unset: not offered. */
   stemVariants?: StemVariants;
+  /** Studio tools (mastering, stems, …). Unset: the tool routes answer 503. */
+  tools?: ToolRunner;
+  /** Whether the stem service can also split drums, bass and other. Unset: it can't. */
+  canSplitFour?: () => Promise<boolean>;
+  /** Upload limit for the tools. Default 100 MB. */
+  maxToolBytes?: number;
   /** Catalog search and import (yt-dlp + stem-split). Unset: the catalog routes answer 503. */
   catalog?: CatalogService;
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
+/** The largest saved Create form: far more than one idea needs, with all its lyrics. */
+const MAX_IDEA_BYTES = 256 * 1024;
+/** A song picture's design draft, as JSON (photos stay on the device). */
+const MAX_SONG_PICTURE_BYTES = 16 * 1024;
 const DEFAULT_MAX_AUDIO_BYTES = 20 * 1024 * 1024;
+/** A whole song as WAV: 9 minutes at CD quality. */
+const DEFAULT_MAX_TOOL_BYTES = 100 * 1024 * 1024;
 /** PUT/POST /api/takes/:id/audio gets its own (larger) body limit. */
 const TAKE_AUDIO_PATH = /^\/api\/takes\/[^/]+\/audio\/?$/;
 /** PUT/POST /api/profile/voice/consent-audio: same limit as take audio. */
 const CONSENT_AUDIO_PATH = /^\/api\/profile\/voice\/consent-audio\/?$/;
+/** POST /api/tools/uploads: a whole song, so larger than a recording. */
+const TOOL_UPLOAD_PATH = /^\/api\/tools\/uploads\/?$/;
 const isAudioUploadPath = (path: string) => TAKE_AUDIO_PATH.test(path) || CONSENT_AUDIO_PATH.test(path);
 
 /** Parses a single `bytes=a-b` / `bytes=a-` / `bytes=-n` range. null = no/ignored range, 'invalid' = 416. */
@@ -104,9 +136,9 @@ function melodyRange(song: Song): { low: number; high: number } | undefined {
   return midis.length ? { low: Math.min(...midis), high: Math.max(...midis) } : undefined;
 }
 
-/** Song from the AI draft: shared draftSong() supplies bpm/cover/etc., buildLines() the timings and melody. */
+/** Song from the AI draft: shared newSong() supplies bpm/cover/etc., buildLines() the timings and melody. */
 export function songFromDraft(input: CreateSongInput, draft: LyricsDraft, profile?: VoiceProfile): Song {
-  const base = draftSong(input);
+  const base = newSong(input);
   const id = `song-${randomUUID()}`;
   const lines = buildLines(id, draft.lines, base.bpm);
   const song = relayoutSong({ ...base, id, title: draft.title, lines });
@@ -118,7 +150,7 @@ export function songFromDraft(input: CreateSongInput, draft: LyricsDraft, profil
   return { ...song, key };
 }
 
-type Env = { Variables: { userId: string; tokenHash?: string } };
+export type Env = { Variables: { userId: string; tokenHash?: string } };
 
 /** Local calendar day, YYYY-MM-DD (the coach plan is per day). */
 const today = () => new Date().toLocaleDateString('en-CA');
@@ -128,12 +160,29 @@ function bearer(c: Context): string | undefined {
   return m?.[1];
 }
 
+/** New guests per address in GUEST_WINDOW_MS (a school or office shares one address). */
+const GUESTS_PER_WINDOW = 30;
+const GUEST_WINDOW_MS = 60 * 60_000;
+
+/** The caller's address: the first X-Forwarded-For hop behind a proxy, else the socket's. */
+function clientIp(c: Context<Env>): string {
+  const forwarded = c.req.header('X-Forwarded-For')?.split(',')[0]?.trim();
+  if (forwarded) return forwarded;
+  try {
+    return getConnInfo(c).remote.address ?? 'unknown';
+  } catch {
+    return 'unknown'; // no socket (app.request in tests)
+  }
+}
+
 export function createApp(deps: AppDeps) {
   const { repo, ai, jobs } = deps;
   const storage = deps.storage ?? new MemoryStorage(`http://localhost${MEDIA_ROUTE_PREFIX.replace(/\/$/, '')}`);
   const maxAudioBytes = deps.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES;
   const audioMb = Math.round((maxAudioBytes / 1024 / 1024) * 10) / 10;
+  const maxToolBytes = deps.maxToolBytes ?? DEFAULT_MAX_TOOL_BYTES;
   const now = deps.now ?? (() => new Date());
+  const accounts = new Accounts({ repo, storage, stemVariants: deps.stemVariants, tools: deps.tools });
   const app = new Hono<Env>();
 
   app.use(
@@ -159,7 +208,14 @@ export function createApp(deps: AppDeps) {
       throw new HttpError(413, 'payload_too_large', `Recording is larger than ${audioMb} MB.`);
     },
   });
-  app.use('/api/*', (c, next) => (isAudioUploadPath(c.req.path) ? audioLimit(c, next) : jsonLimit(c, next)));
+  const tooLarge = (what: string, bytes: number) => new HttpError(413, 'payload_too_large', `${what} is larger than ${Math.round((bytes / 1024 / 1024) * 10) / 10} MB.`);
+  const toolLimit = bodyLimit({
+    maxSize: maxToolBytes,
+    onError: () => {
+      throw tooLarge('The file', maxToolBytes);
+    },
+  });
+  app.use('/api/*', (c, next) => (TOOL_UPLOAD_PATH.test(c.req.path) ? toolLimit(c, next) : isAudioUploadPath(c.req.path) ? audioLimit(c, next) : jsonLimit(c, next)));
 
   app.onError((err, c) => {
     if (err instanceof z.ZodError) {
@@ -180,7 +236,18 @@ export function createApp(deps: AppDeps) {
   });
   app.notFound((c) => c.json({ error: { code: 'not_found', message: `No route for ${c.req.method} ${c.req.path}.` } }, 404));
 
-  // Who is calling: a valid bearer token → its user; no token → the shared guest user.
+  // When each user was last noted as seen (at most once a minute each, so most requests write nothing).
+  const lastTouch = new Map<string, number>();
+  const seen = (userId: string) => {
+    const t = Date.now();
+    if (t - (lastTouch.get(userId) ?? 0) < 60_000) return;
+    if (lastTouch.size > 10_000) lastTouch.clear();
+    lastTouch.set(userId, t);
+    void repo.touchUser(userId).catch((err) => console.warn('[auth] could not note a visit:', err instanceof Error ? err.message : err));
+  };
+
+  // Who is calling: a valid bearer token → its user; no token → the shared guest user (older app
+  // versions; current clients get a guest of their own from POST /api/auth/guest).
   // A token that is unknown or expired is a 401 so clients drop it instead of silently becoming the guest.
   app.use('/api/*', async (c, next) => {
     const token = bearer(c);
@@ -193,6 +260,7 @@ export function createApp(deps: AppDeps) {
     if (!userId) throw new HttpError(401, 'invalid_token', 'Your session has expired. Please sign in again.');
     c.set('userId', userId);
     c.set('tokenHash', tokenHash);
+    seen(userId);
     return next();
   });
 
@@ -233,7 +301,7 @@ export function createApp(deps: AppDeps) {
    * Reads an audio upload: raw body with an audio/* Content-Type, or multipart/form-data with the file in
    * an `audio` (or `file`) field. Throws the 400/415/413 errors shared by every audio upload route.
    */
-  const readAudioUpload = async (c: Context<Env>): Promise<{ bytes: Uint8Array; type: string; ext: string }> => {
+  const readAudioUpload = async (c: Context<Env>, maxBytes = maxAudioBytes): Promise<{ bytes: Uint8Array; type: string; ext: string }> => {
     const header = baseContentType(c.req.header('Content-Type'));
     let bytes: Uint8Array;
     let type: string;
@@ -255,7 +323,7 @@ export function createApp(deps: AppDeps) {
     const ext = AUDIO_TYPES[type];
     if (!ext) throw new HttpError(415, 'unsupported_media_type', `Upload an audio file (webm, ogg, mp4/m4a, aac, mp3, wav or flac), not "${type || 'unknown'}".`);
     if (!bytes.byteLength) throw new HttpError(400, 'empty_audio', 'The recording is empty.');
-    if (bytes.byteLength > maxAudioBytes) throw new HttpError(413, 'payload_too_large', `Recording is larger than ${audioMb} MB.`);
+    if (bytes.byteLength > maxBytes) throw tooLarge('Recording', maxBytes);
     return { bytes, type, ext };
   };
 
@@ -269,6 +337,9 @@ export function createApp(deps: AppDeps) {
     }
   };
 
+  // Everyone without a token shares GUEST_USER_ID, so a voice recording there would be anyone's to use.
+  const sharedGuestVoice = () => new HttpError(403, 'sign_in_required', 'Update the app or sign in to sing songs in your own voice.');
+
   const noVoiceProfile = () => new HttpError(409, 'no_voice_profile', 'Take the voice test first so your coach knows your range.');
 
   /** The user as clients see it: credits after today's top-up, no internal fields. */
@@ -279,7 +350,9 @@ export function createApp(deps: AppDeps) {
 
   const startSession = async (user: User) => {
     const { token, tokenHash } = newSessionToken();
-    await repo.createSession(tokenHash, user.id, new Date(Date.now() + SESSION_DAYS * 86_400_000));
+    // A guest can't sign in again, so its session lasts until the guest is cleaned up for disuse.
+    const days = user.isGuest ? GUEST_SESSION_DAYS : SESSION_DAYS;
+    await repo.createSession(tokenHash, user.id, new Date(Date.now() + days * 86_400_000));
     return { token, user: publicUser(user) };
   };
 
@@ -293,10 +366,39 @@ export function createApp(deps: AppDeps) {
 
   // ---------- auth & profile ----------
 
+  // A guest of the caller's own (one per device): its songs, takes and voice are nobody else's.
+  // Signing up with its token turns it into the account; signing in elsewhere leaves it as it is.
+  const guestsMade = new Map<string, { count: number; until: number }>();
+  app.post('/api/auth/guest', async (c) => {
+    const ip = clientIp(c);
+    const t = Date.now();
+    let w = guestsMade.get(ip);
+    if (!w || w.until <= t) {
+      if (guestsMade.size > 10_000) guestsMade.clear();
+      w = { count: 0, until: t + GUEST_WINDOW_MS };
+      guestsMade.set(ip, w);
+    }
+    if (++w.count > GUESTS_PER_WINDOW) {
+      const wait = Math.ceil((w.until - t) / 1000);
+      throw new HttpError(429, 'too_many_guests', 'Too many new guests from this network. Try again later, or sign in.', undefined, { 'Retry-After': String(wait) });
+    }
+    return c.json(await startSession(await repo.createGuest()), 201);
+  });
+
   app.post('/api/auth/signup', async (c) => {
     const b = await body(c, SignupBodySchema);
     try {
-      const user = await repo.createUser({ email: b.email, passwordHash: await hashPassword(b.password), displayName: b.displayName ?? b.email.split('@')[0] });
+      const input = { email: b.email, passwordHash: await hashPassword(b.password), displayName: b.displayName ?? b.email.split('@')[0] };
+      // Signing up as a device guest keeps what the guest made: the guest becomes the account.
+      const caller = uid(c);
+      const upgraded = caller !== GUEST_USER_ID ? await repo.upgradeGuest(caller, input) : undefined;
+      if (upgraded) {
+        const tokenHash = c.get('tokenHash');
+        if (tokenHash) await repo.deleteSession(tokenHash);
+        return c.json(await startSession(upgraded), 201);
+      }
+      if (caller !== GUEST_USER_ID) throw new HttpError(409, 'signed_in', 'Sign out before creating another account.');
+      const user = await repo.createUser(input);
       return c.json(await startSession(user), 201);
     } catch (err) {
       if (err instanceof EmailTakenError) throw new HttpError(409, 'email_taken', err.message);
@@ -350,6 +452,7 @@ export function createApp(deps: AppDeps) {
   // Upload (or replace) the voice test's consent recording (the user reading the consent phrase).
   // Same body formats, types, size limit and errors as take audio; 409 no_voice_profile until a profile is saved.
   const uploadConsentAudio = async (c: Context<Env>) => {
+    if (uid(c) === GUEST_USER_ID) throw sharedGuestVoice();
     const profile = await repo.getVoiceProfile(uid(c));
     if (!profile) throw noVoiceProfile();
     const { bytes, type, ext } = await readAudioUpload(c);
@@ -398,7 +501,7 @@ export function createApp(deps: AppDeps) {
   // Creating a song is what costs a credit (billing.ts). Send an `Idempotency-Key` header to make retries
   // safe: a repeat with the same key returns the first song (200) without writing or paying again.
   app.post('/api/songs/draft', async (c) => {
-    const { voiceProfile, ...input } = await body(c, DraftSongBodySchema);
+    const { voiceProfile, generationId, ...input } = await body(c, DraftSongBodySchema);
     const key = c.req.header('Idempotency-Key')?.trim() || undefined;
     if (key !== undefined && !IDEMPOTENCY_KEY.test(key)) {
       throw new HttpError(400, 'validation_error', 'Some fields are missing or invalid.', [{ path: 'Idempotency-Key', message: 'Use 1–200 visible ASCII characters, e.g. a UUID.' }]);
@@ -418,6 +521,7 @@ export function createApp(deps: AppDeps) {
     if (!before.canCreateSong) throw outOfCreditsError(before);
 
     const profile = voiceProfile ?? (await repo.getVoiceProfile(uid(c)));
+    if (input.ownVoice && uid(c) === GUEST_USER_ID) throw sharedGuestVoice();
     if (input.ownVoice && !(await repo.getVoiceProfile(uid(c)))?.consentAudioUrl) {
       throw new HttpError(409, 'no_voice_recording', 'Take the voice test first so the song can be sung in your voice.');
     }
@@ -425,6 +529,10 @@ export function createApp(deps: AppDeps) {
     const draft: LyricsDraft = input.lyrics ? { title: input.lyrics.title, key: null, lines: input.lyrics.lines } : await ai.writeSong(input, profile);
     try {
       const result = await repo.createDraftSong(uid(c), songFromDraft(input, draft, profile), { day: billingDay(now()), idempotencyKey: key });
+      if (result.status === 'created' && generationId && uid(c) !== GUEST_USER_ID) {
+        // History is a nicety: a failed link never fails the song.
+        await repo.linkGenerationSong(uid(c), generationId, result.song.id).catch((err) => console.error(`[history] link ${generationId}: ${(err as Error).message}`));
+      }
       return result.status === 'created' ? c.json(result.song, 201) : replay(result.songId);
     } catch (err) {
       // Another request spent the last credit while the AI was writing.
@@ -433,24 +541,53 @@ export function createApp(deps: AppDeps) {
     }
   });
 
-  // 4–5 lyric suggestions for a thought. Free: only creating the song costs a credit.
+  // What the AI wrote goes into the person's history (GET /api/history). Not for the old shared guest
+  // account, whose history would be everybody's. A failure here never fails the suggestion: null.
+  const recordGeneration = async (c: Context<Env>, kind: GenerationKind, prompt: Record<string, unknown>, output: unknown, songId: string | null) => {
+    if (uid(c) === GUEST_USER_ID) return null;
+    const generation: Generation = { id: randomUUID(), kind, prompt, output, songId, archived: false, createdAt: now().toISOString() };
+    try {
+      await repo.addGeneration(uid(c), generation);
+      return generation.id;
+    } catch (err) {
+      console.warn(`[history] could not record a ${kind} generation:`, err instanceof Error ? err.message : err);
+      return null;
+    }
+  };
+
+  // 2–5 lyric suggestions for a thought. Free: only creating the song costs a credit.
   app.post('/api/songs/suggest', async (c) => {
     const input = await body(c, SuggestLyricsBodySchema);
-    return c.json({ suggestions: await ai.suggestLyrics(input) });
+    const { songId, ...ask } = input;
+    const output = { suggestions: await ai.suggestLyrics(ask) };
+    const generationId = await recordGeneration(c, 'lyrics', input, output, songId ?? null);
+    return c.json({ ...output, generationId });
   });
 
-  app.get('/api/songs', async (c) => c.json(await repo.listSongs(uid(c))));
+  // Speaking an idea instead of typing it. The recording is not stored.
+  app.post('/api/transcribe', async (c) => {
+    if (!deps.transcribe) throw new HttpError(503, 'transcribe_not_configured', 'Speaking your idea is not set up on this server yet. Please type it instead.');
+    // ?script=devanagari|urdu|auto: how spoken Hindi / Urdu is written (default Devanagari).
+    const script = c.req.query('script');
+    const text = await deps.transcribe({ ...(await readAudioUpload(c)), script: isSpeechScript(script) ? script : undefined });
+    if (!text) throw new HttpError(422, 'no_speech', "We didn't hear any words. Please try again.");
+    return c.json({ text });
+  });
 
-  app.get('/api/songs/:id', async (c) => c.json(await getSongOr404(c, c.req.param('id'))));
+  // A song left `generating` by a server that stopped is put back as it is read (jobs.settle).
+  // Archived songs are left out unless ?archived=include (all) or ?archived=only.
+  app.get('/api/songs', async (c) => {
+    const archived = ArchivedQuerySchema.parse(c.req.query('archived'));
+    return c.json(await Promise.all((await repo.listSongs(uid(c), archived)).map((s) => jobs.settle(uid(c), s))));
+  });
+
+  app.get('/api/songs/:id', async (c) => c.json(await jobs.settle(uid(c), await getSongOr404(c, c.req.param('id')))));
 
   app.delete('/api/songs/:id', async (c) => {
     const song = await repo.getSong(uid(c), c.req.param('id'));
     const takes = await repo.listTakes(uid(c), { songId: c.req.param('id') });
     if (!song || !(await repo.deleteSong(uid(c), c.req.param('id')))) throw notFound('Song', c.req.param('id'));
-    await deleteStoredAudio(takes.filter((t) => isOwnTakeAudio(t.id, t.audioUrl)).map((t) => t.audioUrl));
-    // Generated song audio (MUSIC_PROVIDER=acestep stores it under songs/<id>/).
-    await deleteStoredAudio(Object.values(song.audio ?? {}).filter((u) => !!u && !!storage.keyForUrl(u)?.startsWith(songAudioPrefix(song.id))));
-    await deps.stemVariants?.deleteAll(song.id);
+    await accounts.deleteSongFiles(song, takes);
     return c.body(null, 204);
   });
 
@@ -484,14 +621,42 @@ export function createApp(deps: AppDeps) {
     const lyricsChanged =
       lines !== undefined &&
       (lines.length !== song.lines.length || lines.some((l, i) => l.text !== song.lines[i].text || l.part !== song.lines[i].part || l.section !== song.lines[i].section));
-    if (lines) next = { ...next, lines: lines.map((l, i) => ({ ...l, id: `${song.id}-l${i}`, startMs: 0, endMs: 0, notes: [] })) };
-    if (lines || patch.bpm !== undefined) next = relayoutSong(next);
-    // Audio no longer matches new lyrics/tempo/parts: back to draft so the client regenerates.
-    if (song.status === 'ready' && (lyricsChanged || (patch.bpm !== undefined && patch.bpm !== song.bpm) || (patch.isDuet !== undefined && patch.isDuet !== song.isDuet))) {
+    const bpmChanged = patch.bpm !== undefined && patch.bpm !== song.bpm;
+    // Unchanged lines keep their times: a generated song's are fitted to its singing (music/timing.ts).
+    if (lines && lyricsChanged) next = { ...next, lines: lines.map((l, i) => ({ ...l, id: `${song.id}-l${i}`, startMs: 0, endMs: 0, notes: [] })) };
+    // Audio no longer matches new lyrics/tempo/parts: back to the planned times and to draft, so the client regenerates.
+    const outdated = lyricsChanged || bpmChanged || (patch.isDuet !== undefined && patch.isDuet !== song.isDuet);
+    if (outdated) next = relayoutSong(next);
+    if (song.status === 'ready' && outdated) {
       next = { ...next, status: 'draft' };
       delete next.audio;
     }
     return c.json(await repo.saveSong(uid(c), next));
+  });
+
+  // The shared guest account's songs are everybody's: archiving them or changing their picture would be too.
+  const sharedGuestSongs = (c: Context<Env>) => {
+    if (uid(c) === GUEST_USER_ID) throw new HttpError(403, 'sign_in_required', 'Sign in to archive songs or save their pictures.');
+  };
+
+  app.put('/api/songs/:id/archive', async (c) => {
+    sharedGuestSongs(c);
+    const { archived } = await body(c, ArchiveBodySchema);
+    const song = await repo.setSongArchived(uid(c), c.req.param('id'), archived);
+    if (!song) throw notFound('Song', c.req.param('id'));
+    return c.json(await jobs.settle(uid(c), song));
+  });
+
+  // The song picture's design draft (the client's own shape), or null to clear it.
+  app.put('/api/songs/:id/picture', async (c) => {
+    sharedGuestSongs(c);
+    const { picture } = await body(c, SongPictureBodySchema);
+    if (picture && Buffer.byteLength(JSON.stringify(picture)) > MAX_SONG_PICTURE_BYTES) {
+      throw new HttpError(413, 'picture_too_large', `The song picture's design can be at most ${MAX_SONG_PICTURE_BYTES / 1024} KB. Photos stay on the device and are not sent.`);
+    }
+    const song = await repo.setSongPicture(uid(c), c.req.param('id'), picture);
+    if (!song) throw notFound('Song', c.req.param('id'));
+    return c.json(await jobs.settle(uid(c), song));
   });
 
   app.post('/api/songs/:id/regenerate-section', async (c) => {
@@ -514,6 +679,117 @@ export function createApp(deps: AppDeps) {
     if (!song.lines.length) throw new HttpError(400, 'no_lyrics', 'Add some lyrics before generating music.');
     const { job, existing } = await jobs.startGeneration(uid(c), song);
     return c.json({ jobId: job.id, status: job.status, existing }, 202);
+  });
+
+  // ---------- ideas (what people write on the Create screen) ----------
+
+  // All guests share one account, so a guest's ideas would be everybody's: they stay on the device.
+  app.use('/api/ideas/*', async (c, next) => {
+    if (uid(c) === GUEST_USER_ID) throw new HttpError(403, 'sign_in_required', 'Sign in to save your ideas to your account.');
+    return next();
+  });
+
+  app.get('/api/ideas', async (c) => c.json(await repo.listIdeas(uid(c))));
+
+  // Saves the whole idea, unless it changed since the version the client started from.
+  app.put('/api/ideas/:id', async (c) => {
+    const id = IdeaIdSchema.parse(c.req.param('id'));
+    const { baseUpdatedAt, ...b } = await body(c, SaveIdeaBodySchema);
+    if (Buffer.byteLength(JSON.stringify(b.form)) > MAX_IDEA_BYTES) throw new HttpError(413, 'idea_too_large', `An idea can be at most ${MAX_IDEA_BYTES / 1024} KB.`);
+    const result = await repo.saveIdea(uid(c), { id, ...b }, baseUpdatedAt);
+    if (result.status === 'conflict') {
+      throw new HttpError(409, 'idea_changed', result.current ? 'This idea was changed somewhere else.' : 'This idea was deleted somewhere else.', { current: result.current });
+    }
+    return c.json(result.idea);
+  });
+
+  // Also 204 when it is already gone, so a retry is safe.
+  app.delete('/api/ideas/:id', async (c) => {
+    await repo.deleteIdea(uid(c), IdeaIdSchema.parse(c.req.param('id')));
+    return c.body(null, 204);
+  });
+
+  // ---------- shayari ----------
+
+  // A few takes on a thought. Free, like lyric suggestions.
+  app.post('/api/shayari/suggest', async (c) => {
+    const input = await body(c, SuggestShayariBodySchema);
+    const output = { suggestions: await ai.suggestShayari(input) };
+    const generationId = await recordGeneration(c, 'shayari', input, output, null);
+    return c.json({ ...output, generationId });
+  });
+
+  // The old shared guest account would show everybody's shayari to everybody. (Suggest answered above.)
+  app.use('/api/shayari/*', async (c, next) => {
+    if (uid(c) === GUEST_USER_ID) throw new HttpError(403, 'sign_in_required', 'Sign in to save your shayari.');
+    return next();
+  });
+
+  // Archived ones are left out unless ?archived=include (all) or ?archived=only.
+  app.get('/api/shayari', async (c) => c.json(await repo.listShayari(uid(c), ArchivedQuerySchema.parse(c.req.query('archived')))));
+
+  app.get('/api/shayari/:id', async (c) => {
+    const id = ShayariIdSchema.parse(c.req.param('id'));
+    const found = await repo.getShayari(uid(c), id);
+    if (!found) throw notFound('Shayari', id);
+    return c.json(found);
+  });
+
+  // Creates or replaces the whole shayari.
+  app.put('/api/shayari/:id', async (c) => {
+    const id = ShayariIdSchema.parse(c.req.param('id'));
+    const input = await body(c, SaveShayariBodySchema);
+    if (Buffer.byteLength(JSON.stringify(input.design)) > SHAYARI_LIMITS.designBytesMax) {
+      throw new HttpError(413, 'design_too_large', `The card design can be at most ${SHAYARI_LIMITS.designBytesMax / 1024} KB.`);
+    }
+    const at = now().toISOString();
+    // Left out, status and archived keep what is stored (a new one is final and not archived).
+    const stored = input.status === undefined || input.archived === undefined ? await repo.getShayari(uid(c), id) : undefined;
+    const saved = await repo.saveShayari(uid(c), {
+      ...input,
+      status: input.status ?? stored?.status ?? 'final',
+      archived: input.archived ?? stored?.archived ?? false,
+      id,
+      createdAt: at,
+      updatedAt: at,
+    });
+    return c.json(saved);
+  });
+
+  app.put('/api/shayari/:id/archive', async (c) => {
+    const id = ShayariIdSchema.parse(c.req.param('id'));
+    const { archived } = await body(c, ArchiveBodySchema);
+    const saved = await repo.setShayariArchived(uid(c), id, archived);
+    if (!saved) throw notFound('Shayari', id);
+    return c.json(saved);
+  });
+
+  // Also 204 when it is already gone, so a retry is safe.
+  app.delete('/api/shayari/:id', async (c) => {
+    await repo.deleteShayari(uid(c), ShayariIdSchema.parse(c.req.param('id')));
+    return c.body(null, 204);
+  });
+
+  // ---------- history (what the AI wrote: POST /api/songs/suggest and /api/shayari/suggest) ----------
+
+  // The old shared guest account keeps no history (see recordGeneration); device guests do.
+  app.use('/api/history/*', async (c, next) => {
+    if (uid(c) === GUEST_USER_ID) throw new HttpError(403, 'sign_in_required', 'Sign in to keep what the AI wrote for you.');
+    return next();
+  });
+
+  // Newest first, HISTORY_PAGE_SIZE at most; the next page: ?before=<createdAt of the last one>.
+  app.get('/api/history', async (c) => {
+    const q = HistoryQuerySchema.parse({ kind: c.req.query('kind'), archived: c.req.query('archived'), before: c.req.query('before') });
+    return c.json({ generations: await repo.listGenerations(uid(c), { ...q, limit: HISTORY_PAGE_SIZE }) });
+  });
+
+  app.put('/api/history/:id/archive', async (c) => {
+    const id = GenerationIdSchema.parse(c.req.param('id'));
+    const { archived } = await body(c, ArchiveBodySchema);
+    const generation = await repo.setGenerationArchived(uid(c), id, archived);
+    if (!generation) throw notFound('Generation', id);
+    return c.json(generation);
   });
 
   // ---------- catalog (existing songs for karaoke; YouTube, private testing only) ----------
@@ -580,6 +856,9 @@ export function createApp(deps: AppDeps) {
     }
     return c.body(bytes, 200, { ...headers, 'Content-Length': String(size) });
   });
+
+  // Short sung clips to listen to while choosing a style; only the ones that exist.
+  app.get('/api/style-samples', async (c) => c.json({ samples: await listSamples(storage) }));
 
   // ---------- voice ----------
 
@@ -665,6 +944,17 @@ export function createApp(deps: AppDeps) {
   };
   app.put('/api/takes/:id/audio', uploadTakeAudio);
   app.post('/api/takes/:id/audio', uploadTakeAudio);
+
+  // ---------- studio tools ----------
+
+  app.route(
+    '/api/tools',
+    toolRoutes(
+      deps.tools,
+      (c) => readAudioUpload(c, maxToolBytes),
+      async () => ({ voices: await listVoices(storage, (key) => `${MEDIA_ROUTE_PREFIX}${key}`), fourStems: (await deps.canSplitFour?.()) ?? false }),
+    ),
+  );
 
   // ---------- coach ----------
 

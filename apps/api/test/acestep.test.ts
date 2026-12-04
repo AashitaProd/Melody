@@ -4,9 +4,11 @@ import { AceStepClient, AceStepMusicProvider, caption, keyScale, lyricsText, par
 import { lyricsUserPrompt, sectionUserPrompt } from '../src/ai/prompts.ts';
 import { CreateSongInputSchema } from '../src/schemas.ts';
 import { StemSplitClient } from '../src/music/split.ts';
+import type { LineTimer } from '../src/music/timing.ts';
 import { MemoryStorage } from '../src/storage/storage.ts';
 import { loadConfig } from '../src/config.ts';
-import { draftSong, mockSongs } from '../src/shared.ts';
+import { draftSong } from './mock-ai.ts';
+import { mockSongs, relayoutSong } from '../src/shared.ts';
 import type { Song } from '../src/shared.ts';
 
 const BASE = 'http://gpu.test:8001';
@@ -100,7 +102,7 @@ test('mapping: language, key, duration and lyric tags', () => {
   assert.equal(keyScale('f# minor'), 'F# Minor');
   assert.equal(keyScale('Dorian'), 'Dorian');
 
-  const langs = { english: 'en', hindi: 'hi', hinglish: 'hi', punjabi: 'pa' } as const;
+  const langs = { english: 'en', hindi: 'hi', hinglish: 'hi', punjabi: 'pa', urdu: 'ur', bengali: 'bn', tamil: 'ta', telugu: 'te', nepali: 'ne', spanish: 'es', french: 'fr' } as const;
   for (const [language, code] of Object.entries(langs)) {
     const song = draftSong({ thoughts: 'monsoon', mood: 'happy', genre: 'bollywood', language: language as keyof typeof langs, isDuet: false, tempo: 'medium' });
     const p = text2musicParams(song);
@@ -190,14 +192,19 @@ const SPLIT = 'http://gpu.test:8002';
 const MEDIA = 'http://api.test/api/media';
 
 /** Fake ACE-Step + stem-split servers behind one fetch. */
-function fakeGpu() {
+function fakeGpu(gate?: () => Response) {
   const splitBodies: { acestep_path: string; gates: { male: unknown[]; female: unknown[] } | null }[] = [];
+  const gateBodies: { male: { startMs: number }[]; female: unknown[] }[] = [];
   const { f, calls } = fakeFetch((path, call) => {
     if (call.url.startsWith(SPLIT)) {
       if (path === '/split') {
         splitBodies.push(call.body as (typeof splitBodies)[number]);
         const names = ['full', 'instrumental', 'vocals', ...((call.body as { gates: unknown }).gates ? ['male', 'female'] : [])];
         return Response.json({ id: 'abc', sampleRate: 44100, durationMs: 60000, tracks: Object.fromEntries(names.map((n) => [n, `/stems/abc/${n}.mp3`])) });
+      }
+      if (path === '/gate/abc') {
+        gateBodies.push(call.body as (typeof gateBodies)[number]);
+        return gate ? gate() : Response.json({ tracks: { male: '/stems/abc/male2.mp3', female: '/stems/abc/female2.mp3' } });
       }
       const name = /\/stems\/abc\/(\w+)\.mp3$/.exec(path)?.[1];
       return name ? new Response(new TextEncoder().encode(name), { headers: { 'content-type': 'audio/mpeg' } }) : new Response('no', { status: 404 });
@@ -206,14 +213,17 @@ function fakeGpu() {
     if (path === '/query_result') return wrap([{ task_id: 'g1', status: 1, result: JSON.stringify([{ file: '/v1/audio?path=D%3A%5Ctmp%5Cg1.wav', metas: { duration: 60 } }]) }]);
     return new Response('no', { status: 404 });
   });
-  return { f, calls, splitBodies };
+  return { f, calls, splitBodies, gateBodies };
 }
 
-function makeProvider(f: typeof fetch, storage = new MemoryStorage(MEDIA)) {
+function makeProvider(f: typeof fetch, storage = new MemoryStorage(MEDIA), timer?: LineTimer) {
   const provider = new AceStepMusicProvider(
     new AceStepClient({ baseUrl: BASE, fetch: f, sleep: noSleep }),
     new StemSplitClient({ baseUrl: SPLIT, apiKey: 'split-key', fetch: f }),
     storage,
+    undefined,
+    undefined,
+    timer,
   );
   return { provider, storage };
 }
@@ -229,7 +239,7 @@ test('provider: duet → ACE-Step WAV → gated split → stored MP3s; old audio
   const song: Song = { ...base, audio: { full: oldUrl, instrumental: 'https://elsewhere.test/i.mp3' } };
 
   const steps: { step: string; progress: number }[] = [];
-  const audio = await provider.generate(song, (p) => void steps.push(p));
+  const { audio } = await provider.generate(song, (p) => void steps.push(p));
 
   assert.equal(await text(storage, audio.full), 'full');
   assert.equal(await text(storage, audio.instrumental), 'instrumental');
@@ -255,10 +265,49 @@ test('provider: duet → ACE-Step WAV → gated split → stored MP3s; old audio
 test('provider: solo song → ungated vocal in maleVocal, no gates', async () => {
   const gpu = fakeGpu();
   const { provider, storage } = makeProvider(gpu.f);
-  const audio = await provider.generate(mockSongs.find((s) => !s.isDuet)!, () => {});
+  const { audio } = await provider.generate(mockSongs.find((s) => !s.isDuet)!, () => {});
   assert.equal(gpu.splitBodies[0].gates, null);
   assert.equal(await text(storage, audio.maleVocal), 'vocals');
   assert.equal(audio.femaleVocal, undefined);
+});
+
+const shifted: LineTimer = { time: async (song) => song.lines.map((l) => ({ ...l, startMs: l.startMs + 700, endMs: l.endMs + 700, notes: [] })) };
+
+test('provider: lines timed from the vocal re-cut the duet parts', async () => {
+  const gpu = fakeGpu();
+  const heard: string[] = [];
+  const timer: LineTimer = {
+    time: (song, vocals, language) => {
+      heard.push(new TextDecoder().decode(vocals), language);
+      return shifted.time(song, vocals, language);
+    },
+  };
+  const { provider, storage } = makeProvider(gpu.f, undefined, timer);
+  const song = { ...mockSongs.find((s) => s.isDuet)!, audio: undefined };
+  const { audio, lines } = await provider.generate(song, () => {});
+  assert.equal(heard[0], 'vocals');
+  assert.deepEqual(lines!.map((l) => l.startMs), song.lines.map((l) => l.startMs + 700));
+  assert.equal(await text(storage, audio.maleVocal), 'male2');
+  assert.equal(await text(storage, audio.femaleVocal), 'female2');
+  const firstMale = lines!.find((l) => l.part !== 'female')!;
+  assert.ok(Math.abs(gpu.gateBodies[0].male[0].startMs - firstMale.startMs) <= 150, 'unscaled times');
+});
+
+test('provider: a failed re-cut or failed timing still makes the song', async () => {
+  const gpu = fakeGpu(() => Response.json({ error: 'gone' }, { status: 404 }));
+  const duet = mockSongs.find((s) => s.isDuet)!;
+  const one = makeProvider(gpu.f, undefined, shifted);
+  const out = await one.provider.generate({ ...duet, audio: undefined }, () => {});
+  assert.equal(await text(one.storage, out.audio.maleVocal), 'male');
+  assert.ok(out.lines);
+
+  for (const timer of [{ time: async () => undefined }, { time: async () => Promise.reject(new Error('boom')) }] as LineTimer[]) {
+    const { provider } = makeProvider(fakeGpu().f, undefined, timer);
+    assert.equal((await provider.generate({ ...duet, audio: undefined }, () => {})).lines, undefined, 'first audio: the planned times stay');
+    const old = duet.lines.map((l) => ({ ...l, startMs: l.startMs + 5000, endMs: l.endMs + 5000 }));
+    const again = await provider.generate({ ...duet, lines: old, audio: { full: 'https://elsewhere.test/f.mp3' } }, () => {});
+    assert.deepEqual(again.lines, relayoutSong(duet).lines, "the previous audio's times do not stay");
+  }
 });
 
 test('provider: split failure fails the generation', async () => {
@@ -270,6 +319,36 @@ test('provider: split failure fails the generation', async () => {
   const { provider, storage } = makeProvider(f);
   await assert.rejects(provider.generate(mockSongs[0], () => {}), /Stem split failed \(HTTP 500\): CUDA out of memory/);
   assert.equal(storage.objects.size, 0);
+});
+
+test('split client: a dropped connection is tried once more; HTTP errors and a second drop are not', async () => {
+  const drop = () => Promise.reject(new TypeError('fetch failed'));
+  const answers: Record<string, (() => Promise<Response>)[]> = {};
+  const seen: string[] = [];
+  const f = (async (input: string | URL) => {
+    const path = new URL(String(input)).pathname;
+    seen.push(path);
+    const next = answers[path]?.shift();
+    return next ? next() : new Response('no', { status: 404 });
+  }) as typeof fetch;
+  const client = new StemSplitClient({ baseUrl: SPLIT, fetch: f, retryDelayMs: 0 });
+  const ok = () => Promise.resolve(Response.json({ id: 's1', sampleRate: 44100, durationMs: 1000, tracks: { full: '/stems/s1/full.mp3' } }));
+  const mp3 = () => Promise.resolve(new Response(new Uint8Array([7])));
+
+  answers['/split'] = [drop, ok];
+  assert.equal((await client.split('x.wav')).id, 's1');
+  answers['/stems/s1/full.mp3'] = [drop, mp3];
+  assert.deepEqual([...(await client.download('/stems/s1/full.mp3'))], [7]);
+  answers['/gate/s1'] = [drop, () => Promise.resolve(Response.json({ tracks: { male: '/m.mp3', female: '/f.mp3' } }))];
+  assert.equal((await client.gate('s1', { male: [], female: [] })).tracks.male, '/m.mp3');
+  assert.deepEqual(seen, ['/split', '/split', '/stems/s1/full.mp3', '/stems/s1/full.mp3', '/gate/s1', '/gate/s1']);
+
+  seen.length = 0;
+  answers['/split'] = [() => Promise.resolve(Response.json({ error: 'CUDA out of memory' }, { status: 500 })), ok];
+  await assert.rejects(client.split('x.wav'), /HTTP 500/);
+  answers['/split'] = [drop, drop, ok];
+  await assert.rejects(client.split('x.wav'), /fetch failed/);
+  assert.deepEqual(seen, ['/split', '/split', '/split']);
 });
 
 test('config: acestep needs both ACESTEP_URL and STEM_SPLIT_URL', () => {

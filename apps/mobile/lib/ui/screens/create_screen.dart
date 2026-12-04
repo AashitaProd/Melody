@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -6,11 +7,19 @@ import 'package:flutter/services.dart';
 import '../../core/core.dart';
 import '../../state/app_store.dart';
 import '../../state/create_song_form.dart';
+import '../../state/ideas_store.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/create_flow_widgets.dart';
+import '../widgets/ideas/earlier_lyrics.dart';
+import '../widgets/ideas/idea_bar.dart';
+import '../widgets/ideas/idea_input.dart';
+import '../widgets/style_picker.dart';
 import 'generating_screen.dart';
+import 'idea_history_screen.dart';
 import 'voice_test_screen.dart';
+
+export '../../state/create_song_form.dart' show CreateStep;
 
 const _examples = [
   'Missing my best friend who moved to another city',
@@ -19,13 +28,14 @@ const _examples = [
   'Finally believing in myself after a hard year',
 ];
 
-/// The Create flow's steps, in order.
-enum CreateStep { idea, pick, edit, style }
-
 /// Create tab, one step at a time: the thought → the AI's lyric suggestions
 /// to pick from → edit them (or write your own) → style, instruments and
 /// "in my voice" → "Create song" (draft with those lyrics, then the
 /// generating screen).
+///
+/// The form lives in [AppStore.createIdea]: it is saved as an idea on every
+/// change (on this device, and in the account when signed in), so leaving the
+/// tab or the app keeps it, and earlier ideas open again from History.
 class CreateScreen extends StatefulWidget {
   const CreateScreen({super.key});
 
@@ -36,136 +46,212 @@ class CreateScreen extends StatefulWidget {
   State<CreateScreen> createState() => _CreateScreenState();
 }
 
-class _CreateScreenState extends State<CreateScreen> {
-  final _form = CreateSongForm();
+class _CreateScreenState extends State<CreateScreen> with WidgetsBindingObserver {
+  CreateIdea? _ideaOrNull;
   final _thoughts = TextEditingController();
   final _focus = FocusNode();
   final _scroll = ScrollController();
-  CreateStep _step = CreateStep.idea;
+
+  /// The form wholesale replaced (another idea, a new one) since the screen last looked.
+  int _generation = -1;
 
   // Suggestions.
-  List<SongLyrics>? _suggestions;
-  Object? _suggestError;
-  bool _suggesting = false;
-  int _page = 0;
-  late PageController _pages = PageController(viewportFraction: 0.9);
+  bool _asking = false;
+  Object? _askError;
 
-  /// Lyrics as last seen in the editor (kept apart from the picked
-  /// suggestion until "Next").
-  SongLyrics? _editing;
+  /// Grows with every ask and every stop: an answer for an older ask is dropped.
+  int _ask = 0;
 
-  /// Bumped to give the editor fresh state (another suggestion, "write my own").
+  PageController? _pages;
+  String _pagesFor = '';
+
+  /// Bumped to give the editor fresh state (other lyrics, another idea).
   int _editorGen = 0;
 
+  bool _dictating = false;
   bool _creating = false;
 
-  /// Idempotency-Key for `POST /api/songs/draft`: one per submitted input, so
-  /// "Try again" can't create a second song. New inputs get a new key.
-  ({String input, String key})? _draftKey;
+  CreateIdea get _idea => _ideaOrNull!;
+  CreateSongForm get _form => _idea.form;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _thoughts.addListener(() {
-      if (_form.thoughts != _thoughts.text) setState(() => _form.thoughts = _thoughts.text);
+      final idea = _ideaOrNull;
+      if (idea != null && idea.form.thoughts != _thoughts.text) idea.setThoughts(_thoughts.text);
     });
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_ideaOrNull != null) return;
+    _ideaOrNull = AppScope.read(context).createIdea..addListener(_onIdea);
+    _sync();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back in the app: send what was written offline, fetch what changed elsewhere.
+    if (state == AppLifecycleState.resumed) unawaited(AppScope.read(context).ideas.syncNow());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _ideaOrNull?.removeListener(_onIdea);
     _thoughts.dispose();
     _focus.dispose();
     _scroll.dispose();
-    _pages.dispose();
+    _pages?.dispose();
     super.dispose();
   }
 
-  void _go(CreateStep step) {
-    _focus.unfocus();
+  void _onIdea() {
+    if (!mounted) return;
+    setState(_sync);
+  }
+
+  /// Brings the text box and the view in line with the form.
+  void _sync() {
+    if (_thoughts.text != _form.thoughts) {
+      _thoughts.value = TextEditingValue(
+        text: _form.thoughts,
+        selection: TextSelection.collapsed(offset: _form.thoughts.length),
+      );
+    }
+    if (_generation != _idea.generation) {
+      _generation = _idea.generation;
+      // Another idea: what was asked for the last one doesn't belong here.
+      _ask++;
+      _asking = false;
+      _askError = null;
+      _editorGen++;
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    }
+  }
+
+  void _patch(void Function(CreateSongForm f) change) => _idea.update(change);
+
+  void _go(CreateStep step, [void Function(CreateSongForm f)? also]) {
     FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _step = step);
+    _patch((f) {
+      f.step = step;
+      also?.call(f);
+    });
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
   // ---------------------------------------------------------------- steps
 
+  void _stopAsking() {
+    _ask++;
+    if (_asking) setState(() => _asking = false);
+  }
+
   Future<void> _suggest() async {
-    if (!_form.canSuggest || _suggesting) return;
-    _go(CreateStep.pick);
+    if (!_form.canSuggest) return;
+    _stopAsking();
+    final ask = ++_ask;
+    final generation = _idea.generation;
+    final askedFor = _form.suggestKey;
+    final f = _form;
     setState(() {
-      _suggesting = true;
-      _suggestError = null;
-      _suggestions = null;
+      _asking = true;
+      _askError = null;
     });
+    _go(CreateStep.pick);
     try {
       final list = await AppScope.read(context).suggestLyrics(
-        thoughts: _form.thoughts.trim(),
-        mood: _form.mood,
-        genre: _form.genre,
-        language: _form.language,
-        isDuet: _form.isDuet,
+        thoughts: f.thoughts.trim(),
+        mood: f.mood,
+        genre: f.genre,
+        language: f.language,
+        isDuet: f.isDuet,
         count: CreateScreen.suggestionCount,
       );
-      if (!mounted) return;
-      _pages.dispose();
-      _pages = PageController(viewportFraction: 0.9);
-      setState(() {
-        _suggestions = list;
-        _page = 0;
-        _suggesting = false;
+      if (!mounted || ask != _ask || generation != _idea.generation) return;
+      final fresh = [for (final l in list) Suggestion(id: newIdeaId(), lyrics: l)];
+      _patch((f) {
+        final old = f.suggestions ?? const <Suggestion>[];
+        final suggestions = [...fresh, ...old.where((s) => s.edited)];
+        final picked = f.picked;
+        final gone = picked != null && picked != ownLyrics && !suggestions.any((s) => s.id == picked);
+        f
+          ..suggestions = suggestions
+          ..older = [...old.where((s) => !s.edited), ...f.older]
+          ..askedFor = askedFor
+          ..shown = suggestions.isEmpty ? null : suggestions.first.id
+          ..picked = gone ? null : picked;
       });
+      setState(() => _asking = false);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || ask != _ask) return;
       setState(() {
-        _suggestError = e;
-        _suggesting = false;
+        _askError = e;
+        _asking = false;
       });
     }
   }
 
-  void _useSuggestion(SongLyrics s) {
+  /// From the idea: the same question goes back to its answers, a new one asks again.
+  void _writeForMe() {
+    if ((_form.suggestions?.isNotEmpty ?? false) && _form.askedFor == _form.suggestKey) {
+      _go(CreateStep.pick);
+    } else {
+      _suggest();
+    }
+  }
+
+  void _edit(String source) {
+    _stopAsking();
+    setState(() => _editorGen++);
+    _go(CreateStep.edit, (f) => f.editing = source);
+  }
+
+  void _use(String source) {
     HapticFeedback.selectionClick();
-    _form.lyrics = s;
-    _go(CreateStep.style);
+    _go(CreateStep.style, (f) => f.picked = source);
   }
 
-  void _editSuggestion(SongLyrics s) {
-    setState(() {
-      _editing = s;
-      _editorGen++;
+  void _back() {
+    _stopAsking();
+    setState(() => _askError = null);
+    final f = _form;
+    final hasSuggestions = f.suggestions?.isNotEmpty ?? false;
+    if (f.step == CreateStep.style && f.picked == ownLyrics) {
+      setState(() => _editorGen++);
+      _go(CreateStep.edit, (f) => f.editing = ownLyrics);
+    } else if (f.step == CreateStep.style || (f.step == CreateStep.edit && hasSuggestions)) {
+      _go(CreateStep.pick);
+    } else {
+      _go(CreateStep.idea);
+    }
+  }
+
+  void _startNew() {
+    _stopAsking();
+    setState(() => _askError = null);
+    FocusManager.instance.primaryFocus?.unfocus();
+    _idea.newIdea();
+  }
+
+  void _openHistory() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    pushPage(context, const IdeaHistoryScreen());
+  }
+
+  /// Earlier lyrics go back among the suggestions.
+  void _bringBack(Suggestion s) {
+    _patch((f) {
+      f
+        ..suggestions = [s, ...?f.suggestions]
+        ..older = f.older.where((o) => o.id != s.id).toList()
+        ..shown = s.id;
     });
-    _go(CreateStep.edit);
   }
-
-  void _writeOwn() {
-    setState(() {
-      _editing = const SongLyrics(title: '', lines: []);
-      _editorGen++;
-    });
-    _go(CreateStep.edit);
-  }
-
-  void _editPicked() {
-    setState(() {
-      _editing = _form.lyrics;
-      _editorGen++;
-    });
-    _go(CreateStep.edit);
-  }
-
-  void _finishEditing() {
-    final l = _editing;
-    if (lyricsProblem(l) != null) return;
-    _form.lyrics = l;
-    _go(CreateStep.style);
-  }
-
-  void _back() => _go(switch (_step) {
-    CreateStep.idea || CreateStep.pick => CreateStep.idea,
-    // Back from the editor: to the suggestions when there are some.
-    CreateStep.edit => _suggestions == null ? CreateStep.idea : CreateStep.pick,
-    CreateStep.style => _suggestions == null ? CreateStep.edit : CreateStep.pick,
-  });
 
   Future<void> _create() async {
     final store = AppScope.read(context);
@@ -173,14 +259,14 @@ class _CreateScreenState extends State<CreateScreen> {
       _showOutOfCredits();
       return;
     }
-    if (lyricsProblem(_form.lyrics) != null) return;
+    if (_creating || lyricsProblem(_form.lyrics) != null) return;
     final input = _form.toInput(ownVoiceAllowed: store.hasVoiceRecording);
     final sig = jsonEncode({...input.toJson(), 'voiceProfile': store.profile?.toJson()});
-    if (_draftKey?.input != sig) _draftKey = (input: sig, key: newIdempotencyKey());
+    final key = _idea.keyFor(sig);
     setState(() => _creating = true);
     Song draft;
     try {
-      draft = await store.createDraft(input, idempotencyKey: _draftKey!.key); // POST /api/songs/draft
+      draft = await store.createDraft(input, idempotencyKey: key); // POST /api/songs/draft
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _creating = false);
@@ -193,17 +279,13 @@ class _CreateScreenState extends State<CreateScreen> {
       }
       return;
     }
+    // The song was made from this idea: it stays in the history, and the next one starts empty.
+    _idea
+      ..markSong(draft.id)
+      ..newIdea();
     if (!mounted) return;
     HapticFeedback.heavyImpact();
-    setState(() {
-      _creating = false;
-      _draftKey = null;
-      _form.reset();
-      _thoughts.clear();
-      _suggestions = null;
-      _editing = null;
-      _step = CreateStep.idea;
-    });
+    setState(() => _creating = false);
     pushPage(context, GeneratingScreen(songId: draft.id));
   }
 
@@ -233,7 +315,7 @@ class _CreateScreenState extends State<CreateScreen> {
 
   void _showNeedsVoiceTest() {
     HapticFeedback.heavyImpact();
-    setState(() => _form.ownVoice = false);
+    _patch((f) => f.ownVoice = false);
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -294,7 +376,13 @@ class _CreateScreenState extends State<CreateScreen> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final bottom = MediaQuery.paddingOf(context).bottom;
-    final (content, action) = switch (_step) {
+    // A step whose lyrics are gone (a suggestion replaced elsewhere) falls back to the idea.
+    final step = switch (_form.step) {
+      CreateStep.edit when _form.lyricsOf(_form.editing) == null => CreateStep.idea,
+      CreateStep.style when _form.lyrics == null => CreateStep.idea,
+      final s => s,
+    };
+    final (content, action) = switch (step) {
       CreateStep.idea => _ideaStep(context),
       CreateStep.pick => _pickStep(context),
       CreateStep.edit => _editStep(context),
@@ -308,13 +396,13 @@ class _CreateScreenState extends State<CreateScreen> {
         child: Column(
           children: [
             Expanded(
-              child: _step == CreateStep.pick
+              child: step == CreateStep.pick
                   ? Padding(
                       padding: const EdgeInsets.only(top: AppSpacing.xl),
                       child: content,
                     )
                   : ListView(
-                      key: ValueKey(_step),
+                      key: ValueKey(step),
                       controller: _scroll,
                       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.xl, AppSpacing.lg, AppSpacing.lg),
@@ -337,6 +425,7 @@ class _CreateScreenState extends State<CreateScreen> {
     final c = context.colors;
     final store = AppScope.of(context);
     final billing = store.billingEnabled ? store.billing : null;
+    final thin = _form.thoughts.trim().isNotEmpty && !_form.canSuggest;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -353,50 +442,35 @@ class _CreateScreenState extends State<CreateScreen> {
                   color: c.accent2,
                 ),
         ),
-        AppCard(
-          padding: EdgeInsets.zero,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: _thoughts,
-                focusNode: _focus,
-                minLines: 3,
-                maxLines: 6,
-                maxLength: 400,
-                buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-                textCapitalization: TextCapitalization.sentences,
-                style: displayStyle(fontSize: 19, fontWeight: FontWeight.w500, color: c.text, height: 1.4),
-                decoration: InputDecoration(
-                  hintText: "e.g. We met on a rainy evening in Mumbai and I can't stop thinking about it…",
-                  hintStyle: displayStyle(fontSize: 19, fontWeight: FontWeight.w500, color: c.textFaint, height: 1.4),
-                  filled: false,
-                  contentPadding: const EdgeInsets.all(AppSpacing.lg),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                ),
-              ),
-              SizedBox(
-                height: 30,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                  itemCount: _examples.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (_, i) => _ExampleChip(
-                    text: _examples[i],
-                    onTap: () {
-                      _thoughts.text = _examples[i];
-                      _thoughts.selection = TextSelection.collapsed(offset: _examples[i].length);
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-            ],
-          ),
+        IdeaBar(id: _idea.id, canStartNew: !_dictating, onNew: _startNew, onHistory: _openHistory),
+        IdeaInput(
+          controller: _thoughts,
+          focusNode: _focus,
+          onDictating: (on) {
+            if (mounted && on != _dictating) setState(() => _dictating = on);
+          },
         ),
+        if (_form.thoughts.trim().isEmpty) ...[
+          const SizedBox(height: AppSpacing.md),
+          SizedBox(
+            height: 32,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              clipBehavior: Clip.none,
+              itemCount: _examples.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, i) => _ExampleChip(
+                text: _examples[i],
+                onTap: () {
+                  _thoughts.value = TextEditingValue(
+                    text: _examples[i],
+                    selection: TextSelection.collapsed(offset: _examples[i].length),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: AppSpacing.xl),
         const FieldLabel('Song type'),
         SegmentedControl<bool>(
@@ -405,15 +479,19 @@ class _CreateScreenState extends State<CreateScreen> {
             Segment(false, 'Solo', icon: Icons.person_outline_rounded, caption: 'one voice'),
           ],
           selected: _form.isDuet,
-          onChanged: (v) => setState(() => _form.isDuet = v),
+          onChanged: (v) => _patch((f) => f.isDuet = v),
         ),
         const SizedBox(height: AppSpacing.xl),
-        const FieldLabel('Language'),
+        FieldLabel('Language', hint: _form.languagePicked ? null : 'Picked from your idea'),
         PillRow<Language>(
-          values: languages,
+          values: createLanguages,
           label: (l) => languageLabel[l]!,
           selected: _form.language,
-          onChanged: (l) => setState(() => _form.language = l),
+          onChanged: (l) => _patch(
+            (f) => f
+              ..language = l
+              ..languagePicked = true,
+          ),
         ),
         const SizedBox(height: AppSpacing.xl),
         const FieldLabel('Mood'),
@@ -421,67 +499,105 @@ class _CreateScreenState extends State<CreateScreen> {
           values: moods,
           label: (m) => capitalize(m.name),
           selected: _form.mood,
-          onChanged: (m) => setState(() => _form.mood = m),
+          onChanged: (m) => _patch((f) => f.mood = m),
         ),
         const SizedBox(height: AppSpacing.xl),
-        const FieldLabel('Style'),
-        PillRow<Genre>(
-          values: genres,
-          label: (g) => genreLabel[g]!,
+        StylePicker(
           selected: _form.genre,
-          onChanged: (g) => setState(() => _form.genre = g),
+          mood: _form.mood,
+          onChanged: (g) => _patch((f) => f.genre = g),
         ),
         const SizedBox(height: AppSpacing.lg),
         Center(
-          child: TextButton(onPressed: _writeOwn, child: const Text("I'll write my own lyrics")),
+          child: TextButton(
+            onPressed: _dictating ? null : () => _edit(ownLyrics),
+            child: const Text("I'll write my own lyrics"),
+          ),
         ),
       ],
     );
-    final action = PrimaryButton(
-      label: 'Write lyrics for me',
-      icon: Icons.auto_awesome_rounded,
-      onPressed: _form.canSuggest ? _suggest : null,
+    final action = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (thin)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+            child: Text(
+              'Tell us a little more (3+ characters).',
+              textAlign: TextAlign.center,
+              style: context.text.bodySmall?.copyWith(color: c.textMuted),
+            ),
+          ),
+        PrimaryButton(
+          label: 'Write lyrics for me',
+          icon: Icons.auto_awesome_rounded,
+          onPressed: _form.canSuggest && !_dictating ? _writeForMe : null,
+        ),
+      ],
     );
     return (content, action);
   }
 
+  PageController _pagesFrom(List<Suggestion> list, int index) {
+    final ids = list.map((s) => s.id).join(',');
+    final pages = _pages;
+    if (pages != null && ids == _pagesFor) return pages;
+    _pagesFor = ids;
+    _pages = PageController(viewportFraction: 0.9, initialPage: index);
+    // The old one may still be attached during this frame.
+    if (pages != null) WidgetsBinding.instance.addPostFrameCallback((_) => pages.dispose());
+    return _pages!;
+  }
+
   (Widget, Widget?) _pickStep(BuildContext context) {
-    final list = _suggestions;
+    final list = _form.suggestions ?? const <Suggestion>[];
+    final index = list.indexWhere((s) => s.id == _form.shown).clamp(0, list.isEmpty ? 0 : list.length - 1);
+    final ready = !_asking && list.isNotEmpty;
     final header = Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
       child: StepHeader(
         step: 2,
         total: 3,
         title: 'Pick your lyrics',
-        subtitle: list == null ? null : 'Swipe through ${list.length} takes on your idea.',
+        subtitle: ready && list.length > 1 ? 'Swipe through ${list.length} takes on your idea.' : null,
         onBack: _back,
       ),
     );
-    if (_suggestError != null) {
+    final err = _askError;
+    final refused = err is ApiException && err.code == 'ai_refused';
+    if (_asking) {
       return (
         Column(
           children: [
             header,
-            Expanded(
-              child: ErrorView(error: _suggestError!, onRetry: _suggest, title: "Couldn't write lyrics"),
+            const Expanded(
+              child: LoadingView(label: 'Writing a few ideas for you…\nThis can take about a minute.'),
             ),
-          ],
-        ),
-        GhostButton(label: 'Write my own instead', icon: Icons.edit_rounded, onPressed: _writeOwn),
-      );
-    }
-    if (list == null || _suggesting) {
-      return (
-        Column(
-          children: [
-            header,
-            const Expanded(child: LoadingView(label: 'Writing a few ideas for you…')),
           ],
         ),
         null,
       );
     }
-    if (list.isEmpty) {
+    if (!ready && err != null) {
+      return (
+        Column(
+          children: [
+            header,
+            Expanded(
+              child: ErrorView(
+                error: err,
+                onRetry: refused ? null : _suggest,
+                title: refused ? "Let's try a different idea" : "Couldn't write lyrics",
+              ),
+            ),
+            if (refused) TextButton(onPressed: _back, child: const Text('Change my idea')),
+          ],
+        ),
+        GhostButton(label: 'Write my own instead', icon: Icons.edit_rounded, onPressed: () => _edit(ownLyrics)),
+      );
+    }
+    if (!ready) {
       return (
         Column(
           children: [
@@ -496,60 +612,90 @@ class _CreateScreenState extends State<CreateScreen> {
             ),
           ],
         ),
-        GhostButton(label: 'Write my own', icon: Icons.edit_rounded, onPressed: _writeOwn),
+        GhostButton(label: 'Write my own', icon: Icons.edit_rounded, onPressed: () => _edit(ownLyrics)),
       );
     }
-    final page = _page.clamp(0, list.length - 1);
+    final shown = list[index];
+    final pages = _pagesFrom(list, index);
     final content = Column(
       children: [
         header,
+        // What these lyrics were written from, next to them.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.md),
+          child: PromptSummary(
+            thoughts: _form.thoughts,
+            options: [
+              languageLabel[_form.language] ?? capitalize(_form.language.name),
+              capitalize(_form.mood.name),
+              genreLabel[_form.genre] ?? '',
+              _form.isDuet ? 'Duet' : 'Solo',
+            ],
+          ),
+        ),
+        if (err != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.md),
+            child: Notice(
+              tone: NoticeTone.error,
+              child: Row(
+                children: [
+                  Expanded(child: Text(errorText(err))),
+                  if (!refused) TextButton(onPressed: _suggest, child: const Text('Try again')),
+                ],
+              ),
+            ),
+          ),
         Expanded(
           child: PageView.builder(
-            controller: _pages,
+            key: ValueKey(_pagesFor),
+            controller: pages,
             itemCount: list.length,
             onPageChanged: (i) {
               HapticFeedback.selectionClick();
-              setState(() => _page = i);
+              _patch((f) => f.shown = list[i].id);
             },
             itemBuilder: (_, i) => Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: SuggestionCard(lyrics: list[i], isDuet: _form.isDuet, selected: i == page),
+              child: SuggestionCard(lyrics: list[i].lyrics, isDuet: _form.isDuet, selected: i == index),
             ),
           ),
         ),
         const SizedBox(height: AppSpacing.md),
-        PageDots(count: list.length, index: page),
+        PageDots(count: list.length, index: index),
         const SizedBox(height: AppSpacing.sm),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: AppSpacing.sm,
           children: [
             TextButton.icon(
-              onPressed: () => _editSuggestion(list[page]),
+              onPressed: () => _edit(shown.id),
               icon: const Icon(Icons.edit_rounded, size: 18),
               label: const Text('Edit'),
             ),
-            const SizedBox(width: AppSpacing.sm),
             TextButton.icon(
               onPressed: _suggest,
               icon: const Icon(Icons.refresh_rounded, size: 18),
               label: const Text('New ideas'),
             ),
-            const SizedBox(width: AppSpacing.sm),
             TextButton.icon(
-              onPressed: _writeOwn,
+              onPressed: () => _edit(ownLyrics),
               icon: const Icon(Icons.short_text_rounded, size: 18),
               label: const Text('Write my own'),
             ),
           ],
         ),
+        EarlierLyricsButton(list: _form.older, isDuet: _form.isDuet, onPick: _bringBack),
       ],
     );
-    return (content, PrimaryButton(label: 'Use these lyrics', onPressed: () => _useSuggestion(list[page])));
+    return (content, PrimaryButton(label: 'Use these lyrics', onPressed: () => _use(shown.id)));
   }
 
   (Widget, Widget?) _editStep(BuildContext context) {
     final c = context.colors;
-    final problem = lyricsProblem(_editing);
+    final source = _form.editing!;
+    final lyrics = _form.lyricsOf(source)!;
+    final problem = lyricsProblem(lyrics);
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -562,11 +708,15 @@ class _CreateScreenState extends State<CreateScreen> {
               : 'Change any line, add more, or start from scratch.',
           onBack: _back,
         ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+          child: SaveNote(id: _idea.id),
+        ),
         LyricLinesEditor(
-          key: ValueKey(_editorGen),
-          initial: _editing ?? const SongLyrics(title: '', lines: []),
+          key: ValueKey('$source:$_editorGen'),
+          initial: lyrics,
           isDuet: _form.isDuet,
-          onChanged: (l) => setState(() => _editing = l),
+          onChanged: (l) => _patch((f) => f.setLyrics(source, l)),
         ),
         if (problem != null) ...[
           const SizedBox(height: AppSpacing.md),
@@ -574,50 +724,55 @@ class _CreateScreenState extends State<CreateScreen> {
         ],
       ],
     );
-    return (content, PrimaryButton(label: 'Next', onPressed: problem == null ? _finishEditing : null));
+    return (
+      content,
+      PrimaryButton(label: 'Next', onPressed: problem == null ? () => _go(CreateStep.style, (f) => f.picked = source) : null),
+    );
   }
 
   (Widget, Widget?) _styleStep(BuildContext context) {
     final c = context.colors;
     final store = AppScope.of(context);
-    final lyrics = _form.lyrics;
+    final lyrics = _form.lyrics!;
     final canVoice = store.hasVoiceRecording;
+    final title = lyrics.title.trim();
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        StepHeader(step: 3, total: 3, title: 'How should it sound?', onBack: _back),
-        if (lyrics != null) ...[
-          AppCard(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.sm, AppSpacing.sm, AppSpacing.sm),
-            child: Row(
-              children: [
-                Icon(Icons.lyrics_outlined, color: c.textMuted, size: 20),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(lyrics.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleMedium),
-                      Text(
-                        '${lyrics.lines.where((l) => l.text.trim().isNotEmpty).length} lines · '
-                        '${_form.isDuet ? 'Duet' : 'Solo'} · ${languageLabel[_form.language]}',
-                        style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                      ),
-                    ],
-                  ),
+        StepHeader(step: 3, total: 3, title: 'How should it sound?', onBack: _creating ? null : _back),
+        AppCard(
+          padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.sm, AppSpacing.sm, AppSpacing.sm),
+          child: Row(
+            children: [
+              Icon(Icons.lyrics_outlined, color: c.textMuted, size: 20),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title.isEmpty ? 'Untitled' : title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.titleMedium,
+                    ),
+                    Text(
+                      '${lyrics.lines.where((l) => l.text.trim().isNotEmpty).length} lines · '
+                      '${_form.isDuet ? 'Duet' : 'Solo'} · ${languageLabel[_form.language]}',
+                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                    ),
+                  ],
                 ),
-                TextButton(onPressed: _editPicked, child: const Text('Edit')),
-              ],
-            ),
+              ),
+              TextButton(onPressed: _creating ? null : () => _edit(_form.picked!), child: const Text('Edit')),
+            ],
           ),
-          const SizedBox(height: AppSpacing.xl),
-        ],
-        const FieldLabel('Style'),
-        PillRow<Genre>(
-          values: genres,
-          label: (g) => genreLabel[g]!,
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        StylePicker(
           selected: _form.genre,
-          onChanged: (g) => setState(() => _form.genre = g),
+          mood: _form.mood,
+          onChanged: (g) => _patch((f) => f.genre = g),
         ),
         const SizedBox(height: AppSpacing.xl),
         FieldLabel(
@@ -630,7 +785,7 @@ class _CreateScreenState extends State<CreateScreen> {
           values: Rhythm.values,
           label: (r) => rhythmLabel[r]!.$1,
           selected: _form.rhythm,
-          onChanged: (r) => setState(() => _form.rhythm = r),
+          onChanged: (r) => _patch((f) => f.rhythm = r),
         ),
         const SizedBox(height: AppSpacing.xl),
         const FieldLabel('Feel'),
@@ -640,36 +795,41 @@ class _CreateScreenState extends State<CreateScreen> {
             Segment(true, 'Light & soft', caption: 'gentle, few instruments'),
           ],
           selected: _form.light,
-          onChanged: (v) => setState(() => _form.light = v),
+          onChanged: (v) => _patch((f) => f.light = v),
         ),
         const SizedBox(height: AppSpacing.xl),
         const FieldLabel('Tempo'),
         SegmentedControl<Tempo>(
           segments: [for (final t in Tempo.values) Segment(t, capitalize(t.name), caption: '~${tempoBpm[t]} bpm')],
           selected: _form.tempo,
-          onChanged: (t) => setState(() => _form.tempo = t),
+          onChanged: (t) => _patch((f) => f.tempo = t),
         ),
         const SizedBox(height: AppSpacing.xl),
         FieldLabel(
           'Instruments',
-          hint: _form.instruments.isEmpty ? 'Optional: the style decides' : '${_form.instruments.length} picked',
+          hint: _form.instruments.length >= LyricLimits.instrumentsMax
+              ? 'Up to ${LyricLimits.instrumentsMax} instruments'
+              : _form.instruments.isEmpty
+              ? 'Optional: the style decides'
+              : '${_form.instruments.length} picked',
         ),
         InstrumentChips(
           selected: _form.instruments,
           onToggle: (i) {
-            if (!_form.toggleInstrument(i)) {
+            var added = true;
+            _patch((f) => added = f.toggleInstrument(i));
+            if (!added) {
               ScaffoldMessenger.maybeOf(context)
                 ?..hideCurrentSnackBar()
                 ..showSnackBar(const SnackBar(content: Text('Up to ${LyricLimits.instrumentsMax} instruments')));
             }
-            setState(() {});
           },
         ),
         const SizedBox(height: AppSpacing.xl),
         OwnVoiceTile(
           value: _form.ownVoice,
           available: canVoice,
-          onChanged: (v) => setState(() => _form.ownVoice = v),
+          onChanged: (v) => _patch((f) => f.ownVoice = v),
           onTakeVoiceTest: _openVoiceTest,
         ),
       ],
@@ -699,10 +859,10 @@ class _ExampleChip extends StatelessWidget {
     return Pressable(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppRadius.sm),
+          borderRadius: BorderRadius.circular(AppRadius.full),
           border: Border.all(color: c.border),
         ),
         child: Text(

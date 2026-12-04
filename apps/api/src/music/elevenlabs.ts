@@ -29,7 +29,7 @@
  *  - TODO(licence): confirm the plan's licence allows commercial use of generated songs (PLAN.md §5).
  */
 import type { Song } from '../shared.ts';
-import type { GeneratedAudio, GenerationProgress, MusicProvider } from './provider.ts';
+import type { GeneratedSong, GenerationProgress, MusicProvider } from './provider.ts';
 
 export const ELEVENLABS_BASE_URL = 'https://api.elevenlabs.io';
 
@@ -135,7 +135,7 @@ export class ElevenLabsMusicProvider implements MusicProvider {
   readonly name = 'elevenlabs';
   constructor(private apiKey: string | undefined) {}
 
-  async generate(song: Song, _onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<GeneratedAudio> {
+  async generate(song: Song, _onProgress: (p: GenerationProgress) => void | Promise<void>): Promise<GeneratedSong> {
     if (!this.apiKey) throw new Error('ELEVENLABS_API_KEY is not set.');
     // Build (but do not send) the requests so misconfigured songs fail early.
     composeRequest(song, this.apiKey);

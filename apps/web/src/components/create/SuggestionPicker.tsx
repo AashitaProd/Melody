@@ -65,7 +65,7 @@ export function SuggestionPicker({ list, value, isDuet, onChange }: { list: Sugg
   );
 }
 
-function LyricsPreview({ lyrics, isDuet }: { lyrics: SongLyrics; isDuet: boolean }) {
+export function LyricsPreview({ lyrics, isDuet }: { lyrics: SongLyrics; isDuet: boolean }) {
   return (
     <div className="overflow-y-auto p-5">
       <p className="text-xl font-bold tracking-tight">{lyrics.title || "Untitled"}</p>

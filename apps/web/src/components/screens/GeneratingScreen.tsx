@@ -262,7 +262,11 @@ function Generating({ song, initialJobId }: { song: Song; initialJobId?: string 
               {errorMessage(netError)} Still trying…
             </Notice>
           ) : (
-            <p className="mt-4 text-center text-[13px] text-muted">This usually takes under a minute.</p>
+            <p className="mt-4 text-center text-[13px] text-balance text-muted">
+              {catalog
+                ? "This usually takes about a minute."
+                : "This usually takes 2 to 5 minutes, longer when many songs are being made. You can leave this page: your song keeps going."}
+            </p>
           )}
         </>
       )}

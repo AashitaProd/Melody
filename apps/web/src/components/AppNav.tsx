@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Home, Library, LogIn, PlusCircle, Search, Settings, User } from "lucide-react";
+import { History, Home, Library, LogIn, PlusCircle, Search, Settings, SlidersHorizontal, User } from "lucide-react";
 import { useAccount } from "@/lib/data";
 import { Logo } from "./brand";
 import { ThemeToggle } from "./ThemeToggle";
@@ -12,16 +12,20 @@ const NAV = [
   { href: "/app", label: "Home", icon: Home },
   { href: "/app/search", label: "Search", icon: Search },
   { href: "/app/create", label: "Create", icon: PlusCircle },
+  { href: "/app/tools", label: "Tools", icon: SlidersHorizontal },
   { href: "/app/library", label: "Library", icon: Library },
   { href: "/app/profile", label: "Profile", icon: User },
 ] as const;
+
+/** The sidebar has room for more; on phones History sits in the top bar. */
+const SIDE_NAV = [...NAV.slice(0, 5), { href: "/app/history", label: "History", icon: History }, NAV[5]] as const;
 
 function isActive(path: string | null, href: string) {
   if (!path) return false;
   if (href === "/app") return path === "/app";
   if (href === "/app/search" && path.startsWith("/app/catalog")) return true;
   if (href === "/app/profile" && path.startsWith("/app/coach")) return true;
-  if (href === "/app/library" && (path.startsWith("/app/songs") || path.startsWith("/app/takes"))) return true;
+  if (href === "/app/library" && (path.startsWith("/app/songs") || path.startsWith("/app/takes") || path.startsWith("/app/shayari"))) return true;
   return path === href || path.startsWith(`${href}/`);
 }
 
@@ -41,7 +45,7 @@ function SidebarInner({ path }: { path: string | null }) {
         <Logo href="/" />
       </div>
       <nav className="flex flex-col gap-0.5" aria-label="Main">
-        {NAV.map(({ href, label, icon: Icon }) => {
+        {SIDE_NAV.map(({ href, label, icon: Icon }) => {
           const active = isActive(path, href);
           return (
             <Link key={href} href={href} aria-current={active ? "page" : undefined} className={sideLink(active)}>
@@ -55,7 +59,7 @@ function SidebarInner({ path }: { path: string | null }) {
         {billingEnabled && billing && (
           <Link href="/app/settings" className="block border-t border-line px-2.5 pt-4 transition-colors duration-150 hover:text-fg">
             <p className="text-sm font-medium text-fg">
-              {plan === "pro" || billing.unlimited ? "SongMate Pro" : `${billing.songCredits} free song${billing.songCredits === 1 ? "" : "s"} left`}
+              {plan === "pro" || billing.unlimited ? "Melody Pro" : `${billing.songCredits} free song${billing.songCredits === 1 ? "" : "s"} left`}
             </p>
             <p className="mt-0.5 text-xs text-muted">{plan === "pro" || billing.unlimited ? "Unlimited songs" : `${billing.dailyFreeCredits} new each day`}</p>
           </Link>
@@ -84,7 +88,7 @@ function BottomInner({ path }: { path: string | null }) {
   if (path?.endsWith("/sing")) return null;
   return (
     <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg pb-[env(safe-area-inset-bottom)] lg:hidden">
-      <div className="mx-auto grid max-w-lg grid-cols-5">
+      <div className="mx-auto grid max-w-lg grid-cols-6">
         {NAV.map(({ href, label, icon: Icon }) => {
           const active = isActive(path, href);
           return (
@@ -117,10 +121,18 @@ export function BottomNavFallback() {
   return <BottomInner path={null} />;
 }
 export function MobileTopBar() {
+  // No usePathname here: the layout renders this bar outside a Suspense boundary.
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-bg px-4 lg:hidden">
       <Logo href="/app" />
       <div className="flex items-center gap-1">
+        <Link
+          href="/app/history"
+          aria-label="History"
+          className="grid size-9 place-items-center rounded-md text-muted transition-colors duration-150 hover:bg-fg/[0.05] hover:text-fg"
+        >
+          <History className="size-[18px]" strokeWidth={1.75} />
+        </Link>
         <ThemeToggle />
         <Link
           href="/app/settings"

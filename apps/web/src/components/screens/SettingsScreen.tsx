@@ -36,7 +36,7 @@ export function SettingsScreen() {
         {msg && <Notice>{msg}</Notice>}
 
         {user.isGuest ? (
-          <Group title="Account" note="You're using SongMate as a guest. Create an account to keep your songs, takes and voice profile.">
+          <Group title="Account" note="You're using Melody as a guest. Create an account to keep your songs, takes and voice profile.">
             <LinkRow href="/signin?mode=signup&next=/app/settings" icon={UserPlus} title="Create account" />
             <LinkRow href="/signin?next=/app/settings" icon={LogIn} title="Sign in" />
           </Group>
@@ -91,7 +91,7 @@ function PlanGroup({ billing }: { billing: BillingInfo }) {
   return (
     <Group title="Plan">
       <Row
-        title={pro ? "SongMate Pro" : "Free plan"}
+        title={pro ? "Melody Pro" : "Free plan"}
         sub={unlimited ? "Unlimited songs." : `${billing.dailyFreeCredits} free songs a day${resetAt ? `, next top-up ${resetAt}` : ""}.`}
         trailing={
           unlimited ? undefined : (
@@ -103,7 +103,7 @@ function PlanGroup({ billing }: { billing: BillingInfo }) {
       />
       {!pro && (
         <div className="p-4">
-          <p className="text-[15px] font-medium">SongMate Pro</p>
+          <p className="text-[15px] font-medium">Melody Pro</p>
           <ul className="mt-3 space-y-2">
             {PRO_PERKS.map((p) => (
               <li key={p} className="flex items-start gap-2.5 text-sm">

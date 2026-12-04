@@ -167,7 +167,7 @@ void main() {
         ),
       );
       await tester.pump();
-      for (final label in ['Home', 'Search', 'Create', 'Library', 'Profile']) {
+      for (final label in ['Home', 'Search', 'Create', 'Tools', 'Library', 'Profile']) {
         expect(find.bySemanticsLabel(label), findsOneWidget, reason: label);
       }
       expect(find.bySemanticsLabel('Coach'), findsNothing);

@@ -58,7 +58,7 @@ class _AuthScreenState extends State<AuthScreen> {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
           content: Text(
-            _signUp ? 'Welcome to SongMate, ${store.userName}!' : 'Signed in as ${store.email ?? store.userName}',
+            _signUp ? 'Welcome to Melody, ${store.userName}!' : 'Signed in as ${store.email ?? store.userName}',
           ),
         ),
       );
@@ -86,6 +86,8 @@ class _AuthScreenState extends State<AuthScreen> {
     return Scaffold(
       backgroundColor: c.bg,
       appBar: AppBar(
+        title: const AppLogo(byline: true),
+        centerTitle: false,
         actions: const [
           ThemeModeToggle(),
           SizedBox(width: AppSpacing.sm),
@@ -188,7 +190,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   border: Border(top: BorderSide(color: c.separator, width: 0.5)),
                 ),
                 child: Text(
-                  'No account needed to try it. You can keep using SongMate as a guest.',
+                  'No account needed to try it. You can keep using Melody as a guest.',
                   style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.5),
                 ),
               ),

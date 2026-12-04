@@ -242,7 +242,11 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
                               ),
                           ] else
                             Text(
-                              'This usually takes under a minute.',
+                              song?.source == SongSource.catalog
+                                  ? 'This usually takes about a minute.'
+                                  : 'This usually takes 2 to 5 minutes, longer when many songs are being made. '
+                                        'You can leave this screen: your song keeps going.',
+                              textAlign: TextAlign.center,
                               style: context.text.bodySmall?.copyWith(color: c.textFaint),
                             ),
                           const SizedBox(height: AppSpacing.lg),

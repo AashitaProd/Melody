@@ -122,7 +122,6 @@
   --animate-fade-up: fade-up 0.4s ease-out both;
   --animate-pulse-ring: pulse-ring 1.6s ease-out infinite;
   --animate-spin-slow: spin 2.4s linear infinite;
-  --animate-logo-bar: logo-bar 1.4s ease-in-out infinite;
   --animate-note-float: note-float 6s ease-out infinite;
   --animate-key-lit: key-lit 6.72s linear infinite;
   --animate-live-dot: live-dot 1.6s ease-in-out infinite;
@@ -131,12 +130,6 @@
 @keyframes eq {
   0%, 100% { transform: scaleY(0.25); }
   50% { transform: scaleY(1); }
-}
-/* Logo bars: a gentle equaliser around each bar's centre (peaks stay inside the 16px mark). */
-@keyframes logo-bar {
-  0%, 100% { transform: scaleY(1); }
-  35% { transform: scaleY(1.25); }
-  70% { transform: scaleY(0.55); }
 }
 /* Landing: a music note drifting up off the studio card and fading. Starts and ends invisible, so it loops cleanly. */
 @keyframes note-float {

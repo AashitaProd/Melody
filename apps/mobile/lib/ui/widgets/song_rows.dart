@@ -114,7 +114,8 @@ class SongRow extends StatelessWidget {
   }
 }
 
-/// Square tile for a horizontal shelf: big cover, title and one muted line.
+/// Square tile for a horizontal shelf: big cover, title and one muted line
+/// (or a status / "In your voice" label).
 class SongShelfTile extends StatelessWidget {
   const SongShelfTile({super.key, required this.song, this.size = 148, this.onTap});
 
@@ -139,17 +140,22 @@ class SongShelfTile extends StatelessWidget {
               SongCover(song: song, size: size),
               const SizedBox(height: AppSpacing.sm),
               Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
-              const SizedBox(height: 1),
-              Text(
-                song.status == SongStatus.ready
-                    ? songSubtitle(song)
-                    : song.status == SongStatus.draft
-                    ? 'Draft'
-                    : 'Making…',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.text.bodySmall?.copyWith(color: c.textMuted),
-              ),
+              // A song that can't be sung yet shows its status; one in the user's voice says so.
+              if (song.status != SongStatus.ready) ...[
+                const SizedBox(height: 4),
+                StatusBadge(song.status),
+              ] else if (song.ownVoice) ...[
+                const SizedBox(height: 4),
+                const OwnVoiceLabel(),
+              ] else ...[
+                const SizedBox(height: 1),
+                Text(
+                  songSubtitle(song),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                ),
+              ],
             ],
           ),
         ),

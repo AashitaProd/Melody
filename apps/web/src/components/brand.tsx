@@ -3,43 +3,48 @@ import type { Song } from "@songmate/shared";
 import { cx } from "./ui";
 import { partColor } from "@/lib/theme";
 
-/* Bars as [x, y, height, loop seconds, delay]: each breathes on its own clock so the mark never looks mechanical. */
-const LOGO_BARS = [
-  [1, 6, 4, 1.5, 0],
-  [5, 2.5, 11, 1.2, -0.35],
-  [9, 4.5, 7, 1.35, -0.8],
-  [13, 6.5, 3, 1.6, -0.2],
-] as const;
+/** The Melody brand red, the same diagonal gradient as the app icon (mobile launcher icons and favicon). */
+const BRAND_TILE = "linear-gradient(135deg, #FF5A68, #D5283F)";
 
 /**
- * Small solid waveform glyph, drawn in currentColor. The bars rise and fall like a slow equaliser,
- * always (it is marked `motion-always`, so the reduced-motion rule in globals.css leaves it running).
- * Bars scale around their own centre and peak at 1.25x, so they stay inside the 16x16 box.
+ * The Melody mark: the app icon's red rounded tile with a white "A" whose crossbar is a sound wave.
+ * Drawn on the icon's own 1024 grid so it lines up with apps/web/src/app/icon.svg and the mobile icons.
+ * The wave drifts slowly sideways, always (the owner wants the mark moving, like the old equaliser bars):
+ * a longer wave slides one period (132 units) inside a nested viewport whose edges sit under the legs,
+ * so the still frame is the icon. SMIL keeps it free of ids and of the reduced-motion CSS rule.
  */
-function LogoMark({ className }: { className?: string }) {
+export function LogoMark({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 16 16" className={cx("motion-always", className)} fill="currentColor" aria-hidden>
-      {LOGO_BARS.map(([x, y, h, dur, delay]) => (
-        <rect
-          key={x}
-          x={x}
-          y={y}
-          width="2"
-          height={h}
-          rx="1"
-          className="animate-logo-bar origin-center [transform-box:fill-box]"
-          style={{ animationDuration: `${dur}s`, animationDelay: `${delay}s` }}
-        />
-      ))}
-    </svg>
+    <span className={cx("inline-grid shrink-0 overflow-hidden rounded-[23%]", className)} style={{ background: BRAND_TILE }} aria-hidden>
+      <svg viewBox="0 0 1024 1024" className="size-full" fill="none" stroke="#fff" strokeLinecap="round" strokeLinejoin="round">
+        <svg x="380" y="560" width="264" height="120" viewBox="380 560 264 120">
+          <path d="M252 628 q33 -54 66 0 t66 0 t66 0 t66 0 t66 0 t66 0 t66 0 t66 0" strokeWidth="52">
+            <animateTransform attributeName="transform" type="translate" from="0 0" to="-132 0" dur="2.6s" repeatCount="indefinite" />
+          </path>
+        </svg>
+        <path d="M318 784 L512 258 L706 784" strokeWidth="104" />
+      </svg>
+    </span>
   );
 }
 
-export function Logo({ href = "/", compact }: { href?: string; compact?: boolean }) {
+/**
+ * The mark and the name. `byline` adds "by Aashita" under the name: used on the public pages
+ * (landing, sign-in); inside the app the name is just "Melody".
+ */
+export function Logo({ href = "/", compact, byline }: { href?: string; compact?: boolean; byline?: boolean }) {
   return (
-    <Link href={href} className="inline-flex items-center gap-2 text-fg" aria-label="SongMate home">
-      <LogoMark className="size-[18px] text-accent" />
-      {!compact && <span className="font-display text-lg font-bold tracking-tight">SongMate</span>}
+    <Link href={href} className="inline-flex items-center gap-2 text-fg" aria-label={byline ? "Melody by Aashita, home" : "Melody home"}>
+      <LogoMark className={byline && !compact ? "size-8" : "size-6"} />
+      {!compact &&
+        (byline ? (
+          <span className="flex flex-col leading-none">
+            <span className="font-display text-lg leading-tight font-bold tracking-tight">Melody</span>
+            <span className="text-[11px] font-medium tracking-wide text-muted">by Aashita</span>
+          </span>
+        ) : (
+          <span className="font-display text-lg font-bold tracking-tight">Melody</span>
+        ))}
     </Link>
   );
 }

@@ -8,15 +8,15 @@ import '../widgets/charts.dart';
 import '../widgets/common.dart';
 import '../widgets/range_strip.dart';
 import '../widgets/song_rows.dart';
-import '../widgets/theme_toggle.dart';
+import '../tabs.dart';
 import 'auth_screen.dart';
 import 'coach_screen.dart';
+import 'settings_screen.dart';
 import 'voice_test_screen.dart';
 
-/// Left inset of the hairlines in the settings groups (past the row icon).
-const double _rowIndent = AppSpacing.lg + 22 + AppSpacing.md + 2;
-
-/// Profile tab: account, voice profile, progress, plan and settings.
+/// Profile tab: who you are, your voice profile, progress and coach. App
+/// settings (account, appearance, privacy, server) live in [SettingsScreen],
+/// behind the gear.
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
@@ -25,11 +25,8 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  // Local-only settings for the preview.
-  bool _notifications = true;
-  bool _headphonesReminder = true;
   bool _deleting = false;
-  bool _signingOut = false;
+  bool _deleted = false;
 
   @override
   Widget build(BuildContext context) {
@@ -51,22 +48,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.xl, AppSpacing.xl, bottomPad),
           children: [
-            // The plan badge and Plan section only show while billing is on.
+            // The plan badge only shows while billing is on.
             _Header(
-              name: store.userName,
+              name: store.signedIn ? store.userName : 'Guest singer',
               plan: store.billingEnabled ? store.plan : null,
               profile: profile,
               streak: store.streakDays,
+              onSettings: () => pushPage(context, const SettingsScreen()),
             ),
-            const SizedBox(height: AppSpacing.xl),
-            _AccountCard(
-              signedIn: store.signedIn,
-              email: store.email,
-              busy: _signingOut,
-              onSignIn: () => pushPage(context, const AuthScreen()),
-              onSignUp: () => pushPage(context, const AuthScreen(signUp: true)),
-              onSignOut: () => _confirmSignOut(context),
-            ),
+            if (_deleted && profile == null) ...[
+              const SizedBox(height: AppSpacing.xl),
+              const Notice(child: Text('Your voice profile was deleted.')),
+            ],
+            if (!store.signedIn) ...[
+              const SizedBox(height: AppSpacing.xl),
+              _GuestCard(
+                onSignIn: () => pushPage(context, const AuthScreen()),
+                onSignUp: () => pushPage(context, const AuthScreen(signUp: true)),
+              ),
+            ],
             const SizedBox(height: AppSpacing.xxl),
             const SectionHeader('Your voice'),
             if (profile == null)
@@ -75,7 +75,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   icon: Icons.graphic_eq_rounded,
                   title: 'No voice profile yet',
                   message:
-                      'Take the 1-minute voice test so SongMate can pick keys, parts and exercises for your voice.',
+                      'Take the 1-minute voice test so Melody can pick keys, parts and exercises for your voice.',
                   action: PrimaryButton(
                     label: 'Take voice test',
                     icon: Icons.mic_none_rounded,
@@ -87,10 +87,29 @@ class _ProfileScreenState extends State<ProfileScreen> {
             else
               _VoiceCard(
                 profile: profile,
+                recorded: store.hasVoiceRecording,
                 consentUpload: store.consentUploadState,
                 onRetryConsent: store.retryConsentUpload,
                 onRetake: () => pushPage(context, const VoiceTestScreen()),
               ),
+            const SizedBox(height: AppSpacing.xxl),
+            ListGroup(
+              dividerIndent: settingsRowIndent,
+              children: [
+                GroupRow(
+                  icon: Icons.self_improvement_rounded,
+                  title: 'Daily practice',
+                  subtitle: 'Warm-ups and exercises from your coach',
+                  onTap: () => pushPage(context, const CoachScreen()),
+                ),
+                GroupRow(
+                  icon: Icons.settings_outlined,
+                  title: 'Settings',
+                  subtitle: 'Account and appearance',
+                  onTap: () => pushPage(context, const SettingsScreen()),
+                ),
+              ],
+            ),
             const SizedBox(height: AppSpacing.xxl),
             const SectionHeader('Progress', subtitle: 'Last 14 days'),
             if (progressRes.isPending && progress.isEmpty)
@@ -104,170 +123,50 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   onRetry: store.loadProgress,
                 ),
               )
+            else if (last14.isEmpty)
+              AppCard(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text('No practice yet.', style: context.text.bodyMedium?.copyWith(color: c.textMuted)),
+                    ),
+                    TextButton(
+                      onPressed: () => store.setTab(AppTab.library),
+                      style: TextButton.styleFrom(foregroundColor: c.accent, visualDensity: VisualDensity.compact),
+                      child: const Text('Pick a song to sing'),
+                    ),
+                  ],
+                ),
+              )
             else
               _ProgressCard(points: last14, streak: store.streakDays),
-            const SizedBox(height: AppSpacing.xxl),
-            if (store.billingEnabled && store.billing != null) ...[
-              const SectionHeader('Plan'),
-              _PlanCard(billing: store.billing!),
+            if (profile != null) ...[
               const SizedBox(height: AppSpacing.xxl),
-            ],
-            const SectionHeader('Settings'),
-            ListGroup(
-              dividerIndent: _rowIndent,
-              children: [
-                GroupRow(
-                  icon: Icons.self_improvement_rounded,
-                  title: 'Daily practice',
-                  subtitle: 'Warm-ups and exercises from your coach',
-                  onTap: () => pushPage(context, const CoachScreen()),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            ListGroup(
-              dividerIndent: _rowIndent,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(AppSpacing.lg),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text('Appearance', style: context.text.bodyLarge),
-                      const SizedBox(height: AppSpacing.md),
-                      const ThemeModeSelector(),
-                    ],
+              SettingsGroup(
+                title: 'Your voice data',
+                note: store.hasVoiceRecording
+                    ? 'Your voice profile is used to pick keys and coach you. Your recording is used only to make songs in your voice when you choose that option.'
+                    : 'Your voice profile is used to pick keys and coach you.',
+                children: [
+                  GroupRow(
+                    icon: Icons.shield_outlined,
+                    title: 'How Melody uses your voice',
+                    onTap: () => showPrivacySheet(context),
                   ),
-                ),
-                _SwitchRow(
-                  icon: Icons.headphones_outlined,
-                  title: 'Headphones reminder',
-                  value: _headphonesReminder,
-                  onChanged: (v) => setState(() => _headphonesReminder = v),
-                ),
-                _SwitchRow(
-                  icon: Icons.notifications_none_rounded,
-                  title: 'Daily practice reminder',
-                  value: _notifications,
-                  onChanged: (v) => setState(() => _notifications = v),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            ListGroup(
-              dividerIndent: _rowIndent,
-              children: [
-                GroupRow(
-                  icon: Icons.shield_outlined,
-                  title: 'Privacy',
-                  subtitle: 'Pitch is detected on your phone',
-                  onTap: () => _showPrivacy(context),
-                ),
-                GroupRow(
-                  icon: Icons.dns_outlined,
-                  title: 'Server',
-                  subtitle: store.api.baseUrl,
-                  onTap: () => _editServer(context),
-                ),
-                if (profile != null)
                   GroupRow(
                     icon: Icons.delete_outline_rounded,
-                    title: _deleting ? 'Deleting voice data…' : 'Delete my voice data',
+                    title: _deleting ? 'Deleting voice data…' : 'Delete voice data',
                     color: c.danger,
                     onTap: _deleting ? null : () => _confirmDelete(context),
                     trailing: const SizedBox.shrink(),
                   ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.xl),
-            Center(
-              child: Text('SongMate preview · v0.1', style: context.text.bodySmall?.copyWith(color: c.textFaint)),
-            ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
     );
-  }
-
-  Future<void> _confirmSignOut(BuildContext context) async {
-    final store = AppScope.read(context);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Sign out?'),
-        content: const Text(
-          'Your songs, takes and voice profile stay on your account. Sign in again to get them back.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Sign out')),
-        ],
-      ),
-    );
-    if (ok != true || !context.mounted) return;
-    setState(() => _signingOut = true);
-    try {
-      await store.signOut();
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Signed out. You can keep going as a guest.')));
-      }
-    } on ApiException catch (e) {
-      if (context.mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => _signingOut = false);
-    }
-  }
-
-  /// Lets testers point the app at another API (e.g. a new tunnel address).
-  /// The address is used from the next launch.
-  Future<void> _editServer(BuildContext context) async {
-    final store = AppScope.read(context);
-    final ctrl = TextEditingController(text: store.api.baseUrl);
-    String? error;
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: const Text('Server address'),
-          content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            keyboardType: TextInputType.url,
-            autocorrect: false,
-            decoration: InputDecoration(hintText: 'https://….trycloudflare.com', errorText: error),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                await store.saveApiBaseUrl(null);
-                if (ctx.mounted) Navigator.pop(ctx, true);
-              },
-              child: const Text('Reset'),
-            ),
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            TextButton(
-              onPressed: () async {
-                try {
-                  await store.saveApiBaseUrl(ctrl.text);
-                  if (ctx.mounted) Navigator.pop(ctx, true);
-                } on FormatException catch (e) {
-                  setDialog(() => error = e.message);
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        ),
-      ),
-    );
-    ctrl.dispose();
-    if (saved == true && context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Saved. Close and reopen SongMate to connect to it.')));
-    }
   }
 
   Future<void> _confirmDelete(BuildContext context) async {
@@ -277,8 +176,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Delete voice data?'),
         content: const Text(
-          'This removes your voice profile, range and consent recording. '
-          'Your songs and takes stay. You can retake the voice test any time.',
+          'This removes your voice profile, range and voice recording. '
+          'Your songs and takes stay, including songs already made in your voice.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -297,63 +196,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
     setState(() => _deleting = true);
     try {
       await store.deleteVoiceData();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Voice data deleted.')));
-      }
+      if (mounted) setState(() => _deleted = true);
     } on ApiException catch (e) {
       if (context.mounted) showError(context, e);
     } finally {
       if (mounted) setState(() => _deleting = false);
     }
   }
-
-  void _showPrivacy(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(AppSpacing.xl, 0, AppSpacing.xl, AppSpacing.xl),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Your voice, your data', style: ctx.text.titleLarge),
-              const SizedBox(height: AppSpacing.md),
-              for (final t in const [
-                'Pitch is detected on your phone while a singing screen is open.',
-                'Your voice profile (range, voice type and scores) is saved on the SongMate server so your coach plan follows you.',
-                'Your consent-phrase recording is saved with it to prove the profile is yours, and is deleted with your voice data.',
-                'You can delete your voice data any time from Profile.',
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3),
-                        child: Icon(Icons.check_circle_outline_rounded, color: ctx.colors.success, size: 16),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: Text(t, style: ctx.text.bodyMedium?.copyWith(color: ctx.colors.textMuted)),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.name, required this.plan, required this.profile, required this.streak});
+  const _Header({
+    required this.name,
+    required this.plan,
+    required this.profile,
+    required this.streak,
+    required this.onSettings,
+  });
 
   final String name;
+  final VoidCallback onSettings;
 
   /// Null hides the plan badge (billing off).
   final String? plan;
@@ -413,66 +275,32 @@ class _Header extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(width: AppSpacing.sm),
+        IconButton(
+          onPressed: onSettings,
+          tooltip: 'Settings',
+          icon: Icon(Icons.settings_outlined, color: c.textMuted),
+        ),
       ],
     );
   }
 }
 
-class _AccountCard extends StatelessWidget {
-  const _AccountCard({
-    required this.signedIn,
-    required this.email,
-    required this.busy,
-    required this.onSignIn,
-    required this.onSignUp,
-    required this.onSignOut,
-  });
+/// Shown to guests: their work isn't kept on an account yet.
+class _GuestCard extends StatelessWidget {
+  const _GuestCard({required this.onSignIn, required this.onSignUp});
 
-  final bool signedIn;
-  final String? email;
-  final bool busy;
   final VoidCallback onSignIn;
   final VoidCallback onSignUp;
-  final VoidCallback onSignOut;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    if (signedIn) {
-      return AppCard(
-        padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.md, AppSpacing.sm, AppSpacing.md),
-        child: Row(
-          children: [
-            Icon(Icons.verified_user_outlined, color: c.success, size: 22),
-            const SizedBox(width: AppSpacing.md + 2),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Signed in', style: context.text.titleSmall),
-                  Text(
-                    email ?? '',
-                    overflow: TextOverflow.ellipsis,
-                    style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                  ),
-                ],
-              ),
-            ),
-            TextButton.icon(
-              onPressed: busy ? null : onSignOut,
-              style: TextButton.styleFrom(foregroundColor: c.accent),
-              icon: const Icon(Icons.logout_rounded, size: 16),
-              label: Text(busy ? 'Signing out…' : 'Sign out'),
-            ),
-          ],
-        ),
-      );
-    }
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('You\'re using SongMate as a guest', style: context.text.titleMedium),
+          Text("You're using Melody as a guest", style: context.text.titleMedium),
           const SizedBox(height: 4),
           Text(
             'Create an account to keep your songs, takes and voice profile.',
@@ -497,9 +325,18 @@ class _AccountCard extends StatelessWidget {
 }
 
 class _VoiceCard extends StatelessWidget {
-  const _VoiceCard({required this.profile, required this.onRetake, this.consentUpload, this.onRetryConsent});
+  const _VoiceCard({
+    required this.profile,
+    required this.recorded,
+    required this.onRetake,
+    this.consentUpload,
+    this.onRetryConsent,
+  });
 
   final VoiceProfile profile;
+
+  /// The voice test's recording is on the profile, so songs can be sung in this voice.
+  final bool recorded;
   final VoidCallback onRetake;
 
   /// Upload of the consent recording from this session's voice test.
@@ -615,10 +452,52 @@ class _VoiceCard extends StatelessWidget {
                 ],
               ),
             ),
+          ] else ...[
+            const SizedBox(height: AppSpacing.md),
+            Divider(height: 1, thickness: 0.5, color: c.separator),
+            const SizedBox(height: AppSpacing.md),
+            _OwnVoiceRow(recorded: recorded, onRecord: onRetake),
           ],
         ],
       ),
     );
+  }
+}
+
+/// Whether songs can be sung in the user's own voice, or a way to record it.
+class _OwnVoiceRow extends StatelessWidget {
+  const _OwnVoiceRow({required this.recorded, required this.onRecord});
+
+  final bool recorded;
+  final VoidCallback onRecord;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final row = Row(
+      children: [
+        Icon(Icons.record_voice_over_outlined, size: 22, color: recorded ? c.accent : c.textMuted),
+        const SizedBox(width: AppSpacing.md),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(recorded ? 'Own voice' : 'Record your voice', style: context.text.titleSmall),
+              Text(
+                recorded ? 'Songs can be sung in your voice' : 'So songs can be sung in your voice',
+                style: context.text.bodySmall?.copyWith(color: c.textMuted),
+              ),
+            ],
+          ),
+        ),
+        if (recorded)
+          AppBadge('Recorded', color: c.success, icon: Icons.check_rounded)
+        else
+          Icon(Icons.chevron_right_rounded, color: c.textFaint, size: 20),
+      ],
+    );
+    if (recorded) return row;
+    return InkWell(onTap: onRecord, borderRadius: BorderRadius.circular(AppRadius.md), child: row);
   }
 }
 
@@ -673,122 +552,6 @@ class _ProgressCard extends StatelessWidget {
           const SizedBox(height: AppSpacing.lg),
           AccuracyChart(points: points, height: 150),
         ],
-      ),
-    );
-  }
-}
-
-/// Plan and credits. Only shown while billing is on. Payments aren't live
-/// yet, so the upgrade button is disabled and shows no price.
-class _PlanCard extends StatelessWidget {
-  const _PlanCard({required this.billing});
-
-  final BillingInfo billing;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    if (billing.isPro || billing.unlimited) {
-      return AppCard(
-        child: Row(
-          children: [
-            IconBadge(Icons.workspace_premium_outlined, color: c.accent3),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('SongMate Pro', style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
-                  Text('Unlimited songs', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-    final credits = billing.songCredits;
-    final reset = billing.creditsResetAt;
-    return AppCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text.rich(
-                      TextSpan(
-                        children: [
-                          const TextSpan(text: 'Free plan · '),
-                          TextSpan(
-                            text: '$credits',
-                            style: monoStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                          ),
-                          const TextSpan(text: ' left'),
-                        ],
-                      ),
-                      style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${billing.dailyFreeCredits} free songs a day'
-                      '${reset != null ? ', next top-up ${formatResetTime(reset)}' : ''}',
-                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                    ),
-                  ],
-                ),
-              ),
-              Row(
-                children: [
-                  for (var i = 0; i < billing.dailyFreeCredits.clamp(1, 10); i++)
-                    Container(
-                      margin: const EdgeInsets.only(left: 4),
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(shape: BoxShape.circle, color: i < credits ? c.accent : c.border),
-                    ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          // No checkout yet (payments aren't integrated): the plan only changes on the server.
-          GhostButton(label: 'Upgrade to Pro (coming soon)', onPressed: null, color: c.textFaint),
-        ],
-      ),
-    );
-  }
-}
-
-/// Settings switch row (for a [ListGroup]).
-class _SwitchRow extends StatelessWidget {
-  const _SwitchRow({required this.icon, required this.title, required this.value, required this.onChanged});
-
-  final IconData icon;
-  final String title;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    void toggle(bool v) {
-      HapticFeedback.selectionClick();
-      onChanged(v);
-    }
-
-    return Semantics(
-      toggled: value,
-      child: GroupRow(
-        icon: icon,
-        title: title,
-        onTap: () => toggle(!value),
-        trailing: SizedBox(
-          height: 24,
-          child: Switch.adaptive(value: value, onChanged: toggle),
-        ),
       ),
     );
   }

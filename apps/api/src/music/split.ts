@@ -10,7 +10,7 @@ type Fetch = typeof fetch;
 /** A 4-minute stem takes ~20 s with Rubber Band's fast engine; leave room for queueing. */
 const SHIFT_TIMEOUT_MS = 180_000;
 
-export type SplitTrack = 'full' | 'instrumental' | 'vocals' | 'male' | 'female';
+export type SplitTrack = 'full' | 'instrumental' | 'vocals' | 'male' | 'female' | 'drums' | 'bass' | 'other';
 
 export interface SplitResult {
   id: string;
@@ -40,11 +40,23 @@ export interface ConvertResult {
 
 /** Split / gate can queue behind other GPU work; a 5-minute song takes ~30 s on the GPU. */
 const SPLIT_TIMEOUT_MS = 600_000;
+/** A stem MP3 is a few MB; over Tailscale that is seconds, so a minute means the link is gone. */
+const DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/**
+ * True when the connection dropped before an answer came ("fetch failed", or the body cut off).
+ * HTTP errors are answers and timeouts are not drops: neither is retried.
+ */
+export function isDroppedConnection(err: unknown): boolean {
+  return err instanceof TypeError && /fetch failed|network|socket|ECONNRESET|terminated/i.test(err.message);
+}
 
 export interface StemSplitClientOptions {
   baseUrl: string;
   apiKey?: string;
   fetch?: Fetch;
+  /** Wait before the one retry after a dropped connection (tests pass 0). */
+  retryDelayMs?: number;
 }
 
 export class StemSplitClient {
@@ -54,6 +66,25 @@ export class StemSplitClient {
   constructor(private opts: StemSplitClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.fetch = opts.fetch ?? globalThis.fetch;
+    this.retryDelayMs = opts.retryDelayMs ?? 3000;
+  }
+
+  private retryDelayMs: number;
+
+  /**
+   * Runs `attempt` and, when the GPU box's connection drops, once more after a short wait. Only
+   * for requests that are safe to repeat (split, gate, download). With `timeouts`, a timeout is
+   * retried too: only for short requests, where it means the link went quiet.
+   */
+  private async once<T>(what: string, attempt: () => Promise<T>, timeouts = false): Promise<T> {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!isDroppedConnection(err) && !(timeouts && err instanceof Error && err.name === 'TimeoutError')) throw err;
+      console.warn(`[stem-split] ${what}: ${err instanceof Error ? err.message : err}; trying once more`);
+      await new Promise((r) => setTimeout(r, this.retryDelayMs));
+      return attempt();
+    }
   }
 
   private headers(json: boolean): Record<string, string> {
@@ -66,12 +97,15 @@ export class StemSplitClient {
   /** Splits the ACE-Step output at `acestepPath` (the `path` of its /v1/audio URL). */
   async split(acestepPath: string, gates?: Pick<PartGates, 'male' | 'female'>): Promise<SplitResult> {
     const strip = (gs: PartGates['male']) => gs.map(({ startMs, endMs, fadeInMs, fadeOutMs }) => ({ startMs, endMs, fadeInMs, fadeOutMs }));
-    const res = await this.fetch(`${this.baseUrl}/split`, {
-      method: 'POST',
-      headers: this.headers(true),
-      body: JSON.stringify({ acestep_path: acestepPath, gates: gates ? { male: strip(gates.male), female: strip(gates.female) } : null }),
+    const { res, text } = await this.once('split', async () => {
+      const res = await this.fetch(`${this.baseUrl}/split`, {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify({ acestep_path: acestepPath, gates: gates ? { male: strip(gates.male), female: strip(gates.female) } : null }),
+        signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS),
+      });
+      return { res, text: await res.text() };
     });
-    const text = await res.text();
     let body: (Partial<SplitResult> & { error?: string }) | undefined;
     try {
       body = JSON.parse(text);
@@ -123,11 +157,13 @@ export class StemSplitClient {
 
   /**
    * Splits uploaded audio (WAV or FLAC made by ffmpeg on this machine; the GPU box has no ffmpeg)
-   * into full / instrumental / vocals. With `f0`, also returns the vocal pitch track.
+   * into full / instrumental / vocals. With `f0`, also returns the vocal pitch track; with `four`,
+   * also drums, bass and other.
    * The vocals stay cached on the service under the returned id for gate() and convert().
    */
-  async splitAudio(audio: Uint8Array, contentType: 'audio/wav' | 'audio/flac', opts: { f0?: boolean } = {}): Promise<SplitAudioResult> {
-    const res = await this.fetch(`${this.baseUrl}/split-audio${opts.f0 ? '?f0=1' : ''}`, {
+  async splitAudio(audio: Uint8Array, contentType: 'audio/wav' | 'audio/flac', opts: { f0?: boolean; four?: boolean } = {}): Promise<SplitAudioResult> {
+    const q = [opts.f0 && 'f0=1', opts.four && 'four=1'].filter(Boolean).join('&');
+    const res = await this.fetch(`${this.baseUrl}/split-audio${q ? `?${q}` : ''}`, {
       method: 'POST',
       headers: { ...this.headers(false), 'content-type': contentType },
       body: audio as Uint8Array<ArrayBuffer>,
@@ -136,14 +172,28 @@ export class StemSplitClient {
     return this.json<SplitAudioResult>(res, 'Stem split', (b) => !!b.id && !!b.tracks);
   }
 
+  /** True when the service can also split drums, bass and other (`four`). */
+  async canSplitFour(): Promise<boolean> {
+    try {
+      const res = await this.fetch(`${this.baseUrl}/health`, { signal: AbortSignal.timeout(5000) });
+      return ((await res.json()) as { four?: boolean }).four === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Gates the cached vocals of split `id` per duet part, returning male / female vocal tracks. */
   async gate(id: string, gates: Pick<PartGates, 'male' | 'female'>): Promise<{ tracks: { male: string; female: string } }> {
     const strip = (gs: PartGates['male']) => gs.map(({ startMs, endMs, fadeInMs, fadeOutMs }) => ({ startMs, endMs, fadeInMs, fadeOutMs }));
-    const res = await this.fetch(`${this.baseUrl}/gate/${encodeURIComponent(id)}`, {
-      method: 'POST',
-      headers: this.headers(true),
-      body: JSON.stringify({ male: strip(gates.male), female: strip(gates.female) }),
-      signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS),
+    const res = await this.once('gate', async () => {
+      const r = await this.fetch(`${this.baseUrl}/gate/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify({ male: strip(gates.male), female: strip(gates.female) }),
+        signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS),
+      });
+      // Read the body inside the retry: a drop mid-body fails here too.
+      return new Response(await r.text(), { status: r.status, headers: r.headers });
     });
     return this.json<{ tracks: { male: string; female: string } }>(res, 'Stem gate', (b) => !!b.tracks?.male && !!b.tracks?.female);
   }
@@ -171,10 +221,12 @@ export class StemSplitClient {
   async download(track: string): Promise<Uint8Array> {
     const url = new URL(track, `${this.baseUrl}/`);
     if (url.origin !== new URL(this.baseUrl).origin) throw new Error(`Stem split returned a file on another host: ${url.origin}`);
-    const res = await this.fetch(url, { headers: this.headers(false) });
-    if (!res.ok) throw new Error(`Stem download failed (HTTP ${res.status}).`);
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (!bytes.length) throw new Error('Stem download was empty.');
-    return bytes;
+    return this.once('download', async () => {
+      const res = await this.fetch(url, { headers: this.headers(false), signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+      if (!res.ok) throw new Error(`Stem download failed (HTTP ${res.status}).`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (!bytes.length) throw new Error('Stem download was empty.');
+      return bytes;
+    }, true);
   }
 }

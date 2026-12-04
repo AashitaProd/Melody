@@ -2,21 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>SongMate connects to the SongMate server on your local network.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>SongMate listens to your voice to detect your pitch, measure your vocal range and score your singing.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>SongMate</string>
+	<string>Melody</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -24,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>songmate</string>
+	<string>Melody</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -33,8 +24,25 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Melody lets you pick a song from your music to work on in Tools.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Melody connects to the Melody server on your local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Melody listens to your voice to detect your pitch, measure your vocal range and score your singing.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Melody saves lyric pictures you choose to share to your photos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Melody saves lyric pictures you choose to share to your photos.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

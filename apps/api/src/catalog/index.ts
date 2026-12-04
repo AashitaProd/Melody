@@ -25,7 +25,7 @@ export interface CatalogSearcher {
 export interface YtCatalogDeps {
   ytdlp: CatalogSearcher;
   repo: Repo;
-  jobs: Pick<JobRunner, 'startImport'>;
+  jobs: Pick<JobRunner, 'startImport' | 'activeJob'>;
   importer: Pick<CatalogImporter, 'run'>;
 }
 
@@ -112,7 +112,17 @@ export class YtCatalogService implements CatalogService {
     // yt-dlp reports no duration for live streams and premieres.
     if (hit.durationMs <= 0) throw new HttpError(422, 'not_a_song', 'Live streams cannot be imported.');
 
-    const id = `song-${randomUUID()}`;
+    // One library song per video: follow an import in progress, and retry a failed one in place
+    // (a new song per Retry left a draft copy behind each time).
+    const mine = (await this.deps.repo.listSongs(userId)).filter((s) => s.source === 'catalog' && s.catalog?.videoId === videoId);
+    if (mine.some((s) => s.status === 'ready')) throw new HttpError(409, 'already_imported', 'That song is already in your library.');
+    for (const s of mine.filter((s) => s.status === 'generating')) {
+      const job = await this.deps.jobs.activeJob(s.id);
+      if (job) return { song: s, jobId: job.id };
+    }
+    const earlier = mine[0];
+
+    const id = earlier?.id ?? `song-${randomUUID()}`;
     const hash = [...videoId].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
     const song: Song = {
       id,
@@ -131,12 +141,13 @@ export class YtCatalogService implements CatalogService {
       catalog: { videoId, artist: hit.artist, originalTitle: hit.originalTitle, thumbnailUrl: hit.thumbnailUrl },
       instruments: [],
       ownVoice: false,
-      createdAt: new Date().toISOString(),
+      createdAt: earlier?.createdAt ?? new Date().toISOString(),
       coverGradient: GRADIENTS[hash % GRADIENTS.length],
       lines: [],
       status: 'generating',
+      archived: false,
+      picture: null,
     };
-    await this.deps.repo.saveSong(userId, song);
     const job = await this.deps.jobs.startImport(userId, song, (onProgress) => this.deps.importer.run(song, onProgress));
     return { song, jobId: job.id };
   }

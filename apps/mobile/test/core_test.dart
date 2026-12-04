@@ -68,23 +68,6 @@ void main() {
     expect(silent.lines.every((l) => l.verdict == Verdict.missed), isTrue);
   });
 
-  test('draft song has parts and melody', () {
-    final s = draftSong(
-      const CreateSongInput(
-        thoughts: 'Summer nights with friends',
-        mood: Mood.happy,
-        genre: Genre.pop,
-        language: Language.english,
-        isDuet: true,
-        tempo: Tempo.medium,
-      ),
-    );
-    expect(s.lines.any((l) => l.part == Part.male), isTrue);
-    expect(s.lines.any((l) => l.part == Part.female), isTrue);
-    expect(s.lines.every((l) => l.notes.length >= 3), isTrue);
-    expect(s.title, 'Summer Nights Friends');
-  });
-
   // Extra Dart-side checks (not in shared.test.ts).
   test('JS rounding semantics are preserved', () {
     expect(jsRound(-2.5), -2);

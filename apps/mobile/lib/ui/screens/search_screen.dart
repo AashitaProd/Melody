@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/core.dart';
 import '../../state/app_store.dart';
@@ -16,6 +17,9 @@ class SearchScreen extends StatefulWidget {
 
   /// Wait after the last keystroke before searching.
   static const debounce = Duration(milliseconds: 400);
+
+  /// Longest query sent to the server (web `MAX`).
+  static const maxQueryLength = 120;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -59,7 +63,8 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _search(String text) async {
     _debounce?.cancel();
-    final q = text.trim();
+    var q = text.trim();
+    if (q.length > SearchScreen.maxQueryLength) q = q.substring(0, SearchScreen.maxQueryLength);
     if (q.length < 2) return;
     final seq = ++_seq;
     setState(() {
@@ -149,7 +154,9 @@ class _SearchScreenState extends State<SearchScreen> {
   List<Widget> _results(BuildContext context, AppStore store) {
     final error = _error;
     if (error != null) {
-      if (error is ApiException && error.code == 'catalog_unavailable') {
+      final unavailable = error is ApiException && error.code == 'catalog_unavailable';
+      // 503: the server has no song search. Any other failure may pass.
+      if (unavailable && error.status == 503) {
         return const [
           EmptyState(
             icon: Icons.cloud_off_rounded,
@@ -158,11 +165,19 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ];
       }
-      return [ErrorView(error: error, compact: true, onRetry: () => _search(_controller.text))];
+      return [
+        ErrorView(
+          error: error,
+          compact: true,
+          title: unavailable ? "Search isn't working right now" : null,
+          onRetry: () => _search(_controller.text),
+        ),
+      ];
     }
     final hits = _hits;
     if (hits == null) {
-      if (_loading) return const [LoadingView(compact: true, label: 'Searching…')];
+      if (_loading) return const [CatalogListSkeleton(label: 'Searching…')];
+      if (store.songs.isEmpty && store.songsRes.isLoading) return const [CatalogListSkeleton()];
       return _idle(context, store);
     }
     if (hits.isEmpty) {
@@ -175,19 +190,23 @@ class _SearchScreenState extends State<SearchScreen> {
       ];
     }
     return [
-      for (final h in hits)
-        CatalogHitTile(
-          key: ValueKey(h.videoId),
-          hit: h,
-          imported: store.catalogSongFor(h.videoId)?.status == SongStatus.ready,
-          onTap: () => _open(h),
-        ),
+      CatalogList(
+        hits: hits,
+        imported: (h) => store.catalogSongFor(h.videoId)?.status == SongStatus.ready,
+        onOpen: _open,
+      ),
     ];
   }
 
   /// Before a search: the songs found earlier, or a hint.
   List<Widget> _idle(BuildContext context, AppStore store) {
-    final found = store.songs.where((s) => s.catalog != null).take(10).toList();
+    // Up to 10 videos found earlier, each once (older servers made a library
+    // copy per import try): the most usable copy of each.
+    final videos = <String>{
+      for (final s in store.songs)
+        if (s.source == SongSource.catalog && s.catalog != null) s.catalog!.videoId,
+    };
+    final found = [for (final v in videos.take(10)) store.catalogSongFor(v)!];
     if (found.isEmpty) {
       return const [
         EmptyState(
@@ -200,22 +219,23 @@ class _SearchScreenState extends State<SearchScreen> {
     return [
       Text('Your songs', style: context.text.titleLarge),
       const SizedBox(height: AppSpacing.sm),
-      for (final s in found)
-        CatalogHitTile(
-          key: ValueKey(s.id),
-          hit: CatalogHit(
-            videoId: s.catalog!.videoId,
-            title: s.title,
-            artist: s.catalog!.artist,
-            originalTitle: s.catalog!.originalTitle,
-            durationMs: s.durationMs,
-            thumbnailUrl: s.catalog!.thumbnailUrl,
-          ),
-          onTap: () {
-            _focus.unfocus();
-            pushPage(context, CatalogSongScreen(songId: s.id));
-          },
-        ),
+      CatalogList(
+        hits: [
+          for (final s in found)
+            CatalogHit(
+              videoId: s.catalog!.videoId,
+              title: s.title,
+              artist: s.catalog!.artist,
+              originalTitle: s.catalog!.originalTitle,
+              durationMs: s.durationMs,
+              thumbnailUrl: s.catalog!.thumbnailUrl,
+            ),
+        ],
+        onOpen: (h) {
+          _focus.unfocus();
+          pushPage(context, CatalogSongScreen(songId: store.catalogSongFor(h.videoId)!.id));
+        },
+      ),
     ];
   }
 }
@@ -249,6 +269,7 @@ class _SearchField extends StatelessWidget {
       onChanged: onChanged,
       onSubmitted: onSubmitted,
       textInputAction: TextInputAction.search,
+      inputFormatters: [LengthLimitingTextInputFormatter(SearchScreen.maxQueryLength)],
       textCapitalization: TextCapitalization.words,
       autocorrect: false,
       style: context.text.titleLarge?.copyWith(fontWeight: FontWeight.w500),

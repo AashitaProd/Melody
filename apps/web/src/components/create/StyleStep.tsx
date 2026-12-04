@@ -1,10 +1,11 @@
 "use client";
 
-import { GENRES, INSTRUMENTS, RHYTHMS, type Instrument, type SongLyrics } from "@songmate/shared";
+import { INSTRUMENTS, RHYTHMS, type Instrument, type SongLyrics } from "@songmate/shared";
 import { LIMITS } from "@/lib/lyrics";
-import { cap, GENRE_LABEL, INSTRUMENT_LABEL, RHYTHM_LABEL } from "@/lib/songs";
+import { cap, INSTRUMENT_LABEL, RHYTHM_LABEL } from "@/lib/songs";
 import { Button, Card, Chip, Field, Segmented } from "@/components/ui";
 import { ChipRow, OwnVoiceTile } from "./parts";
+import { StylePicker } from "./StylePicker";
 import { isGhazal, type CreateForm } from "./useCreateForm";
 
 const TEMPOS = [
@@ -45,9 +46,7 @@ export function StyleStep({
           Edit
         </Button>
       </Card>
-      <Field label="Style">
-        <ChipRow label="Style" values={GENRES} value={form.genre} text={(g) => GENRE_LABEL[g]} onChange={(genre) => onChange({ genre })} />
-      </Field>
+      <StylePicker value={form.genre} mood={form.mood} onChange={(genre) => onChange({ genre })} />
       <Field label="Rhythm" hint={form.rhythm !== "auto" ? RHYTHM_LABEL[form.rhythm].beat : isGhazal(form.genre) ? "Auto: a dadra or keherwa taal" : "Auto: fits the style"}>
         <ChipRow label="Rhythm" values={RHYTHMS} value={form.rhythm} text={(r) => RHYTHM_LABEL[r].label} onChange={(rhythm) => onChange({ rhythm })} />
       </Field>

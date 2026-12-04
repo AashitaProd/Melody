@@ -2,11 +2,14 @@
 
 /** Data hooks and session helpers on top of the API client + query cache. */
 import { useSyncExternalStore } from "react";
-import type { CreateSongInput, Exercise, ProgressPoint, Song, Take, VoiceProfile } from "@songmate/shared";
+import type { CreateSongInput, Exercise, ProgressPoint, SaveShayariInput, Shayari, Song, Take, VoiceProfile } from "@songmate/shared";
 import {
+  accountToken,
   api,
+  getGuestToken,
   getToken,
   isOutOfCredits,
+  setGuestToken,
   setToken,
   setUnauthorizedHandler,
   subscribeToken,
@@ -14,39 +17,59 @@ import {
   type AuthResponse,
   type BillingInfo,
   type MeResponse,
+  type StyleSamples,
 } from "./api";
+import { flushIdeas, ideasSignedIn, ideasSignedOut } from "./ideas";
 import { clearQueries, invalidate, removeQuery, setQueryData, useQuery } from "./query";
 import { localPrefs } from "./store";
 
 export const keys = {
   me: "me",
   songs: "songs",
+  styleSamples: "styleSamples",
   song: (id: string) => `song:${id}`,
   takes: "takes",
   songTakes: (songId: string) => `takes:song:${songId}`,
   take: (id: string) => `take:${id}`,
   plan: "plan",
   progress: "progress",
+  tools: "tools",
+  toolRuns: "toolRuns",
+  toolRun: (id: string) => `toolRun:${id}`,
+  shayaris: "shayaris",
+  /** Only the archived ones (`?archived=only`). Under `songs` / `shayaris`, so invalidating those refreshes these too. */
+  archivedSongs: "songs:archived",
+  archivedShayaris: "shayaris:archived",
+  shayari: (id: string) => `shayari:${id}`,
 };
 
-// An expired or revoked token: drop it and carry on as the guest user.
-setUnauthorizedHandler(() => {
-  setToken(null);
+// An expired or revoked token: drop it and carry on as this browser's guest (a new one if that was it).
+setUnauthorizedHandler((token) => {
+  if (token === getGuestToken()) setGuestToken(null);
+  if (getToken() === token) setToken(null);
   clearQueries();
 });
 
 // ---------- queries ----------
 
 export const useMe = () => useQuery<MeResponse>(keys.me, api.me);
-export const useSongs = () => useQuery<Song[]>(keys.songs, api.listSongs);
+export const useSongs = () => useQuery<Song[]>(keys.songs, () => api.listSongs());
+export const useStyleSamples = () => useQuery<StyleSamples>(keys.styleSamples, api.styleSamples);
 export const useSongQuery = (id: string) => useQuery<Song>(keys.song(id), () => api.getSong(id));
 export const useTakes = (songId?: string) => useQuery<Take[]>(songId ? keys.songTakes(songId) : keys.takes, () => api.listTakes(songId));
 export const useTake = (id: string) => useQuery<Take>(keys.take(id), () => api.getTake(id));
 export const usePlan = (enabled = true) => useQuery<Exercise[]>(enabled ? keys.plan : null, () => api.getPlan());
 export const useProgress = () => useQuery<ProgressPoint[]>(keys.progress, () => api.progress(14));
+export const useShayaris = () => useQuery<Shayari[]>(keys.shayaris, () => api.listShayari());
+export const useArchivedSongs = (enabled = true) => useQuery<Song[]>(enabled ? keys.archivedSongs : null, () => api.listSongs("only"));
+export const useArchivedShayaris = (enabled = true) => useQuery<Shayari[]>(enabled ? keys.archivedShayaris : null, () => api.listShayari("only"));
+export const useShayari = (id: string | null) => useQuery<Shayari>(id ? keys.shayari(id) : null, () => api.getShayari(id!));
 
 /** The imported library song of a search hit, if any. */
-export const catalogSongFor = (songs: Song[] | undefined, videoId: string): Song | undefined => songs?.find((s) => s.source === "catalog" && s.catalog?.videoId === videoId);
+const IMPORT_RANK: Record<Song["status"], number> = { ready: 2, generating: 1, draft: 0 };
+/** The library song imported from this video: the most usable copy (ready, then importing, then failed). */
+export const catalogSongFor = (songs: Song[] | undefined, videoId: string): Song | undefined =>
+  songs?.filter((s) => s.source === "catalog" && s.catalog?.videoId === videoId).reduce<Song | undefined>((best, s) => (!best || IMPORT_RANK[s.status] > IMPORT_RANK[best.status] ? s : best), undefined);
 
 /** Whether songs can be made in the user's own voice (a voice test recording is stored). */
 export function useHasVoiceRecording(): boolean {
@@ -114,7 +137,7 @@ export function cacheSong(song: Song) {
  * when the user retries the same request so it can't create or pay for a second song. On 402
  * `out_of_credits` the account is refreshed, then the error is rethrown.
  */
-export async function createDraft(input: CreateSongInput & { voiceProfile?: VoiceProfile }, opts: { idempotencyKey?: string; signal?: AbortSignal } = {}) {
+export async function createDraft(input: CreateSongInput & { voiceProfile?: VoiceProfile; generationId?: string }, opts: { idempotencyKey?: string; signal?: AbortSignal } = {}) {
   try {
     const song = await api.draftSong(input, opts);
     cacheSong(song);
@@ -140,6 +163,42 @@ export async function deleteSong(id: string) {
   invalidate(keys.takes, keys.plan, keys.progress);
 }
 
+/** PUT /api/shayari/:id and update the caches (newest first in the list). */
+export async function saveShayari(id: string, input: SaveShayariInput) {
+  const saved = await api.saveShayari(id, input);
+  setQueryData<Shayari>(keys.shayari(saved.id), saved);
+  setQueryData<Shayari[]>(keys.shayaris, (prev) => (prev ? [saved, ...prev.filter((s) => s.id !== saved.id)] : prev));
+  return saved;
+}
+
+export async function deleteShayari(id: string) {
+  await api.deleteShayari(id);
+  setQueryData<Shayari[]>(keys.shayaris, (prev) => prev?.filter((s) => s.id !== id));
+  removeQuery(keys.shayari(id));
+}
+
+const newestFirst = (a: Song, b: Song) => b.createdAt.localeCompare(a.createdAt);
+
+/** Archives a song (hidden from the lists, kept on the server) or brings it back, and updates the caches. */
+export async function archiveSong(id: string, archived: boolean) {
+  const song = await api.archiveSong(id, archived);
+  setQueryData<Song>(keys.song(song.id), song);
+  const [from, to] = archived ? [keys.songs, keys.archivedSongs] : [keys.archivedSongs, keys.songs];
+  setQueryData<Song[]>(from, (prev) => prev?.filter((s) => s.id !== id));
+  setQueryData<Song[]>(to, (prev) => prev && [song, ...prev.filter((s) => s.id !== id)].sort(newestFirst));
+  return song;
+}
+
+/** Archives a shayari or brings it back, and updates the caches. */
+export async function archiveShayari(id: string, archived: boolean) {
+  const saved = await api.archiveShayari(id, archived);
+  setQueryData<Shayari>(keys.shayari(saved.id), saved);
+  const [from, to] = archived ? [keys.shayaris, keys.archivedShayaris] : [keys.archivedShayaris, keys.shayaris];
+  setQueryData<Shayari[]>(from, (prev) => prev?.filter((s) => s.id !== id));
+  setQueryData<Shayari[]>(to, (prev) => prev && [saved, ...prev.filter((s) => s.id !== id)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+  return saved;
+}
+
 export function afterTake(take: Take) {
   setQueryData<Take>(keys.take(take.id), take);
   invalidate(keys.takes, keys.plan, keys.progress, keys.me);
@@ -151,19 +210,27 @@ export function useToken(): string | null {
   return useSyncExternalStore(subscribeToken, getToken, () => null);
 }
 
+/** The token while an account is signed in; null for this browser's guest. */
+export function useAccountToken(): string | null {
+  return useSyncExternalStore(subscribeToken, accountToken, () => null);
+}
+
 export function signIn(auth: AuthResponse) {
   setToken(auth.token);
+  ideasSignedIn(auth.user.id);
   localPrefs.reset();
   clearQueries();
 }
 
 export async function signOut() {
+  await flushIdeas(); // needs the token
   try {
     await api.logout();
   } catch {
     // Signing out locally is what matters; the server token expires on its own.
   }
-  setToken(null);
+  setToken(getGuestToken()); // back to this browser's guest (or a new one on the next call)
+  ideasSignedOut();
   localPrefs.reset();
   clearQueries();
 }

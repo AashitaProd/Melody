@@ -1,9 +1,31 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { GHAZAL_GENRES, INSTRUMENTS, type CreateSongInput, type Genre, type Instrument, type Language, type Mood, type Rhythm, type SongLyrics } from "@songmate/shared";
+import { useSyncExternalStore } from "react";
+import {
+  GENRES,
+  GHAZAL_GENRES,
+  INSTRUMENTS,
+  isHindi,
+  LANGUAGES,
+  MOODS,
+  newTrack,
+  RHYTHMS,
+  trackText,
+  type CreateSongInput,
+  type Genre,
+  type Idea,
+  type IdeaTrack,
+  type Instrument,
+  type Language,
+  type LyricDraftLine,
+  type Mood,
+  type Rhythm,
+  type SongLyrics,
+} from "@songmate/shared";
 import { newIdempotencyKey } from "@/lib/api";
+import { currentId, deleteIdea, getIdea, GUEST_OWNER, localVersion, newId, onlyInMemory, openIdeaId, ownerId, saveIdea, setOpen, subscribe, syncNow } from "@/lib/ideas";
 import { cleanLyrics, LIMITS, thoughtsFor } from "@/lib/lyrics";
+import { SECTION_LABEL } from "@/lib/songs";
 
 export type CreateStep = "idea" | "pick" | "edit" | "style";
 
@@ -15,6 +37,8 @@ export interface Suggestion {
   lyrics: SongLyrics;
   /** The user changed it, so "New ideas" keeps it. */
   edited: boolean;
+  /** Its entry in History (POST /api/songs/suggest's generationId), so the song made from it is linked there. */
+  generationId?: string | null;
 }
 
 /** Everything the Create flow collects (port of apps/mobile/lib/state/create_song_form.dart). */
@@ -24,6 +48,8 @@ export interface CreateForm {
   mood: Mood;
   genre: Genre;
   language: Language;
+  /** The user chose the language, so the idea's text no longer changes it. */
+  languagePicked: boolean;
   isDuet: boolean;
   tempo: CreateSongInput["tempo"];
   rhythm: Rhythm;
@@ -32,6 +58,8 @@ export interface CreateForm {
   ownVoice: boolean;
   /** Null until the first answer. Editing a suggestion changes it here, so it survives going back. */
   suggestions: Suggestion[] | null;
+  /** Suggestions that "New ideas" replaced, newest first. */
+  older: Suggestion[];
   /** The inputs `suggestions` were asked for (suggestKey). */
   askedFor: string | null;
   /** The suggestion in view on the pick step. */
@@ -48,7 +76,8 @@ export const EMPTY_FORM: CreateForm = {
   thoughts: "",
   mood: "romantic",
   genre: "pop",
-  language: "english",
+  language: "hindi",
+  languagePicked: false,
   isDuet: true,
   tempo: "medium",
   rhythm: "auto",
@@ -56,6 +85,7 @@ export const EMPTY_FORM: CreateForm = {
   instruments: [],
   ownVoice: false,
   suggestions: null,
+  older: [],
   askedFor: null,
   shown: null,
   own: null,
@@ -66,6 +96,10 @@ export const EMPTY_FORM: CreateForm = {
 const NO_LYRICS: SongLyrics = { title: "", lines: [] };
 
 export const canSuggest = (f: CreateForm) => f.thoughts.trim().length >= LIMITS.thoughtsMin;
+
+/** A new idea text. The song is in Hindi, unless the user chose the language. */
+export const withThoughts = (f: CreateForm, thoughts: string): Partial<CreateForm> =>
+  f.languagePicked ? { thoughts } : { thoughts, language: isHindi(thoughts) ? "hindi" : EMPTY_FORM.language };
 
 /** The inputs the suggestions depend on. */
 export const suggestInput = (f: CreateForm) => ({ thoughts: f.thoughts.trim(), mood: f.mood, genre: f.genre, language: f.language, isDuet: f.isDuet });
@@ -80,12 +114,6 @@ export function lyricsOf(f: CreateForm, source: LyricsSource | null): SongLyrics
 export function withLyrics(f: CreateForm, source: LyricsSource, lyrics: SongLyrics): CreateForm {
   if (source === "own") return { ...f, own: lyrics };
   return { ...f, suggestions: f.suggestions?.map((s) => (s.id === source ? { ...s, lyrics, edited: true } : s)) ?? null };
-}
-
-/** True when the user would lose lyrics they wrote or chose. */
-export function hasUnsavedLyrics(f: CreateForm): boolean {
-  const typed = (l: SongLyrics | null) => !!l && (!!l.title.trim() || l.lines.some((x) => x.text.trim()));
-  return typed(f.own) || f.picked !== null || !!f.suggestions?.some((s) => s.edited);
 }
 
 export const isGhazal = (g: Genre) => GHAZAL_GENRES.includes(g);
@@ -112,33 +140,372 @@ export function toInput(f: CreateForm, lyrics: SongLyrics, ownVoiceAllowed: bool
 /** Nothing is being asked for when a form is picked up again, so it can't wait on the pick step. */
 export const settled = (f: CreateForm): CreateForm => (f.step === "pick" && !f.suggestions ? { ...f, step: "idea" } : f);
 
-/** The unfinished song, kept in memory so it survives visiting other pages. */
-let kept: CreateForm | null = null;
+// ---------- saved ideas ----------
+//
+// Everything below keeps the form in one place outside React, so it survives leaving the page, and saves it
+// (lib/ideas.ts) on every change. What is on screen (the step, the card in view) is only kept for this tab.
+
+type SavedForm = Omit<CreateForm, "step" | "shown" | "editing"> & { draft?: DraftKey };
 
 /** Idempotency-Key for POST /api/songs/draft: one per submitted body, so pressing Create again can't make or pay for a second song. */
-let draftKey: { body: string; key: string } | null = null;
-
-export function keyFor(body: string): string {
-  if (draftKey?.body !== body) draftKey = { body, key: newIdempotencyKey() };
-  return draftKey.key;
+interface DraftKey {
+  hash: string;
+  key: string;
 }
 
-/** The song was created: nothing left to keep. */
-export function forgetForm() {
-  kept = null;
-  draftKey = null;
+const OLDER_MAX = 30;
+/** The server takes 256 KB. */
+const MAX_BYTES = 240 * 1024;
+const VIEW = "songmate:idea-view";
+
+const oneOf = <T extends string>(all: readonly T[], v: unknown, or: T): T => (all.includes(v as T) ? (v as T) : or);
+const text = (v: unknown, max = Infinity) => (typeof v === "string" ? v.slice(0, max) : "");
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+function parseLyrics(v: unknown): SongLyrics | null {
+  const o = obj(v);
+  if (!Array.isArray(o.lines)) return null;
+  const lines = o.lines.map((l): LyricDraftLine => {
+    const x = obj(l);
+    return { section: text(x.section) in SECTION_LABEL ? (x.section as LyricDraftLine["section"]) : "verse", text: text(x.text), part: oneOf(["male", "female", "both"], x.part, "both") };
+  });
+  return { title: text(o.title), lines };
 }
 
-/** Closing the tab loses the form, also while another page is open. */
+function parseSuggestions(v: unknown): Suggestion[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((s) => {
+    const o = obj(s);
+    const lyrics = parseLyrics(o.lyrics);
+    return lyrics && typeof o.id === "string" ? [{ id: o.id, lyrics, edited: o.edited === true }] : [];
+  });
+}
+
+/** A saved form, checked field by field: it may be old, or from another app. */
+export function parseForm(raw: Record<string, unknown>): CreateForm {
+  const suggestions = parseSuggestions(raw.suggestions);
+  const own = parseLyrics(raw.own);
+  const picked = typeof raw.picked === "string" ? raw.picked : null;
+  return {
+    ...EMPTY_FORM,
+    thoughts: text(raw.thoughts, LIMITS.thoughtsMax),
+    mood: oneOf(MOODS, raw.mood, EMPTY_FORM.mood),
+    genre: oneOf(GENRES, raw.genre, EMPTY_FORM.genre),
+    language: oneOf(LANGUAGES, raw.language, EMPTY_FORM.language),
+    // It was seen with this language, so the text doesn't change it any more.
+    languagePicked: true,
+    isDuet: raw.isDuet !== false,
+    tempo: oneOf(["slow", "medium", "fast"], raw.tempo, EMPTY_FORM.tempo),
+    rhythm: oneOf(RHYTHMS, raw.rhythm, EMPTY_FORM.rhythm),
+    light: raw.light === true,
+    instruments: Array.isArray(raw.instruments) ? INSTRUMENTS.filter((i) => (raw.instruments as unknown[]).includes(i)).slice(0, LIMITS.instrumentsMax) : [],
+    ownVoice: raw.ownVoice === true,
+    suggestions: suggestions.length ? suggestions : null,
+    older: parseSuggestions(raw.older),
+    askedFor: typeof raw.askedFor === "string" ? raw.askedFor : null,
+    own,
+    picked: picked === "own" ? (own ? picked : null) : suggestions.some((s) => s.id === picked) ? picked : null,
+  };
+}
+
+const typedLyrics = (l: SongLyrics | null) => !!l && (!!l.title.trim() || l.lines.some((x) => x.text.trim()));
+const worthSaving = (f: CreateForm) => !!f.thoughts.trim() || typedLyrics(f.own) || !!f.suggestions?.length || f.older.length > 0;
+
+/** What is saved of a form. The oldest replaced lyrics go first when it gets too large. */
+function toSaved(f: CreateForm): SavedForm {
+  const saved: SavedForm & Partial<Pick<CreateForm, "step" | "shown" | "editing">> = { ...f, older: f.older.slice(0, OLDER_MAX), ...(draft ? { draft } : {}) };
+  delete saved.step;
+  delete saved.shown;
+  delete saved.editing;
+  const bytes = () => new TextEncoder().encode(JSON.stringify(saved)).length;
+  while (saved.older.length && bytes() > MAX_BYTES) saved.older = saved.older.slice(0, -1);
+  return saved;
+}
+
+let form: CreateForm = EMPTY_FORM;
+let track: IdeaTrack = newTrack("");
+/** The box holds only a piece of the idea just wiped (track.base): nothing new to save yet. */
+let leftover = false;
+let draft: DraftKey | null = null;
+let owner = GUEST_OWNER;
+/** The open idea, not fetched from the account yet. */
+let pending: string | null = null;
+/** The version of each idea this page has, and what it says. */
+const seen = new Map<string, string>();
+const savedJson = new Map<string, string>();
+let saving = false;
+let loaded = false;
+
+interface Snapshot {
+  form: CreateForm;
+  /** The idea being written. */
+  id: string;
+}
+const SERVER: Snapshot = { form: EMPTY_FORM, id: "" };
+let snapshot: Snapshot = SERVER;
+const listeners = new Set<() => void>();
+
+/** The idea changes are saved to. */
+const targetId = () => (leftover && track.base ? track.base.id : track.id);
+
+function emit() {
+  snapshot = { form, id: targetId() };
+  for (const l of [...listeners]) l();
+}
+
+/** lib/ideas.ts calls back while it saves; those changes are our own. */
+function quietly(fn: () => void) {
+  const before = saving;
+  saving = true;
+  try {
+    fn();
+  } finally {
+    saving = before;
+  }
+}
+
+function save(id: string, f: CreateForm, songId?: string) {
+  if (!worthSaving(f)) return;
+  const body = toSaved(f);
+  const json = JSON.stringify(body);
+  if (json === savedJson.get(id) && songId === undefined) return;
+  quietly(() => {
+    const current = id === targetId();
+    if (current && !songId) setOpen(id);
+    const r = saveIdea(id, body as unknown as Record<string, unknown>, seen.get(id) ?? null, songId);
+    seen.set(r.id, r.updatedAt);
+    savedJson.set(r.id, json);
+    // It had changed somewhere else, so this text was saved as an idea of its own.
+    if (r.id !== id) rename(id, r.id);
+  });
+}
+
+function rename(from: string, to: string) {
+  if (track.id === from) track = { ...track, id: to };
+  if (track.base?.id === from) track = { ...track, base: { ...track.base, id: to } };
+}
+
+function saveNow() {
+  if (leftover && track.base) save(track.base.id, { ...form, ...withThoughts(form, track.base.text) });
+  else save(track.id, form);
+}
+
+function keepView() {
+  try {
+    const { step, shown, editing } = form;
+    window.sessionStorage.setItem(VIEW, JSON.stringify({ id: targetId(), step, shown, editing }));
+  } catch {
+    // The idea then opens at its first step.
+  }
+}
+
+function readView(id: string): Partial<CreateForm> {
+  try {
+    const v = obj(JSON.parse(window.sessionStorage.getItem(VIEW) ?? "null"));
+    if (v.id !== id) return {};
+    const str = (x: unknown) => (typeof x === "string" ? x : null);
+    return { step: oneOf<CreateStep>(["idea", "pick", "edit", "style"], v.step, "idea"), shown: str(v.shown), editing: str(v.editing) };
+  } catch {
+    return {};
+  }
+}
+
+/** Shows a kept idea. */
+function adopt(idea: Idea, view: Partial<CreateForm>) {
+  form = { ...parseForm(idea.form), ...view };
+  track = newTrack(idea.id, form.thoughts, Date.now());
+  leftover = false;
+  pending = null;
+  const d = obj(obj(idea.form).draft);
+  draft = typeof d.hash === "string" && typeof d.key === "string" ? { hash: d.hash, key: d.key } : null;
+  seen.set(idea.id, idea.updatedAt);
+  savedJson.set(idea.id, JSON.stringify(toSaved(form)));
+}
+
+function reset() {
+  form = EMPTY_FORM;
+  track = newTrack(newId());
+  leftover = false;
+  pending = null;
+  draft = null;
+}
+
+/** Brings back the idea that was open here. */
+function restore() {
+  reset();
+  owner = ownerId();
+  const id = openIdeaId();
+  if (!id) return;
+  const idea = getIdea(id);
+  if (!idea) {
+    pending = id;
+    return;
+  }
+  adopt(idea, readView(id));
+  form = settled(form);
+  quietly(() => setOpen(id, idea));
+}
+
+/** Ideas changed: another tab, another device, or signing in or out. */
+function onIdeas() {
+  if (saving) return;
+  const before = snapshot;
+  const untouched = () => !worthSaving(form);
+  if (ownerId() !== owner) {
+    const wasGuest = owner === GUEST_OWNER;
+    owner = ownerId();
+    // Signing in takes the guest's ideas along; any other change is somebody else's desk.
+    if (!wasGuest || untouched()) {
+      seen.clear();
+      savedJson.clear();
+      restore();
+      emit();
+      return;
+    }
+  }
+  for (const id of [track.id, track.base?.id]) {
+    const now = id ? currentId(id) : id;
+    if (!id || !now || now === id) continue;
+    if (seen.has(id)) seen.set(now, seen.get(id)!);
+    if (savedJson.has(id)) savedJson.set(now, savedJson.get(id)!);
+    rename(id, now);
+  }
+  if (pending) {
+    const idea = untouched() ? getIdea(pending) : null;
+    if (!untouched()) pending = null;
+    if (idea) {
+      adopt(idea, readView(idea.id));
+      form = settled(form);
+      quietly(() => setOpen(idea.id, idea));
+      emit();
+      return;
+    }
+  }
+  const id = targetId();
+  const version = localVersion(id);
+  const idea = version && version !== seen.get(id) ? getIdea(id) : null;
+  if (idea) {
+    const { step, shown, editing } = form;
+    adopt(idea, { step, shown, editing });
+  }
+  if (idea || targetId() !== before.id) emit();
+}
+
+/** Only an idea the browser could not keep is lost with the page. */
 function warnBeforeUnload(e: BeforeUnloadEvent) {
-  if (kept && hasUnsavedLyrics(kept)) e.preventDefault();
+  if (onlyInMemory(targetId())) e.preventDefault();
 }
 
+function load() {
+  if (loaded || typeof window === "undefined") return;
+  loaded = true;
+  restore();
+  snapshot = { form, id: targetId() };
+  subscribe(onIdeas);
+  window.addEventListener("beforeunload", warnBeforeUnload);
+  // Not during a render, which may be where this is called.
+  queueMicrotask(() => void syncNow());
+}
+
+function getSnapshot(): Snapshot {
+  load();
+  return snapshot;
+}
+
+export function setForm(update: CreateForm | ((f: CreateForm) => CreateForm)) {
+  load();
+  const before = form;
+  const next = typeof update === "function" ? update(before) : update;
+  if (next === before) return;
+  pending = null;
+  form = next;
+  if (next.thoughts !== before.thoughts) {
+    const r = trackText(track, next.thoughts, Date.now(), newId);
+    // The old idea keeps the text it had.
+    if (r.keep) save(r.keep.id, { ...before, ...withThoughts(before, r.keep.text) });
+    // Saving can give it another id (it had changed somewhere else).
+    const old = r.keep && track.id !== r.keep.id ? { from: r.keep.id, to: track.id } : null;
+    track = r.track;
+    leftover = r.leftover;
+    if (old) rename(old.from, old.to);
+    if (r.keep) draft = null;
+  }
+  saveNow();
+  keepView();
+  emit();
+}
+
+/** An empty form. The one before stays in the history. */
+export function newIdea() {
+  load();
+  reset();
+  quietly(() => setOpen(null));
+  keepView();
+  emit();
+}
+
+/** Opens a kept idea at its first step. False when it is gone. */
+export function openIdea(id: string): boolean {
+  load();
+  const idea = getIdea(id);
+  if (!idea) return false;
+  if (id !== targetId()) {
+    adopt(idea, {});
+    quietly(() => setOpen(id, idea));
+    keepView();
+    emit();
+  }
+  return true;
+}
+
+export function removeIdea(id: string) {
+  load();
+  if (id === targetId()) newIdea();
+  else if (track.base?.id === id) track = { ...track, base: null };
+  deleteIdea(id);
+}
+
+/** The song was made from this idea: the next one starts empty. */
+export function markSong(songId: string) {
+  draft = null;
+  const id = targetId();
+  save(id, leftover && track.base ? { ...form, ...withThoughts(form, track.base.text) } : form, songId);
+  quietly(() => setOpen(null));
+}
+
+/** cyrb53: short enough to save along, and two bodies practically never share one. */
+function hash(s: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    a = Math.imul(a ^ ch, 2654435761);
+    b = Math.imul(b ^ ch, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+
+/** Saved with the idea before it is used, so a reload sends the same key again. */
+export function keyFor(body: string): string {
+  const h = hash(body);
+  if (draft?.hash !== h) {
+    draft = { hash: h, key: newIdempotencyKey() };
+    saveNow();
+  }
+  return draft.key;
+}
+
+function listen(l: () => void) {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+
+/** The form of the idea being written, and the idea's id. */
 export function useCreateForm() {
-  const [form, setForm] = useState<CreateForm>(() => (kept ? settled(kept) : EMPTY_FORM));
-  useEffect(() => {
-    kept = form;
-    window.addEventListener("beforeunload", warnBeforeUnload); // the same function is only added once
-  }, [form]);
-  return [form, setForm] as const;
+  const s = useSyncExternalStore(listen, getSnapshot, () => SERVER);
+  return [s.form, setForm, s.id] as const;
 }

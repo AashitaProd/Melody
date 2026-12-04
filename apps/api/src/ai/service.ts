@@ -1,13 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { draftSong } from '../shared.ts';
-import type { CreateSongInput, Exercise, LyricLine, Part, SectionKind, Song, SongLyrics, SuggestLyricsInput, Take, TakeScore, VoiceProfile } from '../shared.ts';
+import type { CreateSongInput, Exercise, LyricLine, Part, SectionKind, ShayariText, Song, SongLyrics, SuggestLyricsInput, SuggestShayariInput, Take, TakeScore, VoiceProfile } from '../shared.ts';
 import { HttpError } from '../errors.ts';
 import { PartSchema, SectionKindSchema } from '../schemas.ts';
 import { notesFor, rulePlan } from '../coach.ts';
 import { callStructured, type StructuredCall } from './claude.ts';
 import * as P from './prompts.ts';
-import { SAMPLE_LYRICS } from './sample-lyrics.ts';
 import type { TrickySpotInfo } from './prompts.ts';
 
 export interface RawLine {
@@ -29,10 +27,13 @@ export type AiProvider = 'anthropic' | 'openai';
 export type StructuredCaller = <S extends z.ZodType>(call: StructuredCall<S>) => Promise<z.infer<S>>;
 
 export interface AiService {
-  readonly mode: 'mock' | 'live';
+  /** `mock` is the test double in test/mock-ai.ts. */
+  readonly mode: 'off' | 'live' | 'mock';
   writeSong(input: CreateSongInput, profile?: VoiceProfile): Promise<LyricsDraft>;
-  /** `input.count` (4–5) different lyric takes on the user's thought, for POST /api/songs/suggest. */
+  /** `input.count` (2–5) different lyric takes on the user's thought, for POST /api/songs/suggest. */
   suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]>;
+  /** `input.count` (1–4) different shayari on the user's thought, each exactly `input.lines` lines, for POST /api/shayari/suggest. */
+  suggestShayari(input: SuggestShayariInput & { count: number }): Promise<ShayariText[]>;
   /** New lines for the first block of `section` in the song. */
   rewriteSection(song: Song, section: SectionKind, instruction?: string): Promise<Omit<RawLine, 'section'>[]>;
   /** Personalised tips for a take, or null to keep the rule-based tips from scoreTake. */
@@ -40,40 +41,31 @@ export interface AiService {
   dailyPlan(profile: VoiceProfile, takes: Take[], spots: TrickySpotInfo[], songs: Map<string, Song>): Promise<Exercise[]>;
 }
 
-// ---------------- mock ----------------
+// ---------------- off (no AI key) ----------------
 
-export class MockAi implements AiService {
-  readonly mode = 'mock' as const;
+/** Lyrics are only ever written by the AI from the user's thoughts; without one, say so. */
+function aiNotConfigured(): HttpError {
+  return new HttpError(503, 'ai_not_configured', 'Song writing is not set up on this server yet: it needs an AI key. Your idea is safe; you can also write your own lyrics.');
+}
 
-  async writeSong(input: CreateSongInput): Promise<LyricsDraft> {
-    const base = draftSong(input);
-    return { title: base.title, key: null, lines: base.lines.map(({ section, text, part }) => ({ section, text, part })) };
+/** No AI key: lyric calls fail with a clear error, coaching uses its rules (computed from the singer's own data). */
+export class OffAi implements AiService {
+  readonly mode = 'off' as const;
+
+  async writeSong(): Promise<LyricsDraft> {
+    throw aiNotConfigured();
   }
 
-  async suggestLyrics(input: SuggestLyricsInput & { count: number }): Promise<SongLyrics[]> {
-    const topic = (input.thoughts.trim().split(/[.,!?\n]/)[0].slice(0, 40) || 'this feeling').toLowerCase();
-    const base = draftSong({ ...input, tempo: 'medium' }).title;
-    const [m, f]: [Part, Part] = input.isDuet ? ['male', 'female'] : ['both', 'both'];
-    // One template per angle: own title, own hook, own verses, so the takes read as different songs.
-    return SAMPLE_LYRICS[input.language].takes.slice(0, input.count).map((t) => ({
-      title: t.title(base),
-      lines: [
-        ...t.verse1(topic).map((text, i) => ({ section: 'verse' as const, part: i < 2 ? m : f, text })),
-        ...t.chorus.map((text, i) => ({ section: 'chorus' as const, part: i < 2 ? ('both' as const) : i === 2 ? m : f, text })),
-        ...t.verse2.map((text, i) => ({ section: 'verse' as const, part: i < 2 ? f : m, text })),
-        ...t.chorus.map((text) => ({ section: 'chorus' as const, part: 'both' as const, text })),
-      ],
-    }));
+  async suggestLyrics(): Promise<SongLyrics[]> {
+    throw aiNotConfigured();
   }
 
-  async rewriteSection(song: Song, section: SectionKind): Promise<Omit<RawLine, 'section'>[]> {
-    const block = firstBlock(song.lines, section);
-    const bank = SAMPLE_LYRICS[song.language].bank[section];
-    const current = new Set(song.lines.map((l) => l.text));
-    // Rotate through the bank, skipping lines already in the song, so repeated calls give new text.
-    const fresh = bank.filter((t) => !current.has(t));
-    const pool = fresh.length >= block.length ? fresh : bank;
-    return block.map((l, i) => ({ part: l.part, text: pool[i % pool.length] }));
+  async suggestShayari(): Promise<ShayariText[]> {
+    throw new HttpError(503, 'ai_not_configured', 'Writing shayari is not set up on this server yet: it needs an AI key. You can still write your own.');
+  }
+
+  async rewriteSection(): Promise<Omit<RawLine, 'section'>[]> {
+    throw aiNotConfigured();
   }
 
   async takeTips(): Promise<string[] | null> {
@@ -104,10 +96,25 @@ const SuggestionsSchema = z.object({
   ),
 });
 
-/** Comparison key: lowercase letters/digits only. */
+/** Comparison key: lowercase letters/digits only. Vowel signs count, or "दिल" and "दल" would be the same. */
 function norm(t: string): string {
-  return t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  return t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
+
+// The line count is checked after parsing, as for SuggestionsSchema.
+const ShayariSchema = z.object({
+  shayaris: z.array(
+    z.object({
+      angle: z.string().describe('A few words naming the angle this take uses.'),
+      title: z.string().describe('1–4 words, in the language and script of the shayari. Different from every other take.'),
+      lines: z.array(z.string()).describe('Exactly the requested number of lines, one line per entry.'),
+      glossary: z.array(z.object({ word: z.string(), meaning: z.string() })).describe('Hard words in this take and their simple meaning; may be empty.'),
+      highlights: z
+        .array(z.string())
+        .describe('1–3 words or short phrases that carry the feeling of this take, each copied exactly (same letters and spelling) from one of its lines.'),
+    }),
+  ),
+});
 
 const SectionSchema = z.object({
   lines: z.array(z.object({ part: PartSchema, text: z.string() })),
@@ -199,6 +206,19 @@ export class LiveAi implements AiService {
     return takes;
   }
 
+  async suggestShayari(input: SuggestShayariInput & { count: number }): Promise<ShayariText[]> {
+    const out = await this.call({
+      label: 'shayari',
+      system: P.SHAYARI_SYSTEM,
+      user: P.shayariUserPrompt(input),
+      schema: ShayariSchema,
+      // Low, not medium: same quality in tests, ~15–20 s instead of ~55–80 s for 2 takes (gpt-5.4, Dec 2026).
+      effort: 'low',
+      maxTokens: 12000,
+    });
+    return pickShayari(out.shayaris, input);
+  }
+
   async rewriteSection(song: Song, section: SectionKind, instruction?: string): Promise<Omit<RawLine, 'section'>[]> {
     const out = await this.call({
       label: 'regenerate-section',
@@ -252,6 +272,69 @@ export class LiveAi implements AiService {
     if (plan.length === 0) throw new HttpError(502, 'ai_bad_output', 'The AI returned an empty plan. Please try again.');
     return plan;
   }
+}
+
+/**
+ * The highlights worth keeping: at most 3, each found in one of the lines (as written, or ignoring
+ * case, in which case the line's own spelling is kept), no repeats.
+ */
+export function pickHighlights(raw: string[], lines: string[]): string[] {
+  const out: string[] = [];
+  for (const h of raw) {
+    const want = cleanText(h).replace(/^["'“”‘’]+|["'“”‘’.,!?;:।]+$/gu, '').slice(0, 60);
+    if (!want) continue;
+    let found: string | undefined;
+    for (const line of lines) {
+      if (line.includes(want)) {
+        found = want;
+        break;
+      }
+      const at = line.toLowerCase().indexOf(want.toLowerCase());
+      // Lowercasing can change a string's length (e.g. "İ"); only trust same-length matches.
+      if (at >= 0 && line.toLowerCase().length === line.length) {
+        found = line.slice(at, at + want.length);
+        break;
+      }
+    }
+    if (found && !out.some((o) => o.toLowerCase() === found.toLowerCase())) out.push(found);
+    if (out.length === 3) break;
+  }
+  return out;
+}
+
+/**
+ * The takes worth showing: exactly `input.lines` lines each (a model sometimes splits a line in two, or
+ * adds an empty one), no near-duplicates, glossary words and highlights that are really in the take.
+ */
+export function pickShayari(
+  raw: { title: string; lines: string[]; glossary: { word: string; meaning: string }[]; highlights?: string[] }[],
+  input: { lines: number; count: number },
+): ShayariText[] {
+  const seen = new Set<string>();
+  const takes: ShayariText[] = [];
+  for (const s of raw) {
+    const lines = s.lines
+      .flatMap((l) => l.split('\n'))
+      .map((l) => cleanText(l).slice(0, 160))
+      .filter(Boolean);
+    if (lines.length < input.lines) continue;
+    const kept = lines.slice(0, input.lines);
+    const title = cleanText(s.title).slice(0, 80);
+    const keys = [norm(kept[0]), ...(title ? [norm(title)] : [])];
+    if (keys.some((k) => seen.has(k))) continue;
+    keys.forEach((k) => seen.add(k));
+    const text = norm(kept.join(' '));
+    const glossary = s.glossary
+      .map((g) => ({ word: cleanText(g.word).slice(0, 60), meaning: cleanText(g.meaning).slice(0, 160) }))
+      .filter((g) => g.word && g.meaning && text.includes(norm(g.word)))
+      .slice(0, 5);
+    takes.push({ title, lines: kept, glossary, highlights: pickHighlights(s.highlights ?? [], kept) });
+    if (takes.length === input.count) break;
+  }
+  if (takes.length < input.count) {
+    throw new HttpError(502, 'ai_bad_output', `The AI returned only ${takes.length} of ${input.count} shayari. Please try again.`);
+  }
+  return takes;
 }
 
 /** Lines of the first contiguous block of `section`. */

@@ -28,6 +28,13 @@ const languageLabel = {
   Language.hindi: 'Hindi',
   Language.hinglish: 'Hinglish',
   Language.punjabi: 'Punjabi',
+  Language.urdu: 'Urdu',
+  Language.bengali: 'Bengali',
+  Language.tamil: 'Tamil',
+  Language.telugu: 'Telugu',
+  Language.nepali: 'Nepali',
+  Language.spanish: 'Spanish',
+  Language.french: 'French',
 };
 
 /// Title block of a Create step: a back arrow (from step 2 on), "Step n of
@@ -149,24 +156,25 @@ class PillRow<T> extends StatelessWidget {
   );
 }
 
-/// One AI suggestion: title and every line, grouped by section (with the
-/// singer's colour in a duet). Scrolls inside the card.
-class SuggestionCard extends StatelessWidget {
-  const SuggestionCard({super.key, required this.lyrics, required this.isDuet, this.selected = false});
+/// Lyrics to read: the title and every line, grouped by section (with the
+/// singer's colour in a duet). Empty lines are left out.
+class LyricsPreview extends StatelessWidget {
+  const LyricsPreview({super.key, required this.lyrics, required this.isDuet});
 
   final SongLyrics lyrics;
   final bool isDuet;
-  final bool selected;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final title = lyrics.title.trim();
     final children = <Widget>[
-      Text(lyrics.title, style: context.text.titleLarge),
+      Text(title.isEmpty ? 'Untitled' : title, style: context.text.titleLarge),
       const SizedBox(height: AppSpacing.md),
     ];
     SectionKind? section;
     for (final l in lyrics.lines) {
+      if (l.text.trim().isEmpty) continue;
       if (l.section != section) {
         section = l.section;
         children.add(
@@ -199,6 +207,21 @@ class SuggestionCard extends StatelessWidget {
         ),
       );
     }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: children);
+  }
+}
+
+/// One AI suggestion as a card: [LyricsPreview], scrolling inside the card.
+class SuggestionCard extends StatelessWidget {
+  const SuggestionCard({super.key, required this.lyrics, required this.isDuet, this.selected = false});
+
+  final SongLyrics lyrics;
+  final bool isDuet;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 150),
       decoration: BoxDecoration(
@@ -209,7 +232,10 @@ class SuggestionCard extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(AppRadius.xl),
-        child: ListView(padding: const EdgeInsets.all(AppSpacing.xl), children: children),
+        child: ListView(
+          padding: const EdgeInsets.all(AppSpacing.xl),
+          children: [LyricsPreview(lyrics: lyrics, isDuet: isDuet)],
+        ),
       ),
     );
   }
@@ -515,6 +541,76 @@ class OwnVoiceTile extends StatelessWidget {
               child: TextButton(onPressed: onTakeVoiceTest, child: const Text('Take the voice test')),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// What the lyrics were written from, above them: the thoughts and the chosen
+/// options in one compact line; tap to read the whole idea.
+class PromptSummary extends StatefulWidget {
+  const PromptSummary({super.key, required this.thoughts, required this.options, this.initiallyOpen = false});
+
+  final String thoughts;
+
+  /// "Hindi", "Romantic", "Bollywood", "Duet"…
+  final List<String> options;
+  final bool initiallyOpen;
+
+  @override
+  State<PromptSummary> createState() => _PromptSummaryState();
+}
+
+class _PromptSummaryState extends State<PromptSummary> {
+  late bool _open = widget.initiallyOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final thoughts = widget.thoughts.trim();
+    final options = widget.options.where((o) => o.isNotEmpty).join(' · ');
+    return Semantics(
+      button: true,
+      expanded: _open,
+      label: 'Your idea',
+      child: Material(
+        color: c.fill,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => setState(() => _open = !_open),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpacing.md, AppSpacing.sm, AppSpacing.sm, AppSpacing.sm),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(Icons.chat_bubble_outline_rounded, size: 16, color: c.textMuted),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        thoughts.isEmpty ? 'Your own words' : thoughts,
+                        maxLines: _open ? null : 1,
+                        overflow: _open ? null : TextOverflow.ellipsis,
+                        style: context.text.bodyMedium?.copyWith(fontStyle: FontStyle.italic),
+                      ),
+                      if (options.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(options, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                      ],
+                    ],
+                  ),
+                ),
+                Icon(_open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 20, color: c.textMuted),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

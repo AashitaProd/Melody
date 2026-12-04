@@ -134,6 +134,34 @@ test('PUT /api/songs/:id re-lays out edited lyrics and keeps locked fields', asy
   assert.ok(s.durationMs < song.durationMs);
 });
 
+test('a generated song gets the line times of its audio; saving it unchanged keeps them, new words drop them', async () => {
+  const timing: MusicProvider = {
+    name: 'timing',
+    async generate(song, onProgress) {
+      await onProgress({ step: 'splitting_parts', progress: 70 });
+      return { audio: { full: 'http://x/f.mp3' }, lines: song.lines.map((l, i) => ({ ...l, startMs: 1000 + i * 4000, endMs: 4500 + i * 4000, notes: [{ midi: 60, startMs: 1000 + i * 4000, durMs: 500 }] })) };
+    },
+  };
+  const { call } = makeApp({ provider: timing });
+  const song = await draft(call);
+  await call('POST', `/api/songs/${song.id}/generate`);
+  await sleep(20);
+  const ready = (await call('GET', `/api/songs/${song.id}`)).json as Song;
+  assert.equal(ready.status, 'ready');
+  assert.deepEqual(ready.lines.map((l) => l.startMs), song.lines.map((_, i) => 1000 + i * 4000));
+  assert.equal(ready.lines[0].notes.length, 1);
+
+  const bare = ready.lines.map((l) => ({ section: l.section, text: l.text, part: l.part }));
+  const same = (await call('PUT', `/api/songs/${song.id}`, { title: 'Renamed', lines: bare })).json as Song;
+  assert.equal(same.status, 'ready');
+  assert.deepEqual(same.lines, ready.lines);
+
+  const changed = (await call('PUT', `/api/songs/${song.id}`, { lines: bare.map((l, i) => (i ? l : { ...l, text: 'Other words here' })) })).json as Song;
+  assert.equal(changed.status, 'draft');
+  assert.equal(changed.audio, undefined);
+  assert.equal(changed.lines[1].startMs, song.lines[1].startMs, 'back to the planned times');
+});
+
 test('POST /api/songs/:id/regenerate-section replaces only that section', async () => {
   const { call } = makeApp();
   const song = await draft(call);

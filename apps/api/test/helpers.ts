@@ -1,8 +1,9 @@
 import { createApp } from '../src/app.ts';
 import { MemoryRepo } from '../src/repo.ts';
 import { JobRunner } from '../src/jobs.ts';
-import { MockAi } from '../src/ai/service.ts';
+import { MockAi } from './mock-ai.ts';
 import type { AiService } from '../src/ai/service.ts';
+import type { Transcriber } from '../src/ai/transcribe.ts';
 import { MockMusicProvider } from '../src/music/mock.ts';
 import type { MusicProvider } from '../src/music/provider.ts';
 import type { Song } from '../src/shared.ts';
@@ -13,7 +14,7 @@ import type { AudioShifter } from '../src/music/variants.ts';
 export const BASE = 'http://test.local';
 
 export function makeApp(
-  opts: { ai?: AiService; provider?: MusicProvider; songs?: Song[]; maxAudioBytes?: number; now?: () => Date; shifter?: AudioShifter } = {},
+  opts: { ai?: AiService; transcribe?: Transcriber; provider?: MusicProvider; songs?: Song[]; maxAudioBytes?: number; now?: () => Date; shifter?: AudioShifter } = {},
 ) {
   const repo = new MemoryRepo({ songs: opts.songs ?? [] }, opts.now);
   const provider = opts.provider ?? new MockMusicProvider(BASE, 120);
@@ -21,7 +22,7 @@ export function makeApp(
   const ai = opts.ai ?? new MockAi();
   const storage = new MemoryStorage(`${BASE}/api/media`);
   const stemVariants = opts.shifter ? new StemVariants(storage, opts.shifter) : undefined;
-  const app = createApp({ repo, ai, jobs, config: { aiMode: ai.mode, musicProvider: 'mock' }, storage, maxAudioBytes: opts.maxAudioBytes, now: opts.now, stemVariants });
+  const app = createApp({ repo, ai, transcribe: opts.transcribe, jobs, config: { aiMode: ai.mode === 'live' ? 'live' : 'off', musicProvider: 'mock' }, storage, maxAudioBytes: opts.maxAudioBytes, now: opts.now, stemVariants });
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await app.request(path, {
       method,
@@ -38,6 +39,15 @@ export function makeApp(
     return { status: res.status, headers: res.headers, json };
   };
   return { app, repo, storage, call };
+}
+
+/** A guest of its own (POST /api/auth/guest), as current clients use: `call` and `headers` act as it. */
+export async function deviceGuest(ctx: Pick<ReturnType<typeof makeApp>, 'call'>) {
+  const r = await ctx.call('POST', '/api/auth/guest');
+  if (r.status !== 201) throw new Error(`no guest: ${r.status}`);
+  const headers = { Authorization: `Bearer ${r.json.token}` };
+  const call = (method: string, path: string, body?: unknown, more: Record<string, string> = {}) => ctx.call(method, path, body, { ...headers, ...more });
+  return { id: r.json.user.id as string, headers, call };
 }
 
 export const draftInput = {

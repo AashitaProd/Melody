@@ -6,11 +6,13 @@ import '../tabs.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/create_song_tiles.dart';
+import '../widgets/screens/screen_widgets.dart';
 import '../widgets/song_rows.dart';
 import 'coach_screen.dart';
+import 'sing_studio_screen.dart';
 
-/// Home tab: a greeting, one primary action (continue singing, or create a
-/// song), your songs as a shelf, and a single daily-practice entry.
+/// Home tab: a greeting, the two ways in (sing a song, create one), the song
+/// to pick up again, your songs as a shelf, and a single daily-practice entry.
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
@@ -26,9 +28,34 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final store = AppScope.of(context);
-    final last = store.lastTake;
-    final lastSong = last == null ? null : store.songById(last.songId);
+    final songs = store.songs;
+    final recent = songs.take(_recentCount).toList();
+    final pick = _pickUp(store);
     final bottom = AppSpacing.xxl + MediaQuery.paddingOf(context).bottom;
+    final songsLoading = songs.isEmpty && store.songsRes.isPending;
+    final takesLoading = store.takes.isEmpty && store.takesRes.isPending;
+    final songsError = songs.isEmpty && store.songsRes.hasError ? store.songsRes.error : null;
+    final takesError = store.takes.isEmpty && store.takesRes.hasError ? store.takesRes.error : null;
+
+    // Nothing loads: most likely the server is down. One clear message beats five.
+    if (songsError != null && store.me.hasError) {
+      return ColoredBox(
+        color: c.bg,
+        child: RefreshIndicator(
+          color: c.accent,
+          onRefresh: store.refreshAll,
+          child: LayoutBuilder(
+            builder: (context, box) => SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              child: SizedBox(
+                height: box.maxHeight,
+                child: ErrorView(error: songsError, onRetry: store.refreshAll),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return ColoredBox(
       color: c.bg,
@@ -42,74 +69,141 @@ class HomeScreen extends StatelessWidget {
             if (_offline(store)) ...[_OfflineBanner(onRetry: store.refreshAll), const SizedBox(height: AppSpacing.lg)],
 
             // Header: greeting, name, streak.
-            Text(_greeting(), style: context.text.bodyLarge?.copyWith(color: c.textMuted)),
+            Text('${_greeting()},', style: context.text.bodyLarge?.copyWith(color: c.textMuted)),
             const SizedBox(height: 2),
-            Text(store.userName, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.headlineLarge),
-            const SizedBox(height: AppSpacing.sm),
-            Wrap(
-              spacing: AppSpacing.md,
-              runSpacing: AppSpacing.sm,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.local_fire_department_rounded, size: 16, color: c.accent3),
-                    const SizedBox(width: 4),
-                    Text('${store.streakDays}-day streak', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
-                  ],
-                ),
-                // Plan / credits only while billing is on (otherwise SongMate is free).
-                if (store.billing case final billing? when billing.enabled)
-                  AppBadge(
-                    billing.unlimited ? 'Pro' : '${billing.songCredits} songs left',
-                    color: c.accent2,
-                    icon: billing.unlimited ? Icons.workspace_premium_outlined : Icons.music_note_outlined,
+            if (store.user == null && store.me.isPending)
+              const Align(alignment: Alignment.centerLeft, child: SkeletonBox(width: 160, height: 36, radius: 10))
+            else
+              Text(store.userName, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.headlineLarge),
+            if (store.streakDays > 0 || store.billingEnabled) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Wrap(
+                spacing: AppSpacing.md,
+                runSpacing: AppSpacing.sm,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (store.streakDays > 0)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.local_fire_department_rounded, size: 16, color: c.accent3),
+                        const SizedBox(width: 4),
+                        Text.rich(
+                          TextSpan(
+                            children: [
+                              TextSpan(
+                                text: '${store.streakDays}',
+                                style: monoStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
+                              ),
+                              const TextSpan(text: '-day streak'),
+                            ],
+                          ),
+                          style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                        ),
+                      ],
+                    ),
+                  // Plan / credits only while billing is on (otherwise SongMate is free).
+                  if (store.billing case final billing? when billing.enabled)
+                    AppBadge(
+                      billing.unlimited ? 'Pro' : '${billing.songCredits} songs left',
+                      color: c.accent2,
+                      icon: billing.unlimited ? Icons.workspace_premium_outlined : Icons.music_note_outlined,
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: AppSpacing.xl),
+
+            // The two ways in.
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _ActionTile(
+                      icon: Icons.search_rounded,
+                      title: 'Sing a song',
+                      body: 'Find one you love',
+                      onTap: () => store.setTab(AppTab.search),
+                    ),
                   ),
-              ],
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    child: _ActionTile(
+                      icon: Icons.add_rounded,
+                      title: 'Create a song',
+                      body: 'Start with a thought',
+                      onTap: () => store.setTab(AppTab.create),
+                    ),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: AppSpacing.xl),
 
-            // The one primary action.
-            if (last != null && lastSong != null)
-              _ContinueCard(song: lastSong, take: last, onTap: () => openSong(context, lastSong))
-            else
-              PrimaryButton(
-                label: 'Create a song',
-                icon: Icons.add_rounded,
-                onPressed: () => store.setTab(AppTab.create),
+            // Pick up where you left off.
+            if (songsLoading || (takesLoading && takesError == null))
+              const SkeletonBox(height: 116)
+            else if (songsError != null)
+              InlineError(error: songsError, onRetry: store.loadSongs)
+            else if (pick != null)
+              _ContinueCard(
+                song: pick.song,
+                take: pick.take,
+                onTap: () => openSong(context, pick.song),
+                onSing: () => pushPage(
+                  context,
+                  SingStudioScreen(
+                    songId: pick.song.id,
+                    choice: pick.take?.choice ?? defaultChoiceFor(pick.song, store.profile),
+                  ),
+                  fullscreen: true,
+                ),
               ),
+            if (takesError != null && songsError == null) ...[
+              if (pick != null) const SizedBox(height: AppSpacing.md),
+              InlineError(error: takesError, onRetry: store.loadTakes),
+            ],
             const SizedBox(height: AppSpacing.xxl),
 
             // Your songs.
-            SectionHeader(
-              'Your songs',
-              action: store.songs.isEmpty ? null : 'See all',
-              onAction: () => store.setTab(AppTab.library),
-            ),
-            if (store.songs.isEmpty && store.songsRes.isPending)
-              const LoadingView(compact: true)
-            else if (store.songs.isEmpty && store.songsRes.hasError)
-              ErrorView(error: store.songsRes.error!, compact: true, onRetry: store.loadSongs)
-            else if (store.songs.isEmpty)
-              Text(
-                'Songs you make or find will show up here.',
-                style: context.text.bodyMedium?.copyWith(color: c.textMuted),
-              )
-            else
-              SizedBox(
-                // Cover plus two text lines; scale the text part with the
-                // user's text size so nothing clips.
-                height: _shelfCover + AppSpacing.sm + MediaQuery.textScalerOf(context).scale(44),
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  clipBehavior: Clip.none,
-                  itemCount: store.songs.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.lg),
-                  itemBuilder: (context, i) => SongShelfTile(song: store.songs[i], size: _shelfCover),
-                ),
+            if (songsError == null) ...[
+              SectionHeader(
+                'Your songs',
+                action: songs.isEmpty ? null : 'See all',
+                onAction: () => store.setTab(AppTab.library),
               ),
-            const SizedBox(height: AppSpacing.xxl),
+              if (songsLoading)
+                Row(
+                  children: [
+                    for (var i = 0; i < 3; i++) ...[
+                      if (i > 0) const SizedBox(width: AppSpacing.lg),
+                      const Expanded(
+                        child: AspectRatio(aspectRatio: 1, child: SkeletonBox(height: double.infinity, radius: 14)),
+                      ),
+                    ],
+                  ],
+                )
+              else if (songs.isEmpty)
+                Text(
+                  'Songs you make or find will show up here.',
+                  style: context.text.bodyMedium?.copyWith(color: c.textMuted),
+                )
+              else
+                SizedBox(
+                  // Cover plus two text lines; scale the text part with the
+                  // user's text size so nothing clips.
+                  height: _shelfCover + AppSpacing.sm + MediaQuery.textScalerOf(context).scale(50),
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    clipBehavior: Clip.none,
+                    itemCount: recent.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.lg),
+                    itemBuilder: (context, i) => SongShelfTile(song: recent[i], size: _shelfCover),
+                  ),
+                ),
+              const SizedBox(height: AppSpacing.xxl),
+            ],
 
             // Daily practice: one row that opens the coach.
             _PracticeRow(store: store, onTap: () => pushPage(context, const CoachScreen())),
@@ -118,6 +212,25 @@ class HomeScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+/// How many songs the Home shelf shows (the rest are in the Library).
+const _recentCount = 6;
+
+/// The song to pick up: the one from the newest take that can still be sung,
+/// else any song that is ready (web Home "Continue singing" / "Ready to sing").
+({Song song, Take? take})? _pickUp(AppStore store) {
+  final ready = {
+    for (final s in store.songs)
+      if (s.status == SongStatus.ready) s.id: s,
+  };
+  if (ready.isEmpty) return null;
+  final takes = [...store.takes]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  for (final t in takes) {
+    final s = ready[t.songId];
+    if (s != null) return (song: s, take: t);
+  }
+  return (song: store.songs.firstWhere((s) => s.status == SongStatus.ready), take: null);
 }
 
 const double _shelfCover = 148;
@@ -152,18 +265,22 @@ class _OfflineBanner extends StatelessWidget {
   }
 }
 
-/// "Continue singing" hero: big cover, title, last take, a round play button.
+/// "Continue singing" / "Ready to sing" hero: big cover, title, the last
+/// take (or the song's style), and a round play button straight to the studio.
 class _ContinueCard extends StatelessWidget {
-  const _ContinueCard({required this.song, required this.take, required this.onTap});
+  const _ContinueCard({required this.song, required this.take, required this.onTap, required this.onSing});
 
   final Song song;
-  final Take take;
+  final Take? take;
   final VoidCallback onTap;
+  final VoidCallback onSing;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final score = take.score?.overall;
+    final t = take;
+    final score = t?.score?.overall;
+    final muted = context.text.bodySmall?.copyWith(color: c.textMuted);
     return AppCard(
       onTap: onTap,
       padding: const EdgeInsets.all(AppSpacing.lg),
@@ -175,7 +292,7 @@ class _ContinueCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Continue singing', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                Text(t != null ? 'Continue singing' : 'Ready to sing', style: muted),
                 const SizedBox(height: 4),
                 Text(
                   song.title,
@@ -184,34 +301,85 @@ class _ContinueCard extends StatelessWidget {
                   style: context.text.titleLarge?.copyWith(height: 1.2),
                 ),
                 const SizedBox(height: 4),
-                Text.rich(
-                  TextSpan(
-                    style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                    children: [
-                      if (score != null) ...[
-                        TextSpan(
-                          text: '$score',
-                          style: monoStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c.score(score)),
-                        ),
-                        const TextSpan(text: ' · '),
+                if (t == null)
+                  Text(songSubtitle(song), maxLines: 2, overflow: TextOverflow.ellipsis, style: muted)
+                else
+                  Text.rich(
+                    TextSpan(
+                      style: muted,
+                      children: [
+                        if (score != null) ...[
+                          const TextSpan(text: 'Score '),
+                          TextSpan(
+                            text: '$score',
+                            style: monoStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c.score(score)),
+                          ),
+                          const TextSpan(text: ' · '),
+                        ],
+                        TextSpan(text: '${choiceLabel[t.choice]} · ${relativeDate(t.createdAt)}'),
                       ],
-                      TextSpan(text: '${choiceLabel[take.choice]} · ${relativeDate(take.createdAt)}'),
-                    ],
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
               ],
             ),
           ),
           const SizedBox(width: AppSpacing.md),
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
-            child: Icon(Icons.play_arrow_rounded, color: c.accentInk, size: 28),
+          Semantics(
+            button: true,
+            label: 'Sing ${song.title}',
+            excludeSemantics: true,
+            child: Pressable(
+              onTap: onSing,
+              child: Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+                child: Icon(Icons.play_arrow_rounded, color: c.accentInk, size: 28),
+              ),
+            ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// One of the two big entry tiles ("Sing a song", "Create a song").
+class _ActionTile extends StatelessWidget {
+  const _ActionTile({required this.icon, required this.title, required this.body, required this.onTap});
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      label: '$title. $body',
+      excludeSemantics: true,
+      child: AppCard(
+        onTap: onTap,
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+              child: Icon(icon, color: c.accentInk, size: 22),
+            ),
+            const SizedBox(height: AppSpacing.xl),
+            Text(title, style: context.text.titleLarge?.copyWith(height: 1.15)),
+            const SizedBox(height: 4),
+            Text(body, style: context.text.bodyMedium?.copyWith(color: c.textMuted)),
+          ],
+        ),
       ),
     );
   }

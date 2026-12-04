@@ -29,7 +29,7 @@ export function ErrorState({ error, onRetry, title, action, className }: { error
       <div className="mb-4 text-danger">
         {unreachable ? <WifiOff className="size-6" /> : <AlertTriangle className="size-6" />}
       </div>
-      <h3 className="font-display text-lg font-semibold tracking-tight">{title ?? (unreachable ? "Can't reach the SongMate server" : "Something went wrong")}</h3>
+      <h3 className="font-display text-lg font-semibold tracking-tight">{title ?? (unreachable ? "Can't reach the Melody server" : "Something went wrong")}</h3>
       <p className="mt-1 max-w-sm text-sm text-muted">{unreachable ? `Check your connection, or that the server is running at ${API_URL}.` : errorMessage(error)}</p>
       <div className="mt-5 flex flex-wrap gap-2">
         {retry && (

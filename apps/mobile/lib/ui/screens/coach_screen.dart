@@ -9,6 +9,7 @@ import '../../state/app_store.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/range_strip.dart';
+import '../widgets/screens/screen_widgets.dart';
 import 'pitch_match_screen.dart';
 import 'sing_studio_screen.dart';
 import 'voice_test_screen.dart';
@@ -38,6 +39,16 @@ class CoachScreen extends StatelessWidget {
     final doneMin = plan.where((e) => e.done ?? false).fold<int>(0, (s, e) => s + e.minutes);
     final spots = _recentTrickySpots(store);
     final bottomPad = AppSpacing.xxl + MediaQuery.paddingOf(context).bottom;
+    // The plan needs a voice profile (the API answers 409 no_voice_profile without one).
+    final needsVoice = store.planNeedsVoiceTest || (store.profile == null && store.me.isReady);
+    final pitchEx = plan.where((e) => e.kind == ExerciseKind.pitch).firstOrNull;
+    final spotsLoading =
+        (store.takes.isEmpty && store.takesRes.isPending) || (store.songs.isEmpty && store.songsRes.isPending);
+    final spotsError = store.takesRes.hasError
+        ? store.takesRes.error
+        : store.songsRes.hasError
+        ? store.songsRes.error
+        : null;
 
     return Scaffold(
       backgroundColor: c.bg,
@@ -46,7 +57,7 @@ class CoachScreen extends StatelessWidget {
         surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
         actions: [
-          if (store.profile != null && !store.planRes.isLoading)
+          if (!needsVoice && plan.isNotEmpty && !store.planRes.isLoading)
             _RefreshButton(
               onTap: () {
                 HapticFeedback.selectionClick();
@@ -70,92 +81,118 @@ class CoachScreen extends StatelessWidget {
                   ? 'Your daily plan is built from your voice profile and recent takes.'
                   : '${plan.length} exercises · about $totalMin minutes, built for your voice',
             ),
-            if (store.profile == null || store.planNeedsVoiceTest) ...[
-              AppCard(
-                color: c.accentSoft,
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                onTap: () => pushPage(context, const VoiceTestScreen()),
-                child: Row(
-                  children: [
-                    IconBadge(Icons.graphic_eq_rounded, color: c.accent, size: 36),
-                    const SizedBox(width: AppSpacing.md),
-                    Expanded(
-                      child: Text(
-                        'Take the 1-minute voice test so exercises fit your range.',
-                        style: context.text.bodyMedium?.copyWith(color: c.text),
-                      ),
-                    ),
-                    Icon(Icons.chevron_right_rounded, color: c.textMuted),
-                  ],
+            if (needsVoice)
+              EmptyState(
+                icon: Icons.mic_none_rounded,
+                title: 'Find your voice first',
+                message: 'Take the voice test so exercises fit your range.',
+                action: PrimaryButton(
+                  label: 'Take the voice test',
+                  expand: false,
+                  height: 44,
+                  onPressed: () => pushPage(context, const VoiceTestScreen()),
                 ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-            ],
-            AppCard(
-              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.sm),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _PlanHeader(
-                    done: done,
-                    total: plan.length,
-                    doneMin: doneMin,
-                    totalMin: totalMin,
-                    streak: store.streakDays,
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  _ProgressLine(frac: plan.isEmpty ? 0 : done / plan.length),
-                  const SizedBox(height: AppSpacing.sm),
-                  if (plan.isEmpty && store.planRes.isPending)
-                    const LoadingView(label: 'Building your plan…', compact: true)
-                  else if (plan.isEmpty && store.planRes.hasError)
-                    ErrorView(error: store.planRes.error!, compact: true, onRetry: store.loadPlan)
-                  else if (plan.isEmpty)
-                    EmptyState(
-                      icon: Icons.self_improvement_rounded,
-                      title: store.planNeedsVoiceTest ? 'No plan yet' : 'Nothing planned today',
-                      message: store.planNeedsVoiceTest
-                          ? 'Take the voice test and your coach will build a daily plan for your range.'
-                          : 'Sing a song and your coach will pick exercises from your takes.',
+              )
+            else ...[
+              if (plan.isNotEmpty && store.planRes.hasError) ...[
+                InlineError(error: store.planRes.error!, onRetry: () => store.loadPlan(refresh: true)),
+                const SizedBox(height: AppSpacing.lg),
+              ],
+              AppCard(
+                padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.sm),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _PlanHeader(
+                      done: done,
+                      total: plan.length,
+                      doneMin: doneMin,
+                      totalMin: totalMin,
+                      streak: store.streakDays,
                     ),
-                  for (var i = 0; i < plan.length; i++) ...[
-                    if (i > 0) Divider(height: 1, thickness: 0.5, indent: 36 + AppSpacing.md, color: c.separator),
-                    _ExerciseRow(exercise: plan[i], onTap: () => _open(context, plan[i])),
-                  ],
-                  if (plan.isNotEmpty && done == plan.length) ...[
+                    const SizedBox(height: AppSpacing.md),
+                    _ProgressLine(frac: plan.isEmpty ? 0 : done / plan.length),
                     const SizedBox(height: AppSpacing.sm),
-                    Notice(
-                      child: Text.rich(
-                        TextSpan(
-                          children: [
-                            TextSpan(
-                              text: 'Plan complete — great work! ',
-                              style: TextStyle(fontWeight: FontWeight.w600, color: c.text),
-                            ),
-                            const TextSpan(text: 'Your streak is safe. Come back tomorrow for a fresh plan.'),
-                          ],
+                    if (plan.isEmpty && (store.planRes.isPending || store.me.isLoading))
+                      const LoadingView(label: 'Building your plan…', compact: true)
+                    else if (plan.isEmpty && store.planRes.hasError)
+                      ErrorView(
+                        error: store.planRes.error!,
+                        compact: true,
+                        title: "Couldn't load today's plan",
+                        onRetry: () => Future.wait([store.loadMe(silent: true), store.loadPlan()]),
+                      )
+                    else if (plan.isEmpty)
+                      EmptyState(
+                        icon: Icons.self_improvement_rounded,
+                        title: 'Nothing planned today',
+                        message: 'Sing a song and your coach will pick exercises from your takes.',
+                        action: GhostButton(
+                          label: 'Refresh',
+                          icon: Icons.refresh_rounded,
+                          expand: false,
+                          height: 40,
+                          onPressed: () => store.loadPlan(refresh: true),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                  ],
-                ],
-              ),
-            ),
-            if (spots.isNotEmpty) ...[
-              const SizedBox(height: AppSpacing.xxl),
-              const SectionHeader('Tricky spots', subtitle: 'From your recent takes'),
-              AppCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  children: [
-                    for (var i = 0; i < spots.length; i++) ...[
-                      if (i > 0) Divider(height: 1, thickness: 0.5, indent: AppSpacing.lg, color: c.separator),
-                      _TrickySpotRow(spot: spots[i]),
+                    for (var i = 0; i < plan.length; i++) ...[
+                      if (i > 0) Divider(height: 1, thickness: 0.5, indent: 36 + AppSpacing.md, color: c.separator),
+                      _ExerciseRow(exercise: plan[i], onTap: () => _open(context, plan[i])),
+                    ],
+                    if (plan.isNotEmpty && done == plan.length) ...[
+                      const SizedBox(height: AppSpacing.sm),
+                      Notice(
+                        child: Text.rich(
+                          TextSpan(
+                            children: [
+                              TextSpan(
+                                text: 'All done for today. ',
+                                style: TextStyle(fontWeight: FontWeight.w600, color: c.text),
+                              ),
+                              const TextSpan(text: 'Come back tomorrow for a fresh plan.'),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
                     ],
                   ],
                 ),
               ),
+              const SizedBox(height: AppSpacing.xxl),
+              _MatchNoteCard(
+                profile: store.effectiveProfile,
+                onTap: () => pushPage(
+                  context,
+                  PitchMatchScreen(exerciseId: pitchEx != null && !(pitchEx.done ?? false) ? pitchEx.id : null),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xxl),
+              const SectionHeader('Tricky spots', subtitle: 'From your recent takes'),
+              if (spotsError != null)
+                InlineError(
+                  error: spotsError,
+                  onRetry: () => Future.wait([store.loadTakes(), store.loadSongs()]),
+                )
+              else if (spotsLoading)
+                const SkeletonBox(height: 128)
+              else if (spots.isEmpty)
+                Text(
+                  "No tricky spots yet. Sing a song and we'll find the lines worth practising.",
+                  style: context.text.bodyMedium?.copyWith(color: c.textMuted),
+                )
+              else
+                AppCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < spots.length; i++) ...[
+                        if (i > 0) Divider(height: 1, thickness: 0.5, indent: AppSpacing.lg, color: c.separator),
+                        _TrickySpotRow(spot: spots[i]),
+                      ],
+                    ],
+                  ),
+                ),
             ],
           ],
         ),
@@ -201,7 +238,8 @@ class _Spot {
 }
 
 List<_Spot> _recentTrickySpots(AppStore store) {
-  final takes = [...store.takes]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  // Only the latest few takes: older tricky spots have likely been sung through.
+  final takes = ([...store.takes]..sort((a, b) => b.createdAt.compareTo(a.createdAt))).take(6);
   final seen = <String>{};
   final out = <_Spot>[];
   for (final t in takes) {
@@ -415,13 +453,29 @@ class _ExerciseRow extends StatelessWidget {
                     ),
                     style: context.text.bodySmall?.copyWith(color: c.textFaint),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    e.description,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.4),
-                  ),
+                  if (!done) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      e.description,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.4),
+                    ),
+                    if (_actionHint(e) case final hint?) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(hint.$1, size: 15, color: c.accent),
+                          const SizedBox(width: 4),
+                          Text(
+                            hint.$2,
+                            style: context.text.bodySmall?.copyWith(color: c.accent, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),
@@ -455,6 +509,71 @@ class _ExerciseRow extends StatelessWidget {
                 ),
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What tapping a not-done exercise opens, when it isn't the guided sheet.
+(IconData, String)? _actionHint(Exercise e) => switch (e.kind) {
+  ExerciseKind.trickySpot when e.songId != null && e.lineId != null => (
+    Icons.play_arrow_rounded,
+    'Practise in the studio',
+  ),
+  ExerciseKind.pitch => (Icons.hearing_rounded, 'Match the note'),
+  _ => null,
+};
+
+/// Entry to the pitch-match exercise (web: the inline "Match the note" card).
+class _MatchNoteCard extends StatelessWidget {
+  const _MatchNoteCard({required this.profile, required this.onTap});
+
+  final VoiceProfile profile;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      label: 'Match the note',
+      child: AppCard(
+        onTap: onTap,
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Row(
+          children: [
+            IconBadge(Icons.hearing_rounded, color: c.accent2, size: 44),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Match the note', style: context.text.titleMedium),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Listen, then sing the note and hold it steady for 2 seconds. Any octave counts.',
+                    style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.4),
+                  ),
+                  const SizedBox(height: 6),
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        const TextSpan(text: 'Your comfortable range, '),
+                        TextSpan(
+                          text: '${midiToName(profile.comfortLowMidi)}–${midiToName(profile.comfortHighMidi)}',
+                          style: monoStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
+                        ),
+                      ],
+                    ),
+                    style: context.text.bodySmall?.copyWith(color: c.textFaint),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Icon(Icons.chevron_right_rounded, color: c.textFaint),
           ],
         ),
       ),
@@ -508,7 +627,7 @@ class _TrickySpotRow extends StatelessWidget {
           ),
           const SizedBox(height: AppSpacing.md),
           GhostButton(
-            label: 'Practice this line',
+            label: 'Practise this line',
             icon: Icons.repeat_rounded,
             height: 40,
             expand: false,

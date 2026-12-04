@@ -10,8 +10,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@mediabunny/aac-encoder": "1.66.4",
     "@songmate/shared": "*",
     "lucide-react": "^1.84.0",
+    "mediabunny": "1.66.4",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0"

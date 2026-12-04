@@ -23,7 +23,7 @@ const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-
 
 const ACTIONS = [
   { href: "/app/search", icon: Search, title: "Sing a song", body: "Find one you love" },
-  { href: "/app/create", icon: Plus, title: "Create a song", body: "Start with a thought" },
+  { href: "/app/create", icon: Plus, title: "Create", body: "A song or a shayari" },
 ];
 
 export function HomeScreen() {

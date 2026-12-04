@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-export type AiMode = 'mock' | 'live';
+/** off: no AI key, so lyric endpoints answer 503 `ai_not_configured`. */
+export type AiMode = 'off' | 'live';
 export type AiProviderName = 'anthropic' | 'openai';
 export type MusicProviderName = 'mock' | 'elevenlabs' | 'acestep';
 
@@ -21,6 +22,8 @@ export interface Config {
   aiProvider: AiProviderName;
   openAiApiKey?: string;
   openAiModel?: string;
+  /** Speech-to-text model for POST /api/transcribe (OPENAI_TRANSCRIBE_MODEL). */
+  openAiTranscribeModel?: string;
   musicProvider: MusicProviderName;
   elevenLabsApiKey?: string;
   /** Self-hosted ACE-Step API server (MUSIC_PROVIDER=acestep), e.g. http://gpu-box:8001. */
@@ -86,13 +89,13 @@ function loadMusicProvider(env: NodeJS.ProcessEnv): MusicProviderName {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = Number(env.PORT ?? 8787);
-  let aiMode: AiMode = env.AI_MODE === 'live' ? 'live' : 'mock';
+  let aiMode: AiMode = env.AI_MODE === 'live' ? 'live' : 'off';
   const aiProvider: AiProviderName = env.AI_PROVIDER === 'openai' ? 'openai' : 'anthropic';
   if (env.AI_PROVIDER && env.AI_PROVIDER !== aiProvider) console.warn(`[config] Unknown AI_PROVIDER=${env.AI_PROVIDER}; using anthropic.`);
   const hasCredentials = aiProvider === 'openai' ? Boolean(env.OPENAI_API_KEY) : hasAnthropicCredentials(env);
   if (aiMode === 'live' && !hasCredentials) {
-    console.warn(`[config] AI_MODE=live but no ${aiProvider === 'openai' ? 'OPENAI_API_KEY' : 'Anthropic credentials'} found; falling back to mock mode.`);
-    aiMode = 'mock';
+    console.warn(`[config] AI_MODE=live but no ${aiProvider === 'openai' ? 'OPENAI_API_KEY' : 'Anthropic credentials'} found; lyric writing is off until it is set.`);
+    aiMode = 'off';
   }
   return {
     port,
@@ -101,6 +104,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     aiProvider,
     openAiApiKey: env.OPENAI_API_KEY || undefined,
     openAiModel: env.OPENAI_MODEL || undefined,
+    openAiTranscribeModel: env.OPENAI_TRANSCRIBE_MODEL || undefined,
     musicProvider: loadMusicProvider(env),
     elevenLabsApiKey: env.ELEVENLABS_API_KEY || undefined,
     aceStepUrl: env.ACESTEP_URL?.replace(/\/+$/, '') || undefined,
@@ -119,6 +123,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 /** ffmpeg used to prepare own-voice references and gate converted duet vocals (FFMPEG_PATH; default: `ffmpeg` on PATH). */
 export function ffmpegPath(env: Record<string, string | undefined> = process.env): string {
   return env.FFMPEG_PATH?.trim() || 'ffmpeg';
+}
+
+// line timing
+export interface TimingConfig {
+  /** Python with whisper_align.py's packages (WHISPER_ALIGN_PYTHON, default apps/lyrics-align/.venv-whisper); undefined when not set up. */
+  python?: string;
+  script: string;
+}
+
+/** Generated songs get their line times from the singing when this is set up (music/timing.ts). */
+export function loadTimingConfig(env: NodeJS.ProcessEnv = process.env): TimingConfig {
+  const dir = join(import.meta.dirname, '..', '..', 'lyrics-align');
+  const venvPython = join(dir, '.venv-whisper', 'bin', 'python');
+  return {
+    python: env.WHISPER_ALIGN_PYTHON || (existsSync(venvPython) ? venvPython : undefined),
+    script: join(dir, 'whisper_align.py'),
+  };
 }
 
 // catalog

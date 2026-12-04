@@ -1,17 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../api/tools_models.dart';
 import '../../core/core.dart';
 import '../../state/app_store.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/create_flow_widgets.dart' show instrumentLabel, languageLabel;
 import '../widgets/create_song_tiles.dart';
+import '../widgets/song/lyric_picture_screen.dart';
+import '../widgets/song/song_lyrics.dart';
+import '../widgets/song/song_player.dart';
 import '../widgets/song_rows.dart';
 import '../widgets/version_picker.dart';
 import 'generating_screen.dart';
 import 'lyrics_editor_screen.dart';
 import 'sing_studio_screen.dart';
 import 'take_review_screen.dart';
+import 'tools/tool_info.dart';
+import 'tools/tool_screen.dart';
 
 const _languageLabel = {
   Language.english: 'English',
@@ -20,7 +27,15 @@ const _languageLabel = {
   Language.punjabi: 'Punjabi',
 };
 
-/// Song page: cover, metadata, coloured lyrics, part picker, takes, start singing.
+/// How many takes the song page lists.
+const _takesShown = 5;
+
+/// The smallest shift to the key that suits the voice: octave shifts are
+/// free (scoring folds octaves), so the suggestion is kept within ±6.
+int _foldedShift(int shift) => ((shift + 6) % 12 + 12) % 12 - 6;
+
+/// Song page: cover, metadata, versions, takes, lyrics that follow the song
+/// while it plays, a lyric picture to share, and start singing.
 class SongDetailScreen extends StatefulWidget {
   const SongDetailScreen({super.key, required this.songId});
   final String songId;
@@ -33,6 +48,14 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
   SingVersion? _version;
   bool _loading = false;
   ApiException? _error;
+  final _listen = ListenPosition();
+  DateTime? _scrolledAt;
+
+  @override
+  void dispose() {
+    _listen.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -94,6 +117,48 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
     messenger.showSnackBar(SnackBar(content: Text('Deleted “${song.title}”')));
   }
 
+  void _dedicate(Song song) => pushPage(context, LyricPictureScreen(song: song), fullscreen: true);
+
+  /// "Open in Tools": pick a studio tool to run on this song.
+  Future<void> _openInTools(Song song) async {
+    final tool = await showModalBottomSheet<ToolId>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.lg),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(AppSpacing.sm, 0, AppSpacing.sm, AppSpacing.md),
+                child: Text('Open in Tools', style: ctx.text.titleLarge),
+              ),
+              ListGroup(
+                dividerIndent: AppSpacing.lg + 22 + AppSpacing.md + 2,
+                children: [
+                  // It already is a song: "Save as a song" has nothing to add.
+                  for (final t in toolList.where((t) => t.id != ToolId.song))
+                    GroupRow(icon: t.icon, title: t.name, subtitle: t.short, onTap: () => Navigator.pop(ctx, t.id)),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (tool == null || !mounted) return;
+    pushPage(
+      context,
+      ToolScreen(
+        tool: tool,
+        source: ToolSongSource(song.id, name: song.title),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = AppScope.of(context);
@@ -120,13 +185,18 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
     final choice = version.choice;
     final takes = [...store.takesFor(song.id)]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final ready = song.status == SongStatus.ready;
+    final listenUrl = ready ? song.audio?.full : null;
+    final profile = store.profile;
+    // A duet opens in the key that suits this voice; a solo version has its own key.
+    final suggested = song.isDuet && profile != null ? _foldedShift(suggestedTranspose(song, profile, choice)) : 0;
+    final instruments = [for (final i in song.instruments) instrumentLabel[i] ?? capitalize(i.name)];
     final catalog = song.source == SongSource.catalog;
     final canEdit = !catalog;
     final width = MediaQuery.sizeOf(context).width;
     final coverSize = (width - 2 * AppSpacing.xxxl).clamp(160.0, 260.0);
     final meta = [
       if (!catalog) capitalize(song.mood.name),
-      if (!catalog) _languageLabel[song.language]!,
+      if (!catalog) _languageLabel[song.language] ?? languageLabel[song.language] ?? song.language.name,
       song.key,
       '${song.bpm} bpm',
       formatMs(song.durationMs),
@@ -143,10 +213,30 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
             icon: const Icon(Icons.more_horiz_rounded),
             tooltip: 'More',
             onSelected: (v) {
+              if (v == 'tools') _openInTools(song);
+              if (v == 'dedicate') _dedicate(song);
               if (v == 'edit') pushPage(context, LyricsEditorScreen(songId: song.id));
               if (v == 'delete') _confirmDelete(song);
             },
             itemBuilder: (_) => [
+              if (ready)
+                const PopupMenuItem(
+                  value: 'tools',
+                  child: ListTile(
+                    leading: Icon(Icons.tune_rounded),
+                    title: Text('Open in Tools'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+              if (song.lines.isNotEmpty)
+                const PopupMenuItem(
+                  value: 'dedicate',
+                  child: ListTile(
+                    leading: Icon(Icons.card_giftcard_rounded),
+                    title: Text('Dedicate (lyric picture)'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
               if (canEdit)
                 const PopupMenuItem(
                   value: 'edit',
@@ -169,104 +259,163 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
           const SizedBox(width: AppSpacing.xs),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.sm, AppSpacing.xl, AppSpacing.xxl),
-        children: [
-          // Hero: big centred cover, title, artist or style, a few labels.
-          Center(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(UiRadius.card),
-                boxShadow: [
-                  BoxShadow(
-                    color: c.shadowColor.withValues(alpha: c.isDark ? 0.5 : 0.14),
-                    blurRadius: 30,
-                    offset: const Offset(0, 12),
-                  ),
-                ],
-              ),
-              child: SongCover(song: song, size: coverSize),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xl),
-          Text(song.title, textAlign: TextAlign.center, style: context.text.headlineMedium),
-          const SizedBox(height: 4),
-          Text(
-            songSubtitle(song),
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: context.text.bodyLarge?.copyWith(color: c.accent, fontWeight: FontWeight.w500),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            meta,
-            textAlign: TextAlign.center,
-            style: context.text.bodySmall?.copyWith(color: c.textMuted),
-          ),
-          if (song.isDuet || song.ownVoice || !ready) ...[
-            const SizedBox(height: AppSpacing.md),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                if (song.isDuet) AppBadge('Duet', color: c.both, icon: Icons.people_outline_rounded),
-                if (song.ownVoice) const OwnVoiceLabel(),
-                if (!ready) StatusBadge(song.status),
-              ],
-            ),
-          ],
-          if (!catalog && song.thoughts.trim().isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              '“${song.thoughts.trim()}”',
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: context.text.bodyMedium?.copyWith(color: c.textMuted, height: 1.45),
-            ),
-          ],
-          const SizedBox(height: AppSpacing.xl),
-
-          if (!ready) ...[
-            Notice(
-              tone: NoticeTone.warn,
-              child: Text(
-                song.status == SongStatus.draft
-                    ? catalog
-                          ? 'This song is not ready yet.'
-                          : 'This song is still a draft. Finish the lyrics and create the music to sing it.'
-                    : catalog
-                    ? 'The song is still being prepared.'
-                    : 'Music is still being generated.',
+      body: NotificationListener<UserScrollNotification>(
+        onNotification: (_) {
+          _scrolledAt = DateTime.now();
+          return false;
+        },
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.sm, AppSpacing.xl, AppSpacing.xxl),
+          children: [
+            // Hero: big centred cover, title, artist or style, a few labels.
+            Center(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(UiRadius.card),
+                  boxShadow: [
+                    BoxShadow(
+                      color: c.shadowColor.withValues(alpha: c.isDark ? 0.5 : 0.14),
+                      blurRadius: 30,
+                      offset: const Offset(0, 12),
+                    ),
+                  ],
+                ),
+                child: SongCover(song: song, size: coverSize),
               ),
             ),
             const SizedBox(height: AppSpacing.xl),
-          ],
-
-          if (ready) ...[
-            Text('Choose your version', style: context.text.headlineSmall),
-            const SizedBox(height: AppSpacing.md),
-            VersionPicker(
-              versions: singVersionsFor(song),
-              selected: version,
-              onChanged: (v) {
-                HapticFeedback.selectionClick();
-                setState(() => _version = v);
-              },
+            Text(song.title, textAlign: TextAlign.center, style: context.text.headlineMedium),
+            const SizedBox(height: 4),
+            Text(
+              songSubtitle(song),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.bodyLarge?.copyWith(color: c.accent, fontWeight: FontWeight.w500),
             ),
-            const SizedBox(height: AppSpacing.xxl),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              meta,
+              textAlign: TextAlign.center,
+              style: context.text.bodySmall?.copyWith(color: c.textMuted),
+            ),
+            if (instruments.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                instruments.join(', '),
+                textAlign: TextAlign.center,
+                style: context.text.bodySmall?.copyWith(color: c.textMuted),
+              ),
+            ],
+            if (song.isDuet || song.ownVoice || !ready) ...[
+              const SizedBox(height: AppSpacing.md),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (song.isDuet) AppBadge('Duet', color: c.both, icon: Icons.people_outline_rounded),
+                  if (song.ownVoice) const OwnVoiceLabel(),
+                  if (!ready) StatusBadge(song.status),
+                ],
+              ),
+            ],
+            if (!catalog && song.thoughts.trim().isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.md),
+              Text(
+                '“${song.thoughts.trim()}”',
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: context.text.bodyMedium?.copyWith(color: c.textMuted, height: 1.45),
+              ),
+            ],
+            const SizedBox(height: AppSpacing.xl),
+
+            if (!ready) ...[
+              Notice(
+                tone: NoticeTone.warn,
+                child: Text(
+                  song.status == SongStatus.draft
+                      ? catalog
+                            ? 'This song is not ready yet.'
+                            : 'This song is still a draft. Finish the lyrics and create the music to sing it.'
+                      : catalog
+                      ? 'The song is still being prepared.'
+                      : 'Music is still being generated.',
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xl),
+            ],
+
+            if (ready) ...[
+              Text('Choose your version', style: context.text.headlineSmall),
+              const SizedBox(height: AppSpacing.md),
+              VersionPicker(
+                versions: singVersionsFor(song),
+                selected: version,
+                captionOf: catalog ? null : songMateVersionCaption,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _version = v);
+                },
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                suggested != 0
+                    ? '${transposeKey(song.key, suggested)} suits your voice. Headphones help.'
+                    : 'Headphones help.',
+                textAlign: TextAlign.center,
+                style: context.text.bodySmall?.copyWith(color: c.textMuted),
+              ),
+              const SizedBox(height: AppSpacing.xxl),
+            ],
+
+            if (store.takesRes.hasError && takes.isEmpty) ...[
+              ErrorView(
+                error: store.takesRes.error!,
+                compact: true,
+                title: "Couldn't load your takes",
+                onRetry: store.loadTakes,
+              ),
+              const SizedBox(height: AppSpacing.xxl),
+            ],
+            if (takes.isNotEmpty) ...[
+              _Takes(takes: takes.take(_takesShown).toList()),
+              const SizedBox(height: AppSpacing.xxl),
+            ],
+
+            Row(
+              children: [
+                Expanded(child: Text('Lyrics', style: context.text.headlineSmall)),
+                if (song.lines.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: () => _dedicate(song),
+                    style: TextButton.styleFrom(foregroundColor: c.accent, visualDensity: VisualDensity.compact),
+                    icon: const Icon(Icons.card_giftcard_rounded, size: 17),
+                    label: const Text('Dedicate'),
+                  ),
+                if (canEdit)
+                  TextButton.icon(
+                    onPressed: () => pushPage(context, LyricsEditorScreen(songId: song.id)),
+                    style: TextButton.styleFrom(foregroundColor: c.accent, visualDensity: VisualDensity.compact),
+                    icon: const Icon(Icons.edit_outlined, size: 17),
+                    label: const Text('Edit'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            if (song.lines.isEmpty)
+              Text('No lyrics yet.', style: context.text.bodyMedium?.copyWith(color: c.textMuted))
+            else
+              SongLyricsView(
+                song: song,
+                choice: ready ? choice : null,
+                position: listenUrl != null ? _listen : null,
+                userScrolledAt: () => _scrolledAt,
+              ),
           ],
-
-          _Lyrics(
-            song: song,
-            choice: ready ? choice : null,
-            onEdit: canEdit ? () => pushPage(context, LyricsEditorScreen(songId: song.id)) : null,
-          ),
-
-          if (takes.isNotEmpty) ...[const SizedBox(height: AppSpacing.xxl), _Takes(takes: takes)],
-        ],
+        ),
       ),
       bottomNavigationBar: ColoredBox(
         color: c.bg,
@@ -275,14 +424,33 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.sm, AppSpacing.xl, AppSpacing.md),
             child: switch (song.status) {
-              SongStatus.ready => PrimaryButton(
-                label: 'Start singing',
-                icon: Icons.mic_none_rounded,
-                onPressed: () => pushPage(
-                  context,
-                  SingStudioScreen(songId: song.id, choice: choice, transpose: version.transpose),
-                  fullscreen: true,
-                ),
+              SongStatus.ready => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (listenUrl != null) ...[
+                    SongListenBar(
+                      key: ValueKey(listenUrl),
+                      url: listenUrl,
+                      position: _listen,
+                      durationMs: song.durationMs,
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                  ],
+                  PrimaryButton(
+                    label: 'Start singing',
+                    icon: Icons.mic_none_rounded,
+                    // A duet opens in the key that suits the voice (the studio works it out).
+                    onPressed: () => pushPage(
+                      context,
+                      SingStudioScreen(
+                        songId: song.id,
+                        choice: choice,
+                        transpose: song.isDuet ? null : version.transpose,
+                      ),
+                      fullscreen: true,
+                    ),
+                  ),
+                ],
               ),
               SongStatus.draft when catalog => const SizedBox.shrink(),
               SongStatus.draft => PrimaryButton(
@@ -299,103 +467,6 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// Lyrics, without a card: section labels, part dots, your lines in full
-/// text colour and the AI's muted with a small bot icon.
-class _Lyrics extends StatelessWidget {
-  const _Lyrics({required this.song, required this.choice, this.onEdit});
-
-  final Song song;
-
-  /// When set, the user's lines are emphasised and the AI's are muted.
-  final SingChoice? choice;
-
-  /// Null hides the Edit action (e.g. found songs keep their lyrics).
-  final VoidCallback? onEdit;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final children = <Widget>[];
-    SectionKind? last;
-    for (final l in song.lines) {
-      if (l.section != last) {
-        last = l.section;
-        children.add(
-          Padding(
-            padding: EdgeInsets.only(top: children.isEmpty ? 0 : AppSpacing.xl, bottom: AppSpacing.sm),
-            child: Text(
-              sectionLabel[l.section]!.toUpperCase(),
-              style: context.text.labelSmall?.copyWith(
-                color: c.textFaint,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.8,
-              ),
-            ),
-          ),
-        );
-      }
-      final mine = choice == null || isUserLine(l.part, choice!);
-      children.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (song.isDuet)
-                Container(
-                  width: 8,
-                  height: 8,
-                  margin: const EdgeInsets.only(right: 12, top: 9),
-                  decoration: BoxDecoration(color: c.part(l.part), shape: BoxShape.circle),
-                ),
-              Expanded(
-                child: Text(
-                  l.text,
-                  style: context.text.bodyLarge?.copyWith(
-                    fontSize: 18,
-                    height: 1.4,
-                    color: mine ? c.text : c.textFaint,
-                    fontWeight: mine ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                ),
-              ),
-              if (choice != null && song.isDuet && !mine)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8, top: 5),
-                  child: Semantics(
-                    label: 'AI sings this line',
-                    child: Icon(Icons.smart_toy_outlined, size: 16, color: c.textFaint),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(child: Text('Lyrics', style: context.text.headlineSmall)),
-            if (onEdit != null)
-              TextButton(
-                onPressed: onEdit,
-                style: TextButton.styleFrom(foregroundColor: c.accent, visualDensity: VisualDensity.compact),
-                child: const Text('Edit'),
-              ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.md),
-        if (children.isEmpty)
-          Text('No lyrics yet.', style: context.text.bodyMedium?.copyWith(color: c.textMuted))
-        else
-          ...children,
-      ],
     );
   }
 }

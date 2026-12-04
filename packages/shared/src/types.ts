@@ -21,13 +21,38 @@ export type Genre =
   | 'ghazal'
   | 'filmiGhazal'
   | 'modernGhazal'
-  | 'sufiGhazal';
+  | 'sufiGhazal'
+  | 'dancePop'
+  | 'house'
+  | 'disco'
+  | 'bollywoodRomantic'
+  | 'bollywoodDance'
+  | 'bollywood90s'
+  | 'retroBollywood'
+  | 'qawwali'
+  | 'sufiRock'
+  | 'bhangra'
+  | 'punjabiPop'
+  | 'garba'
+  | 'rajasthaniFolk'
+  | 'baul'
+  | 'indieFolk'
+  | 'hindustani'
+  | 'thumri'
+  | 'bhajan'
+  | 'indianFusion'
+  | 'softRock'
+  | 'country'
+  | 'blues'
+  | 'hipHop'
+  | 'jazz'
+  | 'reggae';
 /**
  * The groove the music is played in: Hindustani taals (keherwa 8, dadra 6, rupak 7, teentaal 16
  * beats) or a western feel. `auto` lets the genre decide.
  */
 export type Rhythm = 'auto' | 'keherwa' | 'dadra' | 'rupak' | 'teentaal' | 'straight' | 'swing' | 'waltz';
-export type Language = 'english' | 'hindi' | 'hinglish' | 'punjabi';
+export type Language = 'english' | 'hindi' | 'hinglish' | 'punjabi' | 'urdu' | 'bengali' | 'tamil' | 'telugu' | 'nepali' | 'spanish' | 'french';
 
 /** Instruments the user can ask for in a generated song (named in the music prompt). */
 export type Instrument =
@@ -101,8 +126,10 @@ export interface SuggestLyricsInput {
 }
 
 export interface SuggestLyricsResult {
-  /** 4–5 different takes on the thought. */
+  /** 2–5 different takes on the thought. */
   suggestions: SongLyrics[];
+  /** This suggestion in the history (GET /api/history); null for the old shared guest account. */
+  generationId: string | null;
 }
 
 /** One target note of the melody, used for the pitch line and scoring. */
@@ -151,6 +178,13 @@ export interface Song {
   coverGradient: [string, string];
   lines: LyricLine[];
   status: 'draft' | 'generating' | 'ready';
+  /** Archived songs are left out of GET /api/songs unless asked for (PUT /api/songs/:id/archive). */
+  archived: boolean;
+  /**
+   * The song picture's design draft: the client's own shape, at most 16 KB of JSON, never photos
+   * (PUT /api/songs/:id/picture). Null: none yet.
+   */
+  picture: Record<string, unknown> | null;
   /** Audio URLs once generated (instrumental + per-part guide vocals). */
   audio?: {
     instrumental?: string;

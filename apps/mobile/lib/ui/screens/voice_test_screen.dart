@@ -19,11 +19,11 @@ enum _Step { consent, range, result }
 /// The line the user reads and sings for the consent check. Reading it in the
 /// language you sing in gives a better copy of your voice.
 enum _Phrase {
-  english('English', 'I\'m creating my SongMate voice profile today.'),
+  english('English', 'I\'m creating my Melody voice profile today.'),
   hindi(
     'हिंदी',
-    'यह मेरी आवाज़ है। आज SongMate पर मेरी आवाज़ की प्रोफ़ाइल बन रही है।',
-    'Yeh meri awaaz hai. Aaj SongMate par meri awaaz ki profile ban rahi hai.',
+    'यह मेरी आवाज़ है। आज Melody पर मेरी आवाज़ की प्रोफ़ाइल बन रही है।',
+    'Yeh meri awaaz hai. Aaj Melody par meri awaaz ki profile ban rahi hai.',
   );
 
   const _Phrase(this.label, this.text, [this.reading]);
@@ -649,7 +649,7 @@ class _VoiceTestScreenState extends State<VoiceTestScreen> {
                           ),
                           const TextSpan(
                             text:
-                                'and I consent to SongMate storing my voice profile to coach me. '
+                                'and I consent to Melody storing my voice profile to coach me. '
                                 'I can delete it any time.',
                           ),
                         ],

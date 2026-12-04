@@ -543,51 +543,113 @@ class Notice extends StatelessWidget {
   }
 }
 
-/// The SongMate mark: four rounded equaliser bars in the accent, plus the
-/// wordmark (web `Logo`).
-class AppLogo extends StatelessWidget {
-  const AppLogo({super.key, this.compact = false, this.size = 18});
+/// The Melody mark: the app icon's red rounded tile with a white "A" whose
+/// crossbar is a sound wave (web `LogoMark`, the launcher icons and the splash).
+class AppMark extends StatelessWidget {
+  const AppMark({super.key, this.size = 24});
 
-  final bool compact;
   final double size;
 
-  // [x, y, height] in a 16x16 box, as on the web.
-  static const _bars = [(1.0, 6.0, 4.0), (5.0, 2.5, 11.0), (9.0, 4.5, 7.0), (13.0, 6.5, 3.0)];
+  @override
+  Widget build(BuildContext context) => CustomPaint(size: Size.square(size), painter: const _MarkPainter());
+}
+
+/// The mark and the name. [byline] adds "by Aashita" under the name: used
+/// before the app proper (splash, welcome, sign-in); inside the app the name is
+/// just "Melody" (web `Logo`).
+class AppLogo extends StatelessWidget {
+  const AppLogo({super.key, this.compact = false, this.byline = false, this.size = 18});
+
+  final bool compact;
+  final bool byline;
+
+  /// The name's font size; the mark is a little taller.
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final mark = CustomPaint(size: Size.square(size), painter: _LogoPainter(c.accent));
-    if (compact) return mark;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        mark,
-        const SizedBox(width: 8),
-        Text(
-          'SongMate',
-          style: displayStyle(fontSize: size, color: c.text, height: 1).copyWith(letterSpacing: -0.4),
-        ),
-      ],
+    final mark = AppMark(size: byline ? size * 1.78 : size * 1.33);
+    if (compact) return Semantics(label: 'Melody', child: mark);
+    final name = Text(
+      'Melody',
+      style: displayStyle(fontSize: size, color: c.text, height: 1.1).copyWith(letterSpacing: -0.4),
+    );
+    return Semantics(
+      label: byline ? 'Melody by Aashita' : 'Melody',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          mark,
+          SizedBox(width: size * 0.45),
+          if (!byline)
+            name
+          else
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                name,
+                Text(
+                  'by Aashita',
+                  style: context.text.labelSmall?.copyWith(
+                    color: c.textMuted,
+                    fontSize: size * 0.62,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 0.3,
+                    height: 1.2,
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
     );
   }
 }
 
-class _LogoPainter extends CustomPainter {
-  _LogoPainter(this.color);
-  final Color color;
+class _MarkPainter extends CustomPainter {
+  const _MarkPainter();
+
+  // The icon's colours: a diagonal coral-red gradient.
+  static const _top = Color(0xFFFF5A68);
+  static const _bottom = Color(0xFFD5283F);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final k = size.width / 16;
-    final p = Paint()..color = color;
-    for (final (x, y, h) in AppLogo._bars) {
-      canvas.drawRRect(RRect.fromLTRBR(x * k, y * k, (x + 2) * k, (y + h) * k, Radius.circular(k)), p);
-    }
+    final rect = Offset.zero & size;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, Radius.circular(size.width * 0.23)),
+      Paint()..shader = const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [_top, _bottom]).createShader(rect),
+    );
+    // Drawn on the icon's 1024 grid.
+    canvas.scale(size.width / 1024);
+    final ink = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(
+      Path()
+        ..moveTo(318, 784)
+        ..lineTo(512, 258)
+        ..lineTo(706, 784),
+      ink..strokeWidth = 104,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(384, 628)
+        ..quadraticBezierTo(417, 574, 450, 628)
+        ..quadraticBezierTo(483, 682, 516, 628)
+        ..quadraticBezierTo(549, 574, 582, 628)
+        ..quadraticBezierTo(615, 682, 648, 628),
+      ink..strokeWidth = 52,
+    );
   }
 
   @override
-  bool shouldRepaint(_LogoPainter old) => old.color != color;
+  bool shouldRepaint(_MarkPainter old) => false;
 }
 
 /// Square artwork for a song. A catalog song shows its video thumbnail
@@ -913,7 +975,7 @@ class ErrorView extends StatelessWidget {
     final message = e is ApiException ? e.userMessage : 'Something went wrong. Please try again.';
     final view = EmptyState(
       icon: offline ? Icons.cloud_off_rounded : Icons.error_outline_rounded,
-      title: title ?? (offline ? "Can't reach SongMate" : 'Something went wrong'),
+      title: title ?? (offline ? "Can't reach Melody" : 'Something went wrong'),
       message: message,
       action: onRetry == null
           ? null
@@ -947,6 +1009,31 @@ const genreLabel = {
   Genre.filmiGhazal: 'Filmi ghazal',
   Genre.modernGhazal: 'Modern ghazal',
   Genre.sufiGhazal: 'Sufi ghazal',
+  Genre.dancePop: 'Dance pop',
+  Genre.house: 'House',
+  Genre.disco: 'Disco',
+  Genre.bollywoodRomantic: 'Bollywood romantic',
+  Genre.bollywoodDance: 'Bollywood dance',
+  Genre.bollywood90s: '90s Bollywood',
+  Genre.retroBollywood: 'Retro Bollywood',
+  Genre.qawwali: 'Qawwali',
+  Genre.sufiRock: 'Sufi rock',
+  Genre.bhangra: 'Bhangra',
+  Genre.punjabiPop: 'Punjabi pop',
+  Genre.garba: 'Garba',
+  Genre.rajasthaniFolk: 'Rajasthani folk',
+  Genre.baul: 'Baul',
+  Genre.indieFolk: 'Indie folk',
+  Genre.hindustani: 'Hindustani classical',
+  Genre.thumri: 'Thumri',
+  Genre.bhajan: 'Bhajan',
+  Genre.indianFusion: 'Indian fusion',
+  Genre.softRock: 'Soft rock',
+  Genre.country: 'Country',
+  Genre.blues: 'Blues',
+  Genre.hipHop: 'Hip-hop',
+  Genre.jazz: 'Jazz',
+  Genre.reggae: 'Reggae',
 };
 
 /// Rhythm picker labels: name and the cycle or meter shown under it.

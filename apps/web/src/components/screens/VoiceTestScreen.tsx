@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Loader2, Mic, RotateCcw, Square } from "lucide-react";
 import { midiToName, VOICE_TYPE_RANGES, type PitchSample, type VoiceProfile } from "@songmate/shared";
@@ -22,11 +21,11 @@ const STEPS: Step[] = ["consent", "range", "result"];
 type PhraseLanguage = "english" | "hindi";
 /** The line to read. Reading it in the language you sing in gives a better copy of your voice. */
 const PHRASES: Record<PhraseLanguage, { text: string; lang: string; reading?: string }> = {
-  english: { text: "I’m creating my SongMate voice profile today.", lang: "en" },
+  english: { text: "I’m creating my Melody voice profile today.", lang: "en" },
   hindi: {
-    text: "यह मेरी आवाज़ है। आज SongMate पर मेरी आवाज़ की प्रोफ़ाइल बन रही है।",
+    text: "यह मेरी आवाज़ है। आज Melody पर मेरी आवाज़ की प्रोफ़ाइल बन रही है।",
     lang: "hi",
-    reading: "Yeh meri awaaz hai. Aaj SongMate par meri awaaz ki profile ban rahi hai.",
+    reading: "Yeh meri awaaz hai. Aaj Melody par meri awaaz ki profile ban rahi hai.",
   },
 };
 /** Time a voice must be heard before the recording counts. Own-voice songs need at least 3 s of it. */
@@ -315,20 +314,11 @@ export function VoiceTestScreen() {
               This browser can&apos;t record sound. You can still find your range, but songs can&apos;t be sung in your voice.
             </Notice>
           )}
-          {me?.user.isGuest && (
-            <Notice tone="warn" className="mt-4">
-              The guest account is shared, so other guests could use your recording.{" "}
-              <Link href="/signin?mode=signup&next=/app/voice-test" className="font-semibold text-accent hover:underline">
-                Create an account
-              </Link>{" "}
-              first to keep it on yours.
-            </Notice>
-          )}
 
           <label className="mt-4 flex min-h-11 cursor-pointer items-start gap-3 px-1 py-2 text-sm">
             <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} className="mt-px size-5 shrink-0 accent-accent" />
             <span>
-              This is my own voice, and I consent to SongMate storing my voice profile and this recording. The recording is used only to make songs in my voice when I ask for that. I can delete both any time.
+              This is my own voice, and I consent to Melody storing my voice profile and this recording. The recording is used only to make songs in my voice when I ask for that. I can delete both any time.
             </span>
           </label>
 

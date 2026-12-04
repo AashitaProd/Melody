@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import '../../audio/wav_player.dart';
 import '../../core/core.dart';
 import '../../state/app_store.dart';
+import '../tabs.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/meters.dart';
+import '../widgets/screens/screen_widgets.dart';
 import 'sing_studio_screen.dart';
 
 /// Results for one take: overall score, breakdown, per-line verdicts,
@@ -23,32 +25,77 @@ class TakeReviewScreen extends StatefulWidget {
 }
 
 class _TakeReviewScreenState extends State<TakeReviewScreen> {
-  bool _loading = false;
   ApiException? _error;
+
+  /// Loading the take's song when it isn't in the library list.
+  bool _songLoading = false;
+  ApiException? _songError;
 
   String get takeId => widget.takeId;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && AppScope.read(context).takeById(takeId) == null) _fetch();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fetch());
   }
 
-  /// `GET /api/takes/:id` when the take isn't in the local list yet.
+  /// `GET /api/takes/:id` when the take isn't in the local list yet, then
+  /// `GET /api/songs/:id` when its song isn't either.
   Future<void> _fetch() async {
+    if (!mounted) return;
+    final store = AppScope.read(context);
+    var take = store.takeById(takeId);
+    if (take == null) {
+      setState(() => _error = null);
+      try {
+        take = await store.fetchTake(takeId);
+      } on ApiException catch (e) {
+        if (mounted) setState(() => _error = e);
+      }
+      if (!mounted) return;
+    }
+    if (take != null) await _fetchSong(take.songId);
+  }
+
+  Future<void> _fetchSong(String songId) async {
+    final store = AppScope.read(context);
+    if (store.songById(songId) != null) return;
     setState(() {
-      _loading = true;
-      _error = null;
+      _songLoading = true;
+      _songError = null;
     });
     try {
-      await AppScope.read(context).fetchTake(takeId);
+      await store.refreshSong(songId);
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (mounted) setState(() => _songError = e);
     }
-    if (mounted) setState(() => _loading = false);
+    if (mounted) setState(() => _songLoading = false);
   }
+
+  /// Back to the Library (the take or its song is gone).
+  void _toLibrary() {
+    AppScope.read(context).setTab(AppTab.library);
+    Navigator.of(context).popUntil((r) => r.isFirst);
+  }
+
+  Widget _plain(Widget body) => Scaffold(
+    backgroundColor: context.colors.bg,
+    appBar: AppBar(backgroundColor: context.colors.bg, scrolledUnderElevation: 0),
+    body: body,
+  );
+
+  Widget _notFound() => _plain(
+    Center(
+      child: SingleChildScrollView(
+        child: EmptyState(
+          icon: Icons.mic_none_rounded,
+          title: 'Take not found',
+          message: 'This take may have been deleted along with its song.',
+          action: PrimaryButton(label: 'Go to library', expand: false, height: 44, onPressed: _toLibrary),
+        ),
+      ),
+    ),
+  );
 
   static const _verdictLabel = {
     Verdict.great: 'Great',
@@ -82,6 +129,11 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
     return c > 0 ? '$c¢ sharp on average' : '${-c}¢ flat on average';
   }
 
+  (String, String) _unscored(TakeScore? score) => (
+    'No score for this take',
+    score != null ? 'No lines were scored.' : 'This take was not scored. Try singing it again.',
+  );
+
   void _practise(BuildContext context, Take take, String lineId) {
     HapticFeedback.selectionClick();
     pushPage(
@@ -96,40 +148,44 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
     final store = AppScope.of(context);
     final take = store.takeById(takeId);
     final song = take == null ? null : store.songById(take.songId);
-    final score = take?.score;
-    if (take == null && (_loading || _error != null)) {
-      return Scaffold(
-        appBar: AppBar(),
-        body: _error != null
-            ? ErrorView(error: _error!, onRetry: _fetch)
-            : const LoadingView(label: 'Loading your take…'),
-      );
-    }
-    if (take == null || score == null) {
-      return Scaffold(
-        appBar: AppBar(),
-        body: EmptyState(
-          icon: Icons.graphic_eq_rounded,
-          title: 'No score for this take',
-          message: 'This take was not scored. Try singing it again.',
-          action: GhostButton(label: 'Back', expand: false, onPressed: () => Navigator.pop(context)),
-        ),
-      );
-    }
-    LyricLine? lineById(String id) {
-      for (final l in song?.lines ?? const <LyricLine>[]) {
-        if (l.id == id) return l;
+    if (take == null) {
+      if (_error?.isNotFound ?? false) return _notFound();
+      if (_error != null) {
+        return _plain(ErrorView(error: _error!, title: "Couldn't load this take", onRetry: _fetch));
       }
-      return null;
+      return _plain(const LoadingView(label: 'Loading your take…'));
     }
+    if (song == null) {
+      if (_songError?.isNotFound ?? false) return _notFound();
+      if (_songError != null) {
+        return _plain(
+          ErrorView(
+            error: _songError!,
+            title: "Couldn't load the song for this take",
+            onRetry: () => _fetchSong(take.songId),
+          ),
+        );
+      }
+      return _plain(LoadingView(label: _songLoading ? 'Loading the song…' : 'Loading your take…'));
+    }
+    final score = take.score;
+    final linesById = {for (final l in song.lines) l.id: l};
+    LyricLine? lineById(String id) => linesById[id];
 
-    final lineScores = {for (final l in score.lines) l.lineId: l};
+    // A line without notes can't be sung right or wrong, so it isn't shown as missed.
+    final lines = [
+      for (final ls in score?.lines ?? const <LineScore>[])
+        if (lineById(ls.lineId)?.notes.isNotEmpty ?? true) ls,
+    ];
+    final scored = score != null && lines.isNotEmpty;
+    final lineScores = {for (final l in lines) l.lineId: l};
     final c = context.colors;
     final choiceCol = choiceColor(take.choice, c);
     final tricky = [
-      for (final id in score.trickySpots)
-        if (lineById(id) != null) id,
+      for (final id in score?.trickySpots ?? const <String>[])
+        if (lineById(id)?.notes.isNotEmpty ?? false) id,
     ];
+    final (title, sub) = scored ? (_headline(score.overall), _sub(score.overall)) : _unscored(score);
 
     return Scaffold(
       backgroundColor: c.bg,
@@ -152,14 +208,27 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
                   ),
                   const SizedBox(width: 4),
                   Expanded(
-                    child: Text(
-                      song?.title ?? 'Your take',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.titleMedium,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          song.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.titleMedium?.copyWith(height: 1.2),
+                        ),
+                        Text(
+                          songSubtitle(song),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.2),
+                        ),
+                      ],
                     ),
                   ),
-                  Text(relativeDate(take.createdAt), style: context.text.bodySmall?.copyWith(color: c.textFaint)),
+                  const SizedBox(width: AppSpacing.sm),
+                  Text(shortDate(take.createdAt), style: context.text.bodySmall?.copyWith(color: c.textFaint)),
                 ],
               ),
             ),
@@ -171,19 +240,22 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
                   AppCard(
                     padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        ScoreRing(score: score.overall, size: 180),
-                        const SizedBox(height: 20),
-                        Text(_headline(score.overall), textAlign: TextAlign.center, style: context.text.headlineMedium),
+                        if (scored) ...[
+                          Center(child: ScoreRing(score: score.overall, size: 180)),
+                          const SizedBox(height: 20),
+                        ],
+                        Text(title, textAlign: TextAlign.center, style: context.text.headlineMedium),
                         const SizedBox(height: 6),
                         Text(
-                          _sub(score.overall),
+                          sub,
                           textAlign: TextAlign.center,
                           style: context.text.bodyMedium?.copyWith(color: c.textMuted),
                         ),
                         const SizedBox(height: 10),
                         Row(
-                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Container(
                               width: 6,
@@ -198,14 +270,16 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
                             Text(formatMs(take.durationMs), style: monoStyle(fontSize: 12, color: c.textMuted)),
                           ],
                         ),
-                        const SizedBox(height: 20),
-                        Divider(color: c.border, height: 1),
-                        const SizedBox(height: 18),
-                        StatBar(label: 'Pitch', value: score.pitch),
-                        const SizedBox(height: 14),
-                        StatBar(label: 'Timing', value: score.timing),
-                        const SizedBox(height: 14),
-                        StatBar(label: 'Stability', value: score.stability),
+                        if (scored) ...[
+                          const SizedBox(height: 20),
+                          Divider(color: c.border, height: 1),
+                          const SizedBox(height: 18),
+                          StatBar(label: 'Pitch', value: score.pitch),
+                          const SizedBox(height: 14),
+                          StatBar(label: 'Timing', value: score.timing),
+                          const SizedBox(height: 14),
+                          StatBar(label: 'Stability', value: score.stability),
+                        ],
                       ],
                     ),
                   ),
@@ -228,6 +302,7 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
                             if (i > 0) Divider(color: c.border, height: 1),
                             _TrickyCard(
                               line: lineById(tricky[i])!,
+                              showPart: song.isDuet,
                               score: lineScores[tricky[i]],
                               info: lineScores[tricky[i]] == null ? '' : _centsInfo(lineScores[tricky[i]]!),
                               onPractise: () => _practise(context, take, tricky[i]),
@@ -237,7 +312,7 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
                       ),
                     ),
                   ],
-                  if (score.tips.isNotEmpty) ...[
+                  if (scored && score.tips.isNotEmpty) ...[
                     const SizedBox(height: 28),
                     const SectionHeader('Coach tips'),
                     AppCard(
@@ -269,28 +344,27 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 28),
-                  const SectionHeader('Line by line'),
-                  if (score.lines.isEmpty)
-                    Text('No lines were scored.', style: context.text.bodyMedium?.copyWith(color: c.textMuted))
-                  else
+                  if (scored) ...[
+                    const SizedBox(height: 28),
+                    const SectionHeader('Line by line'),
                     AppCard(
                       padding: EdgeInsets.zero,
                       child: Column(
                         children: [
-                          for (var i = 0; i < score.lines.length; i++) ...[
+                          for (var i = 0; i < lines.length; i++) ...[
                             if (i > 0) Divider(color: c.border, height: 1, indent: 16, endIndent: 16),
                             _LineRow(
-                              line: lineById(score.lines[i].lineId),
-                              score: score.lines[i],
-                              verdict: _verdictLabel[score.lines[i].verdict]!,
-                              info: _centsInfo(score.lines[i]),
-                              onTap: () => _practise(context, take, score.lines[i].lineId),
+                              line: lineById(lines[i].lineId),
+                              score: lines[i],
+                              verdict: _verdictLabel[lines[i].verdict]!,
+                              info: _centsInfo(lines[i]),
+                              onTap: () => _practise(context, take, lines[i].lineId),
                             ),
                           ],
                         ],
                       ),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -311,9 +385,7 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
                     child: PrimaryButton(
                       label: 'Sing again',
                       icon: Icons.mic_none_rounded,
-                      onPressed: song == null
-                          ? null
-                          : () => replacePage(context, SingStudioScreen(songId: song.id, choice: take.choice)),
+                      onPressed: () => replacePage(context, SingStudioScreen(songId: song.id, choice: take.choice)),
                     ),
                   ),
                 ],
@@ -395,6 +467,8 @@ class _RecordingCardState extends State<_RecordingCard> {
       return null;
     }
     setState(() => _loading = false);
+    // Paused with every other sound while the mic listens (dictation).
+    WavPlayer.track(p);
     return _player = p;
   }
 
@@ -427,7 +501,9 @@ class _RecordingCardState extends State<_RecordingCard> {
     for (final s in _subs) {
       s.cancel();
     }
-    _player?.dispose();
+    final player = _player;
+    if (player != null) WavPlayer.untrack(player);
+    player?.dispose();
     super.dispose();
   }
 
@@ -528,9 +604,18 @@ class _RecordingCardState extends State<_RecordingCard> {
 
 /// One tricky line inside the "Tricky spots" card (web: a divided list).
 class _TrickyCard extends StatelessWidget {
-  const _TrickyCard({required this.line, required this.score, required this.info, required this.onPractise});
+  const _TrickyCard({
+    required this.line,
+    required this.score,
+    required this.info,
+    required this.onPractise,
+    this.showPart = true,
+  });
 
   final LyricLine line;
+
+  /// The line's part tag (duets only).
+  final bool showPart;
   final LineScore? score;
   final String info;
   final VoidCallback onPractise;
@@ -546,8 +631,7 @@ class _TrickyCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              PartTag(line.part, compact: true),
-              const SizedBox(width: 8),
+              if (showPart) ...[PartTag(line.part, compact: true), const SizedBox(width: 8)],
               Text(sectionLabel[line.section]!, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
               const Spacer(),
               if (s != null)

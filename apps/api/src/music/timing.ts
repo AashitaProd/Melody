@@ -1,0 +1,342 @@
+/**
+ * When each line of a generated song is sung. ACE-Step does not follow the planned times, so they
+ * are worked out from the finished vocal:
+ *
+ *  1. Whisper (apps/lyrics-align/whisper_align.py) places the lines: right order, roughly right place.
+ *     It also writes down what it hears; lines found in those words move there, and lines that are
+ *     not in them may be skipped (withWords). A skipped line takes no time.
+ *  2. The vocal pitch (f0 from the stem splitter) shows where singing starts and stops. Each line is
+ *     moved to a phrase start nearby, the less sure Whisper is the further (placeLines).
+ *  3. The melody notes of each line come from the same pitch.
+ *
+ * Timing never fails a generation: whatever goes wrong, SongTimer answers undefined and the song
+ * keeps its planned times.
+ */
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MAX_LINE_MS, PitchTrack, segmentNotes } from '../catalog/analysis.ts';
+import { runPython } from '../catalog/align.ts';
+import { syllableCount } from '../shared.ts';
+import type { LyricLine, Song } from '../shared.ts';
+import { matchWords, type HeardWord } from './heard-words.ts';
+import { ffmpegRunner, type FfmpegRunner } from './own-voice.ts';
+import type { StemSplitClient } from './split.ts';
+
+export interface HeardLine {
+  startMs: number;
+  endMs: number;
+  /** 0..1, how well the line's words match what is sung there. */
+  score: number;
+  /** Its words are not in what Whisper wrote down: the line may be skipped. */
+  unsung?: boolean;
+}
+
+export interface LineTime {
+  startMs: number;
+  endMs: number;
+}
+
+// ---------- placing (pure) ----------
+
+/** A line counts as found from this score (measured: right words 0.40, another song's 0.0 to 0.2). */
+const FOUND_SCORE = 0.35;
+/** Whisper is believed when it found this share of the lines, and at least two; else only the pitch is used. */
+const FOUND_SHARE = 0.25;
+/** With less singing than this per syllable the vocal can't hold the lyrics at all. */
+const MIN_SUNG_PER_SYLLABLE_MS = 80;
+/** A break in the pitch this long inside a phrase may be a breath between two lines. */
+const BREATH_MS = 60;
+/** How dear it is to give a line too little singing, or (when unsure of it) too much. */
+const SQUEEZE_COST = 3;
+const STRETCH_COST = 1;
+/** A silence this long ends a sung phrase; shorter ones are breaths and consonants. */
+const PHRASE_GAP_MS = 350;
+/** Shorter voiced runs are noise left over from the split. */
+const MIN_PHRASE_MS = 200;
+/** Kept after the last sung frame for the note's decay. */
+const TAIL_MS = 200;
+/** Two lines never start closer than this. */
+const MIN_LINE_MS = 400;
+/** Whisper is at most this far off on a line it is sure of; further costs steeply more. */
+const FAR_S = 1.5;
+/** A line heard worse than this may not be sung at all. */
+const UNHEARD_TRUST = 0.1;
+/** A line that may not be sung can be shown in a silence this long, at this cost. */
+const SILENCE_MS = 1000;
+const SILENT_COST = 1;
+/** A line this well heard is fully trusted; trust falls in proportion below it, to none at the noise score. */
+const TRUSTED_SCORE = 0.5;
+const NOISE_SCORE = 0.1;
+/** Fastest singing of a syllable; a line squeezed below this is trusted only with a high score, and less. */
+const FASTEST_SYLLABLE_MS = 90;
+const HIGH_SCORE = 0.7;
+/** A line heard where less than this share is singing is trusted less, in proportion. */
+const SUNG_SHARE = 0.5;
+/** Per second of singing that no line gets: while a line waits in silence, and before the first line. */
+const UNUSED_COST = 0.6;
+const INTRO_COST = 0.25;
+/** Ignore a phrase that only just begins before a line's end: it belongs to the next line. */
+const OVERHANG_MS = 300;
+/** A line that was heard to this share is where its words are; below the other, it may not be sung. */
+const HEARD_SHARE = 0.6;
+const UNSUNG_SHARE = 0.5;
+/** Whisper's words are used when at least this share of the lines is in them. */
+const READ_SHARE = 0.4;
+/** Leaving out a line that may not be sung; less than squeezing it in, more than giving it free singing. */
+const SKIP_COST = 0.8;
+
+/** The lines with what Whisper wrote down taken into account. */
+export function withWords(texts: string[], aligned: HeardLine[], words: HeardWord[]): HeardLine[] {
+  const matches = matchWords(texts, words);
+  const read = matches.filter((m) => m && m.share >= HEARD_SHARE).length;
+  if (read < Math.max(2, texts.length * READ_SHARE)) return aligned;
+  return aligned.map((line, i) => {
+    const m = matches[i];
+    if (m && m.share >= HEARD_SHARE) return { startMs: m.startMs, endMs: m.endMs, score: Math.min(1, m.share) };
+    // Aligned between the lines around it, it may be right; elsewhere it is not.
+    const before = Math.max(0, ...matches.slice(0, i).map((x) => (x && x.share >= HEARD_SHARE ? x.endMs : 0)));
+    const after = Math.min(Infinity, ...matches.slice(i + 1).map((x) => (x && x.share >= HEARD_SHARE ? x.startMs : Infinity)));
+    const fits = line.startMs >= before - 500 && line.endMs <= after + 500;
+    return { ...line, score: fits ? line.score : 0, unsung: !m || m.share < UNSUNG_SHARE };
+  });
+}
+
+/** The stretches of singing, in order. */
+export function sungPhrases(track: PitchTrack): LineTime[] {
+  const out: LineTime[] = [];
+  const hop = track.hopMs;
+  track.midi.forEach((v, i) => {
+    if (v === null) return;
+    const last = out.at(-1);
+    if (last && i * hop - last.endMs < PHRASE_GAP_MS) last.endMs = (i + 1) * hop;
+    else out.push({ startMs: i * hop, endMs: (i + 1) * hop });
+  });
+  return out.filter((p) => p.endMs - p.startMs >= MIN_PHRASE_MS && track.voicedFraction(p.startMs, p.endMs) >= 0.3);
+}
+
+const median = (xs: number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length % 2 ? s[s.length >> 1] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+};
+
+const syllables = (text: string) => text.split(/\s+/).filter(Boolean).reduce((n, w) => n + syllableCount(w), 0);
+
+/** Breaks in the pitch inside the phrase: when singing resumes, and how long it was away. */
+function breaths(track: PitchTrack, phrase: LineTime): { atMs: number; gapMs: number }[] {
+  const out: { atMs: number; gapMs: number }[] = [];
+  const hop = track.hopMs;
+  let gap = 0;
+  for (let i = Math.round(phrase.startMs / hop); i * hop < phrase.endMs; i++) {
+    if (track.midi[i] === null) gap++;
+    else {
+      if (gap * hop >= BREATH_MS) out.push({ atMs: i * hop, gapMs: gap * hop });
+      gap = 0;
+    }
+  }
+  return out;
+}
+
+/**
+ * Final line times, or undefined when there is too little singing. Starts are chosen together: the
+ * cheapest in-order choice of phrase starts, breaths and Whisper's own starts. A line costs the
+ * seconds it moves (times how sure Whisper is), a start in mid-phrase costs extra, and so does too
+ * little singing for its syllables; a line Whisper is unsure of also pays for too much. When Whisper
+ * found hardly any line, the phrases and syllables decide alone.
+ */
+export function placeLines(texts: string[], heard: HeardLine[], track: PitchTrack): LineTime[] | undefined {
+  const n = texts.length;
+  if (!n || heard.length !== n) return undefined;
+  const phrases = sungPhrases(track);
+  const counts = texts.map(syllables);
+  const total = counts.reduce((x, y) => x + y, 0);
+  const sungMs = (a: number, b: number) => track.voicedFraction(a, b) * (b - a);
+  const sungTotal = phrases.reduce((ms, p) => ms + sungMs(p.startMs, p.endMs), 0);
+  if (sungTotal < total * MIN_SUNG_PER_SYLLABLE_MS) return undefined;
+
+  const room = heard.map((h, i) => Math.min(1, (h.endMs - h.startMs) / (counts[i] * FASTEST_SYLLABLE_MS)));
+  const weight = heard.map((h, i) => {
+    if (h.endMs <= h.startMs || (room[i] < 1 && h.score < HIGH_SCORE)) return 0;
+    const sung = Math.min(1, track.voicedFraction(h.startMs, h.endMs) / SUNG_SHARE);
+    return room[i] * sung * Math.min(1, Math.max(0, h.score - NOISE_SCORE) / (TRUSTED_SCORE - NOISE_SCORE));
+  });
+  const found = heard.filter((h, i) => h.score >= FOUND_SCORE && room[i] === 1 && weight[i] >= 0.5).length;
+  const believe = found >= Math.max(Math.min(2, n), n * FOUND_SHARE);
+  const trust = weight.map((w) => (believe ? w : 0));
+  const sure = heard.map((h, i) => ({ h, i })).filter(({ i }) => trust[i] >= 0.5 && room[i] === 1);
+  const perSyllable = sure.length ? median(sure.map(({ h, i }) => (h.endMs - h.startMs) / counts[i])) : sungTotal / total;
+
+  // Candidate starts. `cost` is for starting there at all: free on a phrase start, dear near a phrase's edge.
+  const starts = new Map<number, number>(phrases.map((p) => [p.startMs, 0]));
+  const inPhrase = (p: LineTime, ms: number, gapMs: number) => {
+    const piece = Math.min(ms - p.startMs, p.endMs - ms);
+    const cost = 0.6 * (1 - Math.min(1, gapMs / PHRASE_GAP_MS)) + 0.6 * Math.max(0, 1 - piece / 1500);
+    starts.set(ms, Math.min(cost, starts.get(ms) ?? Infinity));
+  };
+  for (const p of phrases) for (const b of breaths(track, p)) inPhrase(p, b.atMs, b.gapMs);
+  heard.forEach((h, i) => {
+    const p = trust[i] > 0 ? phrases.find((x) => h.startMs > x.startMs && h.startMs < x.endMs) : undefined;
+    if (p) inPhrase(p, h.startMs, 0);
+  });
+  // Silences, for lines that were not found: maybe nobody sings them.
+  const silences = new Map<number, number>();
+  phrases.forEach((p, k) => {
+    const from = p.endMs + TAIL_MS;
+    const to = phrases[k + 1]?.startMs ?? track.durationMs;
+    if (to - from < SILENCE_MS) return;
+    // Room for one line after another.
+    const step = Math.max(MIN_LINE_MS, (total / n) * perSyllable);
+    for (let a = from; to - a >= SILENCE_MS; a += step) {
+      silences.set(a, to);
+      starts.set(a, SILENT_COST);
+    }
+  });
+  const at = [...starts.keys()].sort((a, b) => a - b);
+  if (at.length < heard.filter((h) => !h.unsung).length) return undefined;
+
+  const anyUnsung = heard.some((h) => h.unsung);
+  const fit = (i: number, a: number, b: number) => {
+    if (silences.has(a)) return (UNUSED_COST * sungMs(a, b)) / 1000;
+    const ratio = sungMs(a, b) / (counts[i] * perSyllable);
+    // Singing well after a surely heard line is not its own: a line that may be left out can have it.
+    const after = anyUnsung && trust[i] >= 0.5 ? sungMs(Math.min(b, heard[i].endMs + FAR_S * 1000), b) : 0;
+    return (UNUSED_COST * after) / 1000 + SQUEEZE_COST * Math.max(0, 1 - ratio / 0.6) + STRETCH_COST * (1 - trust[i]) * Math.min(3, Math.max(0, ratio - 1.6));
+  };
+  const own = (i: number, c: number) => {
+    if (silences.has(at[c]) && trust[i] >= UNHEARD_TRUST) return Infinity;
+    const off = Math.abs(at[c] - heard[i].startMs) / 1000;
+    return trust[i] * (off + Math.max(0, off - FAR_S) ** 2) + starts.get(at[c])!;
+  };
+  // best[i][c]: line i starts at at[c]; the lines between it and the one before may be left out.
+  const skippable = heard.map((h) => h.unsung === true);
+  const best: number[][] = [];
+  const from: ({ i: number; c: number } | undefined)[][] = [];
+  for (let i = 0; i < n; i++) {
+    best.push(at.map(() => Infinity));
+    from.push(at.map(() => undefined));
+    for (let c = 0; c < at.length; c++) {
+      if (skippable.slice(0, i).every(Boolean)) best[i][c] = i * SKIP_COST + ((INTRO_COST * sungMs(0, at[c])) / 1000) * (1 - trust[i]);
+      for (let p = i - 1; p >= 0; p--) {
+        const skipped = (i - 1 - p) * SKIP_COST;
+        for (let b = 0; b < c && at[c] - at[b] >= MIN_LINE_MS; b++) {
+          const cost = best[p][b] + fit(p, at[b], at[c]) + skipped;
+          if (cost < best[i][c]) {
+            best[i][c] = cost;
+            from[i][c] = { i: p, c: b };
+          }
+        }
+        if (!skippable[p]) break;
+      }
+      best[i][c] += own(i, c);
+    }
+  }
+  let pick: { i: number; c: number } | undefined;
+  let cheapest = Infinity;
+  for (let i = n - 1; i >= 0; i--) {
+    at.forEach((a, c) => {
+      const cost = best[i][c] + fit(i, a, track.durationMs) + (n - 1 - i) * SKIP_COST;
+      if (cost < cheapest) {
+        cheapest = cost;
+        pick = { i, c };
+      }
+    });
+    if (!skippable[i]) break;
+  }
+  if (!pick) return undefined;
+  const placed: (number | undefined)[] = new Array(n).fill(undefined);
+  for (let q: { i: number; c: number } | undefined = pick; q; q = from[q.i][q.c]) placed[q.i] = at[q.c];
+  // A line that is left out takes no time, at the start of the next one.
+  const chosen: number[] = new Array(n);
+  for (let i = n - 1; i >= 0; i--) chosen[i] = placed[i] ?? chosen[i + 1] ?? track.durationMs;
+
+  return chosen.map((startMs, i) => {
+    if (placed[i] === undefined) return { startMs: Math.round(startMs), endMs: Math.round(startMs) };
+    const silentUntil = silences.get(startMs);
+    if (silentUntil !== undefined) {
+      const end = Math.min(chosen[i + 1] ?? track.durationMs, silentUntil, startMs + counts[i] * perSyllable);
+      return { startMs: Math.round(startMs), endMs: Math.round(end) };
+    }
+    const limit = Math.min(chosen[i + 1] ?? track.durationMs, startMs + MAX_LINE_MS, track.durationMs);
+    const mine = phrases.filter((p) => p.endMs > startMs && p.startMs < limit);
+    const want = 0.5 * counts[i] * perSyllable;
+    let endMs = Math.min(limit, mine[0].endMs);
+    for (const p of mine.slice(1)) {
+      const reached = trust[i] > 0 && heard[i].endMs - p.startMs >= OVERHANG_MS;
+      if (!reached && sungMs(startMs, endMs) >= want) break;
+      endMs = Math.min(limit, p.endMs);
+    }
+    return { startMs: Math.round(startMs), endMs: Math.round(Math.min(limit, endMs + TAIL_MS)) };
+  });
+}
+
+// ---------- running it ----------
+
+/** Times the lines of a song's vocal. Answers undefined, never throws, when it can't. */
+export interface LineTimer {
+  time(song: Pick<Song, 'lines' | 'durationMs'>, vocals: Uint8Array, language: string): Promise<LyricLine[] | undefined>;
+}
+
+/** Places lines on an audio file; `language` is a Whisper code ("hi"). */
+export type Listener = (audioPath: string, texts: string[], language: string, timeoutMs: number) => Promise<HeardLine[]>;
+
+export function whisperListener(python: string, script: string): Listener {
+  // One at a time: a run takes several CPU cores and 2 GB.
+  let queue: Promise<unknown> = Promise.resolve();
+  return (audioPath, texts, language, timeoutMs) => {
+    const run = queue.then(async () => {
+      const stdout = await runPython(python, [script, audioPath, '--language', language], JSON.stringify({ lines: texts }), timeoutMs);
+      const { lines, words } = JSON.parse(stdout) as { lines?: HeardLine[]; words?: HeardWord[] };
+      if (!Array.isArray(lines) || lines.length !== texts.length) throw new Error('unexpected answer');
+      return words?.length ? withWords(texts, lines, words) : lines;
+    });
+    queue = run.catch(() => {});
+    return run;
+  };
+}
+
+/** Whisper listens twice, each at about the song's own length or more on a busy machine; the first run also downloads the model. */
+const timeoutFor = (durationMs: number) => 240_000 + 8 * durationMs;
+
+export class SongTimer implements LineTimer {
+  constructor(
+    private listen: Listener,
+    private splitter: Pick<StemSplitClient, 'splitAudio'>,
+    private ffmpeg: FfmpegRunner = ffmpegRunner(),
+  ) {}
+
+  async time(song: Pick<Song, 'lines' | 'durationMs'>, vocals: Uint8Array, language: string): Promise<LyricLine[] | undefined> {
+    let dir: string | undefined;
+    try {
+      dir = await mkdtemp(join(tmpdir(), 'songmate-timing-'));
+      const mp3 = join(dir, 'vocals.mp3');
+      await writeFile(mp3, vocals);
+      const texts = song.lines.map((l) => l.text);
+      // allSettled: the folder has to stay until both are done with it.
+      const [heard, track] = await Promise.allSettled([this.listen(mp3, texts, language, timeoutFor(song.durationMs)), this.pitch(mp3, join(dir, 'vocals.flac'))]);
+      if (heard.status === 'rejected') throw heard.reason;
+      if (track.status === 'rejected') throw track.reason;
+      const times = placeLines(texts, heard.value, track.value);
+      if (!times) {
+        console.warn('[timing] too little singing for these words; keeping the planned times.');
+        return undefined;
+      }
+      return song.lines.map((l, i) => {
+        const startMs = Math.min(times[i].startMs, song.durationMs);
+        const endMs = Math.min(times[i].endMs, song.durationMs);
+        return { ...l, startMs, endMs, notes: segmentNotes(track.value, startMs, endMs) };
+      });
+    } catch (err) {
+      console.warn('[timing] keeping the planned times:', err instanceof Error ? err.message : err);
+      return undefined;
+    } finally {
+      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  private async pitch(mp3: string, flac: string): Promise<PitchTrack> {
+    await this.ffmpeg(['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', mp3, '-ac', '1', '-c:a', 'flac', flac]);
+    const { f0 } = await this.splitter.splitAudio(await readFile(flac), 'audio/flac', { f0: true });
+    if (!f0) throw new Error('the stem splitter returned no pitch');
+    return new PitchTrack(f0);
+  }
+}

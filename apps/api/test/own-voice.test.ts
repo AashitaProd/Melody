@@ -249,7 +249,7 @@ const songKeys = (storage: MemoryStorage, song: Song) => [...storage.objects.key
 test('provider own voice (solo): converted mix + vocals stored, instrumental kept, progress through converting_voice', async () => {
   const { gpu, storage, ff, provider, ref, text } = await setup();
   const steps: { step: string; progress: number }[] = [];
-  const audio = await provider.generate({ ...solo, ownVoice: true }, (p) => void steps.push(p), { voiceReferenceUrl: ref });
+  const { audio } = await provider.generate({ ...solo, ownVoice: true }, (p) => void steps.push(p), { voiceReferenceUrl: ref });
 
   assert.equal(await text(audio.instrumental), 'abc/instrumental');
   assert.equal(await text(audio.full), 'abc-vc1/full');
@@ -275,7 +275,7 @@ test('provider own voice (solo): converted mix + vocals stored, instrumental kep
 
 test('provider own voice (duet): converted vocals gated locally into male / female', async () => {
   const { storage, ff, provider, ref, text } = await setup();
-  const audio = await provider.generate({ ...duet, ownVoice: true }, () => {}, { voiceReferenceUrl: ref });
+  const { audio } = await provider.generate({ ...duet, ownVoice: true }, () => {}, { voiceReferenceUrl: ref });
   assert.equal(await text(audio.instrumental), 'abc/instrumental');
   assert.equal(await text(audio.full), 'abc-vc1/full');
   const male = await text(audio.maleVocal);
@@ -308,7 +308,7 @@ test('provider own voice: a bad reference fails before any GPU work; without a r
   await assert.rejects(provider.generate(solo, () => {}, { voiceReferenceUrl: 'http://elsewhere.test/me.webm' }), /^OwnVoiceError: Couldn't sing it in your voice: .*not stored on this server/);
   assert.deepEqual(gpu.order, []);
 
-  const audio = await provider.generate(solo, () => {});
+  const { audio } = await provider.generate(solo, () => {});
   assert.equal(await text(audio.full), 'abc/full');
   assert.equal(await text(audio.maleVocal), 'abc/vocals');
   assert.equal(gpu.converts.length, 0);

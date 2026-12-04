@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Mic, Music } from "lucide-react";
+import Link from "next/link";
+import { ChevronRight, Feather, History, Mic, Music } from "lucide-react";
 import type { Song } from "@songmate/shared";
 import { useSongs, useTakes } from "@/lib/data";
 import { ErrorState } from "@/components/ApiState";
@@ -33,6 +34,32 @@ export function LibraryScreen() {
   return (
     <div className="animate-fade-up mx-auto max-w-3xl">
       <PageHeader title="Library" />
+
+      <div className="mb-5 grid gap-3 sm:grid-cols-2">
+        <Link
+          href="/app/shayari"
+          className="flex min-h-15 items-center gap-3.5 rounded-[18px] bg-card px-4 py-3 transition-colors duration-150 hover:bg-card-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <Feather className="size-5 shrink-0 text-accent" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] font-semibold">My shayari</span>
+            <span className="block text-[13px] text-muted">Your poems and cards</span>
+          </span>
+          <ChevronRight className="size-5 text-faint" aria-hidden />
+        </Link>
+
+        <Link
+          href="/app/history"
+          className="flex min-h-15 items-center gap-3.5 rounded-[18px] bg-card px-4 py-3 transition-colors duration-150 hover:bg-card-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <History className="size-5 shrink-0 text-accent" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] font-semibold">History</span>
+            <span className="block text-[13px] text-muted">Prompts, results and archived</span>
+          </span>
+          <ChevronRight className="size-5 text-faint" aria-hidden />
+        </Link>
+      </div>
 
       <Segmented
         label="What to show"

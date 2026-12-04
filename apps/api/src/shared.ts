@@ -9,6 +9,12 @@
  * '@songmate/shared' instead and nothing else needs to change.
  */
 export type * from '@songmate/shared/src/types.ts';
+export type { Idea } from '@songmate/shared/src/ideas.ts';
+export * from '@songmate/shared/src/tools.ts';
+export * from '@songmate/shared/src/midi.ts';
 export * from '@songmate/shared/src/music.ts';
 export * from '@songmate/shared/src/scoring.ts';
-export { buildLines, draftSong, relayoutSong, mockSongs, MOODS, GENRES, LANGUAGES, RHYTHMS, INSTRUMENTS, GHAZAL_GENRES } from '@songmate/shared/src/mock.ts';
+export * from '@songmate/shared/src/shayari.ts';
+export * from '@songmate/shared/src/history.ts';
+export { syllableCount } from '@songmate/shared/src/words.ts';
+export { buildLines, newSong, relayoutSong, mockSongs, MOODS, GENRES, GENRE_GROUPS, LANGUAGES, RHYTHMS, INSTRUMENTS, GHAZAL_GENRES } from '@songmate/shared/src/mock.ts';

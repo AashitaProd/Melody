@@ -145,7 +145,7 @@ export function StudioShot() {
         </span>
       ))}
 
-      <figure className="relative w-full overflow-hidden rounded-[24px] bg-card" aria-label="SongMate sing studio, mid-take">
+      <figure className="relative w-full overflow-hidden rounded-[24px] bg-card" aria-label="Melody sing studio, mid-take">
         <div className="flex items-center justify-between gap-4 px-5 pt-5 pb-4 sm:px-6">
           <div className="min-w-0">
             <p className="truncate text-lg font-bold tracking-tight">Saath Chalein</p>

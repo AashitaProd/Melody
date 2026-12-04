@@ -10,6 +10,13 @@ import 'take_review_screen.dart';
 
 enum _Filter { all, duets, drafts }
 
+/// Empty-state title and message per filter (web LibraryScreen `EMPTY`).
+const _empty = {
+  _Filter.all: ('No songs yet', 'Songs you make or find will show up here.'),
+  _Filter.duets: ('No duets yet', 'Find a duet to sing, or make one.'),
+  _Filter.drafts: ('No drafts', "Songs you haven't finished show up here."),
+};
+
 /// Library tab: songs with filters, plus the takes history.
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key});
@@ -57,14 +64,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   const PageHeader(title: 'Library'),
                   SegmentedControl<bool>(
                     segments: [
-                      Segment(false, 'Songs', count: '${all.length}'),
-                      Segment(true, 'Takes', count: '${takes.length}'),
+                      // Counts only once the list is known (an empty list while loading isn't 0).
+                      Segment(false, 'Songs', count: store.songsRes.isReady || all.isNotEmpty ? '${all.length}' : null),
+                      Segment(true, 'Takes', count: store.takesRes.isReady || takes.isNotEmpty ? '${takes.length}' : null),
                     ],
                     selected: _takesTab,
                     onChanged: (v) => setState(() => _takesTab = v),
                   ),
                   const SizedBox(height: AppSpacing.lg),
-                  if (!_takesTab) ...[
+                  if (!_takesTab && all.isNotEmpty) ...[
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       clipBehavior: Clip.none,
@@ -104,20 +112,28 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 SliverToBoxAdapter(
                   child: EmptyState(
                     icon: _filter == _Filter.drafts ? Icons.edit_note_rounded : Icons.music_note_outlined,
-                    title: _filter == _Filter.drafts
-                        ? 'No drafts'
-                        : _filter == _Filter.duets
-                        ? 'No duets yet'
-                        : 'No songs yet',
-                    message: _filter == _Filter.drafts
-                        ? 'Every song is ready to sing.'
-                        : 'Turn a thought into a song in under a minute.',
-                    action: PrimaryButton(
-                      label: 'Create a song',
-                      icon: Icons.add_rounded,
-                      expand: false,
-                      height: 44,
-                      onPressed: () => store.setTab(AppTab.create),
+                    title: _empty[_filter]!.$1,
+                    message: _empty[_filter]!.$2,
+                    action: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: AppSpacing.sm,
+                      runSpacing: AppSpacing.sm,
+                      children: [
+                        PrimaryButton(
+                          label: 'Find a song',
+                          icon: Icons.search_rounded,
+                          expand: false,
+                          height: 44,
+                          onPressed: () => store.setTab(AppTab.search),
+                        ),
+                        GhostButton(
+                          label: 'Create a song',
+                          icon: Icons.add_rounded,
+                          expand: false,
+                          height: 44,
+                          onPressed: () => store.setTab(AppTab.create),
+                        ),
+                      ],
                     ),
                   ),
                 )
@@ -131,7 +147,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 ),
             ] else ...[
-              if (takes.isEmpty && store.takesRes.isPending)
+              if (takes.isEmpty && (store.takesRes.isPending || (all.isEmpty && store.songsRes.isPending)))
                 const SliverToBoxAdapter(child: LoadingView(compact: true))
               else if (takes.isEmpty && store.takesRes.hasError)
                 SliverToBoxAdapter(
@@ -160,7 +176,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       final t = takes[i];
                       return TakeRow(
                         take: t,
-                        songTitle: store.songById(t.songId)?.title ?? 'Deleted song',
+                        // Without the song list we can't tell a deleted song from an unknown one.
+                        songTitle:
+                            store.songById(t.songId)?.title ?? (store.songsRes.hasError ? 'Song' : 'Deleted song'),
                         onTap: () => pushPage(context, TakeReviewScreen(takeId: t.id)),
                       );
                     },

@@ -55,15 +55,16 @@ export function micErrorMessage(err: unknown): string {
   }
 }
 
-export async function openMicStream(): Promise<MediaStream> {
+/** `speech`: for talking, with the noise clean-up that singing can't have. */
+export async function openMicStream({ speech = false } = {}): Promise<MediaStream> {
   if (typeof window !== "undefined" && window.isSecureContext === false) throw new MicError("insecure");
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) throw new MicError("unsupported");
   return navigator.mediaDevices.getUserMedia({
     audio: {
       // Processing that's great for calls smears pitch, so turn it off for singing.
-      echoCancellation: false,
-      noiseSuppression: false,
-      autoGainControl: false,
+      echoCancellation: speech,
+      noiseSuppression: speech,
+      autoGainControl: speech,
     },
   });
 }

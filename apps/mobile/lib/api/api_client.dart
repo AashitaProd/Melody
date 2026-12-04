@@ -8,30 +8,41 @@ import 'package:http/http.dart' as http;
 import '../core/core.dart';
 import 'api_exception.dart';
 import 'api_models.dart';
+import 'tools_models.dart';
 import 'kv_store.dart';
 
 export 'api_exception.dart';
 export 'api_models.dart';
+export 'tools_models.dart';
+
+/// Style → mood → the URL of a short sung sample; styles and moods without one are left out.
+typedef StyleSamples = Map<Genre, Map<Mood, String>>;
 
 /// Typed client for the SongMate API (see apps/api/README.md).
 ///
 /// * JSON in, JSON out; every failure becomes an [ApiException].
-/// * Sends `Authorization: Bearer <token>` when signed in. Without a token
-///   the server uses a shared guest user.
-/// * The token is persisted in [KeyValueStore] under [tokenKey].
+/// * Sends `Authorization: Bearer <token>`: the account's when signed in,
+///   otherwise this device's own guest (made with POST /api/auth/guest on the
+///   first call, so nobody else sees what the guest makes). Without either
+///   (an older server, or too many new guests) the server uses a shared guest.
+/// * The tokens are persisted in [KeyValueStore] under [tokenKey] and [guestTokenKey].
 class ApiClient {
   ApiClient({
     required String baseUrl,
     http.Client? httpClient,
     KeyValueStore? storage,
     this.timeout = const Duration(seconds: 20),
-    this.aiTimeout = const Duration(seconds: 90),
+    this.aiTimeout = const Duration(seconds: 150),
     this.uploadTimeout = const Duration(minutes: 3),
+    this.deviceGuest = false,
   }) : baseUrl = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl,
        _http = httpClient ?? http.Client(),
        _storage = storage ?? MemoryKeyValueStore();
 
   static const tokenKey = 'songmate.authToken';
+
+  /// This device's guest, kept apart so signing out of an account goes back to it.
+  static const guestTokenKey = 'songmate.guestToken';
 
   final String baseUrl;
   final http.Client _http;
@@ -46,22 +57,66 @@ class ApiClient {
   /// Timeout for audio uploads (several MB on a phone connection).
   final Duration uploadTimeout;
 
+  /// Start a guest of this device's own (POST /api/auth/guest) before the first call without a token.
+  /// Off: calls without a token go to the server's shared guest (as tests expect).
+  final bool deviceGuest;
+
   String? _token;
+  String? _guestToken;
+  Future<void>? _guestStarting;
 
   /// Called when the server rejects the stored token (401 on a normal call).
   void Function()? onSessionExpired;
 
+  /// The token sent with requests: the account's, or this device's guest.
   String? get token => _token;
-  bool get hasToken => _token != null;
 
-  /// Loads the persisted token. Call once before the first request.
+  /// Signed in to an account (not this device's guest).
+  bool get hasToken => _token != null && _token != _guestToken;
+
+  /// This device's guest token, once there is one.
+  String? get guestToken => _guestToken;
+
+  /// Loads the persisted tokens. Call once before the first request.
   Future<void> init() async {
-    _token = await _storage.get(tokenKey);
+    _guestToken = await _storage.get(guestTokenKey);
+    _token = await _storage.get(tokenKey) ?? _guestToken;
   }
 
   Future<void> setToken(String? token) async {
     _token = token;
-    await _storage.set(tokenKey, token);
+    await _storage.set(tokenKey, token == _guestToken ? null : token);
+  }
+
+  Future<void> _setGuestToken(String? token) async {
+    _guestToken = token;
+    await _storage.set(guestTokenKey, token);
+  }
+
+  /// Makes sure there is a session: this device's guest again, or a new guest the first time.
+  /// When the server can't make one (an older server, too many new guests, offline), the call
+  /// goes without a token and the server answers as its shared guest.
+  Future<void> _ensureSession() async {
+    if (_token != null || !deviceGuest) return;
+    if (_guestToken != null) {
+      _token = _guestToken;
+      return;
+    }
+    final starting = _guestStarting ??= () async {
+      try {
+        final j = await _send('POST', '/api/auth/guest', session: false);
+        final r = _parse(j, (j) => AuthResult.fromJson(_map(j)));
+        await _setGuestToken(r.token);
+        _token ??= r.token;
+      } on ApiException {
+        // No guest of our own this time: the shared guest, and another try on the next call.
+      }
+    }();
+    try {
+      await starting;
+    } finally {
+      if (identical(_guestStarting, starting)) _guestStarting = null;
+    }
   }
 
   void close() => _http.close();
@@ -97,11 +152,13 @@ class ApiClient {
     Duration? timeout,
     ({Uint8List bytes, String contentType})? raw,
     Map<String, String>? headers,
+    bool session = true,
   }) async {
+    if (session) await _ensureSession();
     final req = http.Request(method, uri(path, query));
     req.headers['Accept'] = 'application/json';
     if (headers != null) req.headers.addAll(headers);
-    final token = _token;
+    final token = session ? _token : null;
     if (token != null) req.headers['Authorization'] = 'Bearer $token';
     if (raw != null) {
       // Set bodyBytes first: it would otherwise add `; charset=…` to the type.
@@ -140,8 +197,9 @@ class ApiClient {
     }
     final err = parseError(res.statusCode, text, res.headers['retry-after']);
     if (err.isUnauthorized && token != null && err.code != 'invalid_credentials') {
-      // The stored session is no longer valid: continue as a guest.
-      await setToken(null);
+      // The stored session is no longer valid: continue as this device's guest (a new one if that was it).
+      if (token == _guestToken) await _setGuestToken(null);
+      if (_token == token) await setToken(null);
       onSessionExpired?.call();
     }
     throw err;
@@ -174,7 +232,7 @@ class ApiClient {
   static String _fallbackMessage(int status) => switch (status) {
     401 => 'Please sign in again.',
     404 => 'Not found.',
-    >= 500 => 'The SongMate server had a problem. Please try again.',
+    >= 500 => 'The Melody server had a problem. Please try again.',
     _ => 'Something went wrong (HTTP $status).',
   };
 
@@ -203,12 +261,17 @@ class ApiClient {
   // ---------------------------------------------------------------- auth
 
   Future<AuthResult> signup({required String email, required String password, String? displayName}) async {
+    await _ensureSession();
+    final sentAs = _token;
     final j = await _send('POST', '/api/auth/signup', body: {
       'email': email,
       'password': password,
       if (displayName != null && displayName.trim().isNotEmpty) 'displayName': displayName.trim(),
     });
     final r = _parse(j, (j) => AuthResult.fromJson(_map(j)));
+    // Sent with this device's guest token, the guest became the account (keeping what it made):
+    // that guest session is gone, and the next sign-out starts a new guest.
+    if (_guestToken != null && sentAs == _guestToken) await _setGuestToken(null);
     await setToken(r.token);
     return r;
   }
@@ -220,14 +283,14 @@ class ApiClient {
     return r;
   }
 
-  /// Ends the session on the server (best effort) and forgets the token.
+  /// Ends the account's session on the server (best effort) and goes back to this device's guest.
   Future<void> logout() async {
     try {
-      if (_token != null) await _send('POST', '/api/auth/logout');
+      if (hasToken) await _send('POST', '/api/auth/logout');
     } on ApiException {
       // Signing out locally is what matters.
     } finally {
-      await setToken(null);
+      await setToken(_guestToken);
     }
   }
 
@@ -235,7 +298,82 @@ class ApiClient {
 
   // ---------------------------------------------------------------- songs
 
-  Future<List<Song>> listSongs() async => _parse(await _send('GET', '/api/songs'), (j) => _list(j, Song.fromJson));
+  Future<List<Song>> listSongs({SongArchiveFilter archived = SongArchiveFilter.exclude}) async => _parse(
+    await _send('GET', '/api/songs', query: archived == SongArchiveFilter.exclude ? null : {'archived': archived.name}),
+    (j) => _list(j, Song.fromJson),
+  );
+
+  /// `GET /api/songs?archived=only`. Keeps only songs marked `archived`, so an
+  /// older server (which ignores the filter) gives an empty list.
+  Future<List<Song>> archivedSongs() async => _parse(
+    await _send('GET', '/api/songs', query: {'archived': SongArchiveFilter.only.name}),
+    (j) => [
+      for (final s in j as List)
+        if (s is Map<String, dynamic> && s['archived'] == true) Song.fromJson(s),
+    ],
+  );
+
+  /// `PUT /api/songs/:id/archive`: hides the song from the library (or brings it back).
+  Future<Song> archiveSong(String id, {bool archived = true}) async => _parse(
+    await _send('PUT', '/api/songs/${Uri.encodeComponent(id)}/archive', body: {'archived': archived}),
+    (j) => Song.fromJson(_map(j)),
+  );
+
+  /// The song's saved picture design (`picture` on the song), or null when
+  /// there is none (or the server is older and doesn't keep one).
+  Future<Map<String, dynamic>?> songPicture(String id) async {
+    final j = await _send('GET', '/api/songs/${Uri.encodeComponent(id)}');
+    final p = j is Map ? j['picture'] : null;
+    return p is Map ? p.cast<String, dynamic>() : null;
+  }
+
+  /// `PUT /api/songs/:id/picture`: saves the picture's design (never the photo; at most 16 KB).
+  Future<Song> saveSongPicture(String id, Map<String, dynamic>? picture) async => _parse(
+    await _send('PUT', '/api/songs/${Uri.encodeComponent(id)}/picture', body: {'picture': picture}),
+    (j) => Song.fromJson(_map(j)),
+  );
+
+  // ---------------------------------------------------------------- history
+
+  /// How many generations one `GET /api/history` page holds.
+  static const historyPageSize = 100;
+
+  /// `GET /api/history`: generations, newest first. [kind] is `'lyrics'` or
+  /// `'shayari'` (null: both); [before] is the last `createdAt` seen, for the
+  /// next page. 403 `sign_in_required` for the shared guest.
+  Future<List<Generation>> history({String? kind, SongArchiveFilter archived = SongArchiveFilter.exclude, String? before}) async =>
+      _parse(
+        await _send(
+          'GET',
+          '/api/history',
+          query: {
+            'kind': ?kind,
+            if (archived != SongArchiveFilter.exclude) 'archived': archived.name,
+            'before': ?before,
+          },
+        ),
+        (j) {
+          final list = j is Map ? j['generations'] : j;
+          return _list(list, Generation.fromJson);
+        },
+      );
+
+  /// `PUT /api/history/:id/archive`.
+  Future<void> archiveGeneration(String id, {bool archived = true}) =>
+      _send('PUT', '/api/history/${Uri.encodeComponent(id)}/archive', body: {'archived': archived});
+
+  /// `GET /api/style-samples`: short sung samples to listen to while choosing
+  /// a style. Styles and moods this app doesn't know are left out.
+  Future<StyleSamples> styleSamples() async => _parse(await _send('GET', '/api/style-samples'), (j) {
+    final genres = Genre.values.asNameMap();
+    final moods = Mood.values.asNameMap();
+    return {
+      for (final g in _map(_map(j)['samples']).entries)
+        ?genres[g.key]: {
+          for (final m in _map(g.value).entries) ?moods[m.key]: resolveMediaUrl(m.value as String),
+        },
+    };
+  });
 
   Future<Song> getSong(String id) async =>
       _parse(await _send('GET', '/api/songs/${Uri.encodeComponent(id)}'), (j) => Song.fromJson(_map(j)));
@@ -522,6 +660,143 @@ class ApiClient {
     await _send('PATCH', '/api/exercises/${Uri.encodeComponent(id)}', body: {'done': done}),
     (j) => Exercise.fromJson(_map(j)),
   );
+
+  // ---------------------------------------------------------------- billing
+
+  Future<BillingInfo> billing() async =>
+      _parse(await _send('GET', '/api/billing'), (j) => BillingInfo.fromJson(_map(j)));
+
+  // ---------------------------------------------------------------- speech
+
+  /// Speech (raw audio body) to text, in the language that was spoken.
+  /// Nothing is stored. 503 when the server has no transcriber.
+  Future<String> transcribe(Uint8List audio, {required String contentType}) async => _parse(
+    await _send('POST', '/api/transcribe', raw: (bytes: audio, contentType: contentType), timeout: aiTimeout),
+    (j) => (_map(j)['text'] as String?)?.trim() ?? '',
+  );
+
+  // ---------------------------------------------------------------- ideas
+  // Signed-in users only: 403 `sign_in_required` for guests.
+
+  Future<List<Idea>> listIdeas() async => _parse(await _send('GET', '/api/ideas'), (j) => _list(j, Idea.fromJson));
+
+  /// 409 `idea_changed` when the server has another version than [baseUpdatedAt].
+  Future<Idea> saveIdea(
+    String id, {
+    required Map<String, dynamic> form,
+    required String? songId,
+    required String createdAt,
+    required String updatedAt,
+    required String? baseUpdatedAt,
+  }) async => _parse(
+    await _send(
+      'PUT',
+      '/api/ideas/${Uri.encodeComponent(id)}',
+      body: {
+        'form': form,
+        'songId': songId,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
+        'baseUpdatedAt': baseUpdatedAt,
+      },
+    ),
+    (j) => Idea.fromJson(_map(j)),
+  );
+
+  Future<void> deleteIdea(String id) => _send('DELETE', '/api/ideas/${Uri.encodeComponent(id)}');
+
+  // ---------------------------------------------------------------- tools
+  // Runs work in the background: poll [getToolRun] or use [watchToolRun].
+
+  static String _outputPath(String runId, String output) =>
+      '/api/tools/runs/${Uri.encodeComponent(runId)}/outputs/${Uri.encodeComponent(output)}';
+
+  Future<ToolsInfo> toolsInfo() async =>
+      _parse(await _send('GET', '/api/tools'), (j) => ToolsInfo.fromJson(_map(j), resolveMediaUrl));
+
+  /// A recording to work on (raw audio body). 403 `sign_in_required` for guests.
+  Future<ToolUpload> uploadToolAudio(Uint8List audio, {required String name, required String contentType}) async =>
+      _parse(
+        await _send(
+          'POST',
+          '/api/tools/uploads',
+          query: {'name': name},
+          raw: (bytes: audio, contentType: contentType),
+          timeout: const Duration(minutes: 6),
+        ),
+        (j) => ToolUpload.fromJson(_map(j)),
+      );
+
+  Future<List<ToolRun>> listToolRuns() async => _parse(
+    await _send('GET', '/api/tools/runs'),
+    (j) => _list(_map(j)['runs'], ToolRun.fromJson),
+  );
+
+  Future<ToolRun> getToolRun(String id) async =>
+      _parse(await _send('GET', '/api/tools/runs/${Uri.encodeComponent(id)}'), (j) => ToolRun.fromJson(_map(j)));
+
+  Future<ToolRun> startTool(ToolId tool, ToolSource source, Map<String, dynamic> params) async => _parse(
+    await _send('POST', '/api/tools/runs', body: {'tool': tool.name, 'source': source.toJson(), 'params': params}),
+    (j) => ToolRun.fromJson(_map(j)),
+  );
+
+  Future<void> deleteToolRun(String id) => _send('DELETE', '/api/tools/runs/${Uri.encodeComponent(id)}');
+
+  /// Polls a run every [interval] and emits it until it is done or failed.
+  Stream<ToolRun> watchToolRun(
+    String id, {
+    Duration interval = const Duration(milliseconds: 1500),
+    int maxNetworkErrors = 5,
+  }) async* {
+    var errors = 0;
+    while (true) {
+      ToolRun? run;
+      try {
+        run = await getToolRun(id);
+        errors = 0;
+      } on ApiException catch (e) {
+        if (!e.isUnreachable || ++errors > maxNetworkErrors) rethrow;
+      }
+      if (run != null) {
+        yield run;
+        if (run.status.finished) return;
+      }
+      await Future<void>.delayed(interval);
+    }
+  }
+
+  /// A result as a file; without a [format], as it is stored.
+  Future<Uint8List> downloadToolOutput(String runId, String output, {AudioFormat? format}) => getBytes(
+    '${_outputPath(runId, output)}/download',
+    query: format == null ? null : {'format': format.name},
+  );
+
+  Future<MidiData> getToolNotes(String runId, String output) async =>
+      _parse(await _send('GET', '${_outputPath(runId, output)}/notes'), (j) => MidiData.fromJson(_map(j)));
+
+  Future<ToolRun> saveToolNotes(String runId, String output, MidiData data) async => _parse(
+    await _send('PUT', '${_outputPath(runId, output)}/notes', body: data.toJson()),
+    (j) => ToolRun.fromJson(_map(j)),
+  );
+
+  /// Raw bytes of an authenticated GET (downloads). Errors as [_send].
+  Future<Uint8List> getBytes(String path, {Map<String, String>? query}) async {
+    await _ensureSession();
+    final req = http.Request('GET', uri(path, query));
+    final token = _token;
+    if (token != null) req.headers['Authorization'] = 'Bearer $token';
+    http.Response res;
+    try {
+      final streamed = await _http.send(req).timeout(uploadTimeout);
+      res = await http.Response.fromStream(streamed).timeout(uploadTimeout);
+    } on TimeoutException {
+      throw const ApiException.unreachable(code: ApiException.timeoutError);
+    } catch (_) {
+      throw const ApiException.unreachable();
+    }
+    if (res.statusCode >= 200 && res.statusCode < 300) return res.bodyBytes;
+    throw parseError(res.statusCode, utf8.decode(res.bodyBytes, allowMalformed: true), res.headers['retry-after']);
+  }
 }
 
 final _rng = Random.secure();

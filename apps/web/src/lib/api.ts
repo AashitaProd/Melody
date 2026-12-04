@@ -2,23 +2,38 @@
  * Typed client for the SongMate API (apps/api). One place for the base URL, the bearer
  * token, JSON handling and the `{ error: { code, message, details? } }` error shape.
  *
- * Every call runs in the browser: the token lives in localStorage, and with no token the
- * server falls back to its shared guest user, so the app works without signing in.
+ * Every call runs in the browser: the token lives in localStorage. Without an account this
+ * browser gets a guest of its own (POST /api/auth/guest) on its first call, so the app works
+ * without signing in and nobody else sees what the guest makes.
  */
 import type {
   CatalogHit,
   CatalogImportResult,
   CreateSongInput,
   Exercise,
+  Generation,
+  Genre,
+  Idea,
+  MidiData,
+  Mood,
   PitchSample,
   ProgressPoint,
+  SaveShayariInput,
   SectionKind,
+  Shayari,
+  ShayariText,
   SingChoice,
   Song,
-  SongLyrics,
   SuggestLyricsInput,
   SuggestLyricsResult,
+  SuggestShayariInput,
+  SuggestShayariResult,
   Take,
+  ToolId,
+  ToolRun,
+  ToolSource,
+  ToolStatus,
+  ToolUpload,
   VoiceProfile,
   VoiceType,
 } from "@songmate/shared";
@@ -52,7 +67,7 @@ export class ApiError extends Error {
   }
 }
 
-export const UNREACHABLE_MESSAGE = "Can't reach the SongMate server. Check your connection and try again.";
+export const UNREACHABLE_MESSAGE = "Can't reach the Melody server. Check your connection and try again.";
 
 /** A user-facing sentence for any error thrown by the client (or anything else). */
 export function errorMessage(err: unknown): string {
@@ -124,9 +139,61 @@ export function subscribeToken(listener: () => void) {
   };
 }
 
+// ---------- this browser's guest ----------
+
+/** This browser's guest session, kept apart so signing out of an account goes back to it. */
+const GUEST_KEY = "songmate:guest";
+let guestMemory: string | null = null;
+
+export function getGuestToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(GUEST_KEY);
+  } catch {
+    return guestMemory;
+  }
+}
+
+export function setGuestToken(token: string | null) {
+  guestMemory = token;
+  try {
+    if (token) window.localStorage.setItem(GUEST_KEY, token);
+    else window.localStorage.removeItem(GUEST_KEY);
+  } catch {
+    // Private mode / blocked storage: this tab only.
+  }
+}
+
+/** The token when it is an account's (not this browser's guest): what account-only features go by. */
+export function accountToken(): string | null {
+  const token = getToken();
+  return token && token !== getGuestToken() ? token : null;
+}
+
+let guestStarting: Promise<void> | null = null;
+
+/** Makes sure there is a session: this browser's guest again, or a new guest the first time. */
+function ensureSession(): Promise<void> {
+  if (getToken()) return Promise.resolve();
+  const guest = getGuestToken();
+  if (guest) {
+    setToken(guest);
+    return Promise.resolve();
+  }
+  guestStarting ??= request<AuthResponse>("POST", "/api/auth/guest", undefined, { auth: false })
+    .then((r) => {
+      setGuestToken(r.token);
+      if (!getToken()) setToken(r.token);
+    })
+    .finally(() => {
+      guestStarting = null;
+    });
+  return guestStarting;
+}
+
 /** Called when a request with a token gets 401 (expired / revoked session). Set by the session module. */
-let onUnauthorized: (() => void) | null = null;
-export function setUnauthorizedHandler(fn: (() => void) | null) {
+let onUnauthorized: ((token: string) => void) | null = null;
+export function setUnauthorizedHandler(fn: ((token: string) => void) | null) {
   onUnauthorized = fn;
 }
 
@@ -148,12 +215,15 @@ const FALLBACK_MESSAGE: Record<number, string> = {
   503: "The server is busy right now. Please try again shortly.",
 };
 
-async function request<T>(
-  method: Method,
-  path: string,
-  body?: unknown,
-  opts: { signal?: AbortSignal; auth?: boolean; headers?: Record<string, string> } = {},
-): Promise<T> {
+interface RequestOptions {
+  signal?: AbortSignal;
+  auth?: boolean;
+  headers?: Record<string, string>;
+}
+
+/** Sends a request; throws an ApiError unless the answer is a good one. */
+async function send(method: Method, path: string, body?: unknown, opts: RequestOptions = {}): Promise<Response> {
+  if (opts.auth !== false) await ensureSession();
   const token = opts.auth === false ? null : getToken();
   const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
   // A Blob (take audio) goes up as the raw body with its own type; everything else is JSON.
@@ -175,8 +245,11 @@ async function request<T>(
     throw new ApiError(0, "network_error", UNREACHABLE_MESSAGE);
   }
 
-  if (res.status === 204) return undefined as T;
+  if (!res.ok) throw await failure(res, token);
+  return res;
+}
 
+async function readJson(res: Response): Promise<unknown> {
   let data: unknown = null;
   const text = await res.text().catch(() => "");
   if (text) {
@@ -187,17 +260,23 @@ async function request<T>(
     }
   }
 
-  if (!res.ok) {
-    const e = (data as { error?: { code?: unknown; message?: unknown; details?: unknown } } | null)?.error;
-    const code = typeof e?.code === "string" ? e.code : `http_${res.status}`;
-    const message = typeof e?.message === "string" && e.message ? e.message : (FALLBACK_MESSAGE[res.status] ?? "Something went wrong. Please try again.");
-    const details = Array.isArray(e?.details) ? (e.details as ApiErrorDetail[]) : undefined;
-    const ra = res.headers.get("Retry-After");
-    const retryAfterSec = ra && /^\d+$/.test(ra.trim()) ? Number(ra) : undefined;
-    if (res.status === 401 && token && onUnauthorized) onUnauthorized();
-    throw new ApiError(res.status, code, message, details, retryAfterSec);
-  }
-  return data as T;
+  return data;
+}
+
+async function failure(res: Response, token: string | null): Promise<ApiError> {
+  const e = ((await readJson(res)) as { error?: { code?: unknown; message?: unknown; details?: unknown } } | null)?.error;
+  const code = typeof e?.code === "string" ? e.code : `http_${res.status}`;
+  const message = typeof e?.message === "string" && e.message ? e.message : (FALLBACK_MESSAGE[res.status] ?? "Something went wrong. Please try again.");
+  const details = Array.isArray(e?.details) ? (e.details as ApiErrorDetail[]) : undefined;
+  const ra = res.headers.get("Retry-After");
+  const retryAfterSec = ra && /^\d+$/.test(ra.trim()) ? Number(ra) : undefined;
+  if (res.status === 401 && token && onUnauthorized) onUnauthorized(token);
+  return new ApiError(res.status, code, message, details, retryAfterSec);
+}
+
+async function request<T>(method: Method, path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
+  const res = await send(method, path, body, opts);
+  return (res.status === 204 ? undefined : await readJson(res)) as T;
 }
 
 // ---------- types not in @songmate/shared ----------
@@ -296,19 +375,59 @@ export interface CreateTakeInput {
   audioUrl?: string;
 }
 
+/** Style → mood → the URL of a short sung sample. Styles and moods without one are left out. */
+export type StyleSamples = Partial<Record<Genre, Partial<Record<Mood, string>>>>;
+
 export type SongUpdate = Partial<Pick<Song, "title" | "key" | "bpm" | "mood" | "genre" | "language" | "isDuet" | "coverGradient">> & {
   lines?: { section: SectionKind; text: string; part: Song["lines"][number]["part"] }[];
 };
 
+/** PUT /api/ideas/:id. `baseUpdatedAt`: the version last synced, null when the server never had the idea. */
+export type SaveIdeaInput = Omit<Idea, "id"> & { baseUpdatedAt: string | null };
+
 export type VoiceProfileInput = Omit<VoiceProfile, "userId" | "updatedAt"> & Partial<Pick<VoiceProfile, "userId" | "updatedAt">>;
 
+/** An AI singer to choose from. */
+export interface AiVoiceChoice {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+}
+
+export interface ToolsInfo {
+  tools: ToolStatus[];
+  voices: AiVoiceChoice[];
+  /** Whether stems can be split in 4 parts. */
+  fourStems: boolean;
+}
+
+export type AudioFormat = "mp3" | "wav" | "flac";
+
+/** Lists that hide archived items unless asked: `include` = everything, `only` = just the archived. */
+export type ArchivedFilter = "include" | "only";
+
+/** GET /api/history: what was asked of the AI and what it gave, newest first (100 a page). */
+export interface HistoryQuery {
+  kind?: Generation["kind"];
+  archived?: ArchivedFilter;
+  /** `createdAt` of the last generation already shown: the next page starts after it. */
+  before?: string;
+}
+
 const enc = encodeURIComponent;
+const outputPath = (runId: string, output: string) => `/api/tools/runs/${enc(runId)}/outputs/${enc(output)}`;
 
 // ---------- endpoints ----------
 
 export const api = {
   // auth
-  signup: (input: { email: string; password: string; displayName?: string }) => request<AuthResponse>("POST", "/api/auth/signup", input, { auth: false }),
+  /** As this browser's guest: the guest becomes the account, keeping what it made. */
+  signup: async (input: { email: string; password: string; displayName?: string }) => {
+    const r = await request<AuthResponse>("POST", "/api/auth/signup", input);
+    setGuestToken(null); // the server ended the guest's session: it is the account now
+    return r;
+  },
   login: (input: { email: string; password: string }) => request<AuthResponse>("POST", "/api/auth/login", input, { auth: false }),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<MeResponse>("GET", "/api/me"),
@@ -320,17 +439,29 @@ export const api = {
   importCatalogSong: (videoId: string) => request<CatalogImportResult>("POST", "/api/catalog/songs", { videoId }),
 
   // songs
-  /** 4–5 lyric suggestions for a thought (free: only creating the song costs a credit). */
-  suggestLyrics: (input: SuggestLyricsInput, signal?: AbortSignal): Promise<SongLyrics[]> =>
-    request<SuggestLyricsResult>("POST", "/api/songs/suggest", input, { signal }).then((r) => r.suggestions),
-  listSongs: () => request<Song[]>("GET", "/api/songs"),
+  /** 2–5 lyric suggestions for a thought (free: only creating the song costs a credit). */
+  suggestLyrics: (input: SuggestLyricsInput, signal?: AbortSignal): Promise<SuggestLyricsResult> =>
+    request<SuggestLyricsResult>("POST", "/api/songs/suggest", input, { signal }),
+  /** Speech (raw audio body) to text, in the language that was spoken. `script`: how Hindi / Urdu is written (default Devanagari). Nothing is stored. */
+  transcribe: (audio: Blob, signal?: AbortSignal, script?: "devanagari" | "urdu" | "auto"): Promise<string> =>
+    request<{ text: string }>("POST", `/api/transcribe${script ? `?script=${script}` : ""}`, audio, { signal }).then((r) => r.text),
+  /** Samples to listen to while choosing a style. The server sends paths on itself. */
+  styleSamples: () =>
+    request<{ samples: StyleSamples }>("GET", "/api/style-samples").then((r) => {
+      const out: StyleSamples = {};
+      for (const [genre, moods] of Object.entries(r.samples) as [Genre, Partial<Record<Mood, string>>][])
+        out[genre] = Object.fromEntries(Object.entries(moods).map(([mood, path]) => [mood, new URL(path, `${API_URL}/`).href]));
+      return out;
+    }),
+  /** Archived songs are left out unless `archived` says otherwise. */
+  listSongs: (archived?: ArchivedFilter) => request<Song[]>("GET", archived ? `/api/songs?archived=${archived}` : "/api/songs"),
   getSong: (id: string) => request<Song>("GET", `/api/songs/${enc(id)}`),
   /**
    * Creates a song (spends 1 credit on the free plan; 402 `out_of_credits` when none are left).
    * Sent with an Idempotency-Key so a retry can't create or pay for a second song: pass the same key
    * when the user retries the same request. A dropped connection is retried once here with the same key.
    */
-  draftSong: async (input: CreateSongInput & { voiceProfile?: VoiceProfile }, opts: { idempotencyKey?: string; signal?: AbortSignal } = {}) => {
+  draftSong: async (input: CreateSongInput & { voiceProfile?: VoiceProfile; generationId?: string }, opts: { idempotencyKey?: string; signal?: AbortSignal } = {}) => {
     const key = opts.idempotencyKey ?? newIdempotencyKey();
     const send = () => request<Song>("POST", "/api/songs/draft", input, { signal: opts.signal, headers: { "Idempotency-Key": key } });
     try {
@@ -342,6 +473,10 @@ export const api = {
   },
   updateSong: (id: string, patch: SongUpdate) => request<Song>("PUT", `/api/songs/${enc(id)}`, patch),
   deleteSong: (id: string) => request<void>("DELETE", `/api/songs/${enc(id)}`),
+  /** Hides the song from the lists (or brings it back). Nothing is deleted. */
+  archiveSong: (id: string, archived: boolean) => request<Song>("PUT", `/api/songs/${enc(id)}/archive`, { archived }),
+  /** The lyric picture's design (the web app's own shape; the server only keeps it). null clears it. */
+  saveSongPicture: (id: string, picture: Record<string, unknown> | null) => request<Song>("PUT", `/api/songs/${enc(id)}/picture`, { picture }),
   regenerateSection: (id: string, section: SectionKind, instruction?: string) =>
     request<Song>("POST", `/api/songs/${enc(id)}/regenerate-section`, instruction ? { section, instruction } : { section }),
   generate: (id: string) => request<GenerateResponse>("POST", `/api/songs/${enc(id)}/generate`),
@@ -349,6 +484,37 @@ export const api = {
   audioVariant: (id: string, transpose: number, tempo: number, signal?: AbortSignal) =>
     request<AudioVariant>("POST", `/api/songs/${enc(id)}/audio/variant`, { transpose, tempo }, { signal }),
   getJob: (jobId: string, signal?: AbortSignal) => request<JobView>("GET", `/api/jobs/${enc(jobId)}`, undefined, { signal }),
+
+  // ideas (signed-in users only: 403 `sign_in_required`)
+  listIdeas: () => request<Idea[]>("GET", "/api/ideas"),
+  /** 409 `idea_changed` when the server has another version than `baseUpdatedAt`. */
+  saveIdea: (id: string, input: SaveIdeaInput) => request<Idea>("PUT", `/api/ideas/${enc(id)}`, input),
+  deleteIdea: (id: string) => request<void>("DELETE", `/api/ideas/${enc(id)}`),
+
+  // shayari (saving needs a guest of this browser or an account: 403 `sign_in_required` for the old shared guest)
+  /** Takes on a thought (3 unless `count` says otherwise). Nothing is stored. */
+  suggestShayari: (input: SuggestShayariInput, signal?: AbortSignal): Promise<ShayariText[]> =>
+    request<SuggestShayariResult>("POST", "/api/shayari/suggest", input, { signal }).then((r) => r.suggestions),
+  /** Archived shayari are left out unless `archived` says otherwise. */
+  listShayari: (archived?: ArchivedFilter) => request<Shayari[]>("GET", archived ? `/api/shayari?archived=${archived}` : "/api/shayari"),
+  getShayari: (id: string) => request<Shayari>("GET", `/api/shayari/${enc(id)}`),
+  /** Creates or replaces the whole shayari; the id is made here (a UUID). 413 `design_too_large` over 16 KB of design. */
+  saveShayari: (id: string, input: SaveShayariInput) => request<Shayari>("PUT", `/api/shayari/${enc(id)}`, input),
+  deleteShayari: (id: string) => request<void>("DELETE", `/api/shayari/${enc(id)}`),
+  /** Hides the shayari from the lists (or brings it back). Nothing is deleted. */
+  archiveShayari: (id: string, archived: boolean) => request<Shayari>("PUT", `/api/shayari/${enc(id)}/archive`, { archived }),
+
+  // history: every suggestion asked for (lyrics and shayari), with what came back
+  /** Newest first, 100 a page; archived ones only with `archived`. 403 `sign_in_required` for the old shared guest. */
+  listHistory: (q: HistoryQuery = {}) => {
+    const params = new URLSearchParams();
+    if (q.kind) params.set("kind", q.kind);
+    if (q.archived) params.set("archived", q.archived);
+    if (q.before) params.set("before", q.before);
+    const qs = params.toString();
+    return request<{ generations: Generation[] }>("GET", `/api/history${qs ? `?${qs}` : ""}`).then((r) => r.generations);
+  },
+  archiveGeneration: (id: string, archived: boolean) => request<Generation>("PUT", `/api/history/${enc(id)}/archive`, { archived }),
 
   // voice
   analyzeVoice: (samples: PitchSample[]) => request<VoiceAnalysis>("POST", "/api/voice/analyze", { samples }),
@@ -366,6 +532,21 @@ export const api = {
   getTake: (id: string) => request<Take>("GET", `/api/takes/${enc(id)}`),
   /** Raw audio body (e.g. a MediaRecorder blob, audio/webm). Returns the take with its new `audioUrl`. */
   uploadTakeAudio: (id: string, audio: Blob) => request<Take>("PUT", `/api/takes/${enc(id)}/audio`, audio),
+
+  // studio tools (runs work in the background: poll `getToolRun`)
+  toolsInfo: () =>
+    request<ToolsInfo>("GET", "/api/tools").then((r) => ({ ...r, voices: r.voices.map((v) => ({ ...v, url: new URL(v.url, `${API_URL}/`).href })) })),
+  /** A recording to work on (raw audio body). 403 `sign_in_required` for guests. */
+  uploadToolAudio: (audio: Blob, name: string) => request<ToolUpload>("POST", `/api/tools/uploads?name=${enc(name)}`, audio),
+  listToolRuns: () => request<{ runs: ToolRun[] }>("GET", "/api/tools/runs").then((r) => r.runs),
+  getToolRun: (id: string) => request<ToolRun>("GET", `/api/tools/runs/${enc(id)}`),
+  startTool: (tool: ToolId, source: ToolSource, params: Record<string, unknown>) => request<ToolRun>("POST", "/api/tools/runs", { tool, source, params }),
+  deleteToolRun: (id: string) => request<void>("DELETE", `/api/tools/runs/${enc(id)}`),
+  /** A result as a file; without a format, as it is stored. */
+  downloadToolOutput: (runId: string, output: string, format?: AudioFormat): Promise<Blob> =>
+    send("GET", `${outputPath(runId, output)}/download${format ? `?format=${format}` : ""}`).then((r) => r.blob()),
+  getToolNotes: (runId: string, output: string) => request<MidiData>("GET", `${outputPath(runId, output)}/notes`),
+  saveToolNotes: (runId: string, output: string, data: MidiData) => request<ToolRun>("PUT", `${outputPath(runId, output)}/notes`, data),
 
   // coach + progress
   getPlan: (refresh = false) => request<Exercise[]>("GET", refresh ? "/api/coach/plan?refresh=1" : "/api/coach/plan"),

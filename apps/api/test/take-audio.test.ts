@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BASE, draftInput, makeApp, profile } from './helpers.ts';
-import { GUEST_USER_ID } from '../src/repo.ts';
+import { BASE, deviceGuest, draftInput, makeApp, profile } from './helpers.ts';
 
 async function setup(opts: { maxAudioBytes?: number } = {}) {
   const ctx = makeApp(opts);
@@ -96,22 +95,32 @@ test('JSON routes keep the 5 MB limit; deleting a song removes its take audio', 
 
 // ---------- voice-test consent recording (PUT/POST /api/profile/voice/consent-audio) ----------
 
+/** As a device guest; `anon` calls without its token (the shared guest, or signing up someone else). */
 async function consentSetup(opts: { maxAudioBytes?: number; withProfile?: boolean } = {}) {
   const ctx = makeApp(opts);
-  if (opts.withProfile !== false) assert.equal((await ctx.call('PUT', '/api/profile/voice', profile)).status, 200);
+  const guest = await deviceGuest(ctx);
+  if (opts.withProfile !== false) assert.equal((await guest.call('PUT', '/api/profile/voice', profile)).status, 200);
   const upload = (body: BodyInit, contentType?: string, method = 'PUT', headers: Record<string, string> = {}) =>
-    ctx.app.request('/api/profile/voice/consent-audio', { method, body, headers: { ...(contentType ? { 'Content-Type': contentType } : {}), ...headers } });
-  return { ...ctx, upload };
+    ctx.app.request('/api/profile/voice/consent-audio', { method, body, headers: { ...(contentType ? { 'Content-Type': contentType } : {}), ...guest.headers, ...headers } });
+  return { ...ctx, anon: ctx.call, call: guest.call, guestId: guest.id, upload };
 }
 
+test('consent audio: the shared guest (no token) cannot store a voice recording', async () => {
+  const { anon, app } = await consentSetup();
+  assert.equal((await anon('PUT', '/api/profile/voice', profile)).status, 200);
+  const res = await app.request('/api/profile/voice/consent-audio', { method: 'PUT', body: audio, headers: { 'Content-Type': 'audio/wav' } });
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).error.code, 'sign_in_required');
+});
+
 test('consent audio: upload sets consentAudioUrl on the profile and the media route serves it', async () => {
-  const { upload, call, app, storage } = await consentSetup();
+  const { upload, call, app, storage, guestId } = await consentSetup();
   const res = await upload(audio, 'audio/wav');
   assert.equal(res.status, 200);
   const saved = await res.json();
-  assert.equal(saved.userId, GUEST_USER_ID);
+  assert.equal(saved.userId, guestId);
   assert.equal(saved.voiceType, profile.voiceType);
-  assert.match(saved.consentAudioUrl, new RegExp(`^${BASE}/api/media/consent/${GUEST_USER_ID}-[a-z0-9]+\\.wav$`));
+  assert.match(saved.consentAudioUrl, new RegExp(`^${BASE}/api/media/consent/${guestId}-[a-z0-9]+\\.wav$`));
   assert.equal((await call('GET', '/api/me')).json.voiceProfile.consentAudioUrl, saved.consentAudioUrl);
   assert.equal(storage.objects.size, 1);
 
@@ -186,7 +195,7 @@ test('consent audio: deleting the voice profile deletes the recording', async ()
 });
 
 test("consent audio: another user's URL sent in a profile is never deleted", async () => {
-  const { upload, call, storage } = await consentSetup();
+  const { upload, anon: call, storage } = await consentSetup();
   const guest = await (await upload(audio, 'audio/wav')).json();
   const { token } = (await call('POST', '/api/auth/signup', { email: 'consent@example.com', password: 'password123' })).json;
   const auth = { Authorization: `Bearer ${token}` };
@@ -219,7 +228,7 @@ test("a take whose client-sent audioUrl points at another user's recording never
   assert.equal((await call('GET', `/api/takes/${take.id}`)).json.audioUrl, victim.audioUrl);
 
   // Same for a consent recording URL used as take audio.
-  const c2 = (await consent.call('POST', '/api/auth/signup', { email: 'attacker2@example.com', password: 'password123' })).json;
+  const c2 = (await consent.anon('POST', '/api/auth/signup', { email: 'attacker2@example.com', password: 'password123' })).json;
   const auth2 = { Authorization: `Bearer ${c2.token}` };
   const song2 = (await consent.call('POST', '/api/songs/draft', draftInput, auth2)).json;
   await consent.call('POST', '/api/takes', { songId: song2.id, choice: 'male', samples: [], audioUrl: victimConsent.consentAudioUrl }, auth2);

@@ -9,7 +9,7 @@ import { PartDot, StudioShot } from "@/components/landing/StudioShot";
 import { RangeKeyboard } from "@/components/landing/RangeKeyboard";
 
 export const metadata: Metadata = {
-  title: { absolute: "SongMate · Sing any song, or make your own" },
+  title: { absolute: "Melody by Aashita · Sing any song, or make your own" },
   description: "Search any song and sing along while your pitch is tracked, or turn a thought into a song sung in your own voice.",
 };
 
@@ -50,7 +50,7 @@ export default function LandingPage() {
   return (
     <div className="overflow-x-clip">
       <header className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
-        <Logo />
+        <Logo byline />
         <nav className="flex items-center gap-1 sm:gap-2" aria-label="Main">
           <Link href="/signin" className={`px-2 text-sm text-muted sm:px-3 ${footLink}`}>
             Sign in
@@ -68,7 +68,7 @@ export default function LandingPage() {
             <h1 className="text-[2.75rem] leading-[1.02] font-bold tracking-[-0.04em] text-balance sm:text-6xl lg:text-[4.25rem]">
               Sing any song. Or make one in your own voice.
             </h1>
-            <p className="mt-6 max-w-md text-lg leading-relaxed text-muted">Find a song you love and sing along, or turn a thought into a new one. SongMate listens and helps you improve.</p>
+            <p className="mt-6 max-w-md text-lg leading-relaxed text-muted">Find a song you love and sing along, or turn a thought into a new one. Melody listens and helps you improve.</p>
             <div className="mt-8 flex flex-wrap gap-3">
               <LinkButton href="/app/search" size="lg">
                 <Search className="size-5" aria-hidden /> Find a song
@@ -110,7 +110,7 @@ export default function LandingPage() {
           <div>
             <h2 className={h2}>Fits your voice</h2>
             <p className="mt-4 text-lg leading-relaxed text-muted">
-              A short voice test finds the notes you can sing. SongMate uses it to suggest the right part and key, and you can always change the key yourself.
+              A short voice test finds the notes you can sing. Melody uses it to suggest the right part and key, and you can always change the key yourself.
             </p>
             <LinkButton href="/app/voice-test" variant="secondary" className="mt-6">
               Take the voice test

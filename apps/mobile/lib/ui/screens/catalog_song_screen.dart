@@ -5,9 +5,11 @@ import 'package:flutter/services.dart';
 
 import '../../core/core.dart';
 import '../../state/app_store.dart';
+import '../tabs.dart';
 import '../theme.dart';
 import '../widgets/catalog_widgets.dart';
 import '../widgets/common.dart';
+import '../widgets/screens/screen_widgets.dart';
 import '../widgets/version_picker.dart';
 import 'sing_studio_screen.dart';
 
@@ -18,6 +20,16 @@ const _importSteps = [
 ];
 
 enum _Phase { starting, importing, ready, failed }
+
+const _importFailed = "We couldn't get this song ready. Please try again.";
+const _gone = 'This song is no longer in your library. Retry to get it again.';
+
+/// A wrong answer for this video (not a song, too long, gone): trying again can't help.
+bool _permanent(Object e) => e is ApiException && const [400, 404, 422].contains(e.status);
+
+/// Network trouble or a busy server: keep following the import.
+bool _passing(Object e) =>
+    e is! ApiException || e.isUnreachable || (e.status ?? 0) >= 500 || e.status == 429;
 
 /// An existing song from search: imports it when needed (with progress),
 /// then offers the versions to sing (male / female / both) and opens the
@@ -41,6 +53,13 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
   JobStep? _step;
   double _progress = 0;
   String? _error;
+  String _errorTitle = "Couldn't get this song ready";
+
+  /// Retrying can't help (shown without "Try again").
+  bool _errorFinal = false;
+
+  /// A passing network problem while following the import ("Still trying…").
+  Object? _netError;
   SingVersion? _version;
 
   StreamSubscription<JobView>? _job;
@@ -67,18 +86,37 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
     return hit == null ? null : store.catalogSongFor(hit.videoId);
   }
 
-  String? get _videoId => widget.hit?.videoId ?? _songIn(AppScope.read(context))?.catalog?.videoId;
+  /// The video of the song seen on this page, kept so Retry can import it
+  /// again after the song was deleted.
+  String? _seenVideoId;
+
+  String? get _videoId => widget.hit?.videoId ?? _songIn(AppScope.read(context))?.catalog?.videoId ?? _seenVideoId;
 
   Future<void> _start({bool forceImport = false}) async {
     if (!mounted) return;
     final store = AppScope.read(context);
-    final existing = forceImport ? null : _songIn(store);
     setState(() {
       _error = null;
+      _errorFinal = false;
+      _netError = null;
       _step = null;
       _progress = 0;
       _phase = _Phase.starting;
     });
+    // Only once the library is known: importing a song that's already there
+    // would make a second copy.
+    if (!store.songsRes.isReady) {
+      await store.loadSongs(silent: true);
+      if (!mounted) return;
+      if (!store.songsRes.isReady && _songIn(store) == null) {
+        _fail(
+          errorText(store.songsRes.error ?? const ApiException(code: 'unknown', message: _importFailed)),
+          title: "Couldn't load your songs",
+        );
+        return;
+      }
+    }
+    final existing = _songIn(store);
     if (existing != null && existing.status == SongStatus.ready) {
       _songId = existing.id;
       _showPicker();
@@ -91,9 +129,15 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
       _pollSong();
       return;
     }
+    // An import that failed before: say so, and import again only on Retry.
+    if (existing != null && existing.status == SongStatus.draft && !forceImport) {
+      _songId = existing.id;
+      _fail(_importFailed);
+      return;
+    }
     final videoId = _videoId;
     if (videoId == null) {
-      _fail('This song can no longer be found. Search for it again.');
+      _fail(_songId != null ? _gone : 'This song can no longer be found. Search for it again.');
       return;
     }
     try {
@@ -106,9 +150,24 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
       }
       setState(() => _phase = _Phase.importing);
       await _job?.cancel();
-      _job = store.watchJob(r.jobId).listen(_onJob, onError: (Object e) => _fail(errorText(e)));
+      _job = store.watchJob(r.jobId).listen(_onJob, onError: _onJobError);
     } on ApiException catch (e) {
-      _fail(e.code == 'catalog_unavailable' ? 'Song search is not available on this server right now.' : e.userMessage);
+      final off = e.code == 'catalog_unavailable' && e.status == 503;
+      _fail(off ? 'Song search is not available on this server right now.' : e.userMessage, permanent: _permanent(e));
+    }
+  }
+
+  /// The job couldn't be followed: when the server forgot it or the network
+  /// is shaky, follow the song itself instead.
+  void _onJobError(Object e) {
+    if (!mounted) return;
+    if (e is ApiException && e.status == 404) {
+      _pollSong();
+    } else if (_passing(e)) {
+      setState(() => _netError = e);
+      _pollSong();
+    } else {
+      _fail(errorText(e));
     }
   }
 
@@ -116,13 +175,14 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
     if (!mounted) return;
     if (job.step != _step && _step != null) HapticFeedback.selectionClick();
     setState(() {
+      _netError = null;
       _step = job.step;
       _progress = (job.progress / 100).clamp(0, 1).toDouble();
     });
     if (job.status == JobStatus.done) {
       _showPicker();
     } else if (job.status == JobStatus.failed) {
-      _fail(job.error ?? "We couldn't get this song ready. Please try again.");
+      _fail(job.error ?? _importFailed);
     }
   }
 
@@ -136,15 +196,23 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
       try {
         final s = await AppScope.read(context).refreshSong(id);
         if (!mounted) return;
+        if (_netError != null) setState(() => _netError = null);
         if (s.status == SongStatus.ready) {
           _poll?.cancel();
           _showPicker();
         } else if (s.status == SongStatus.draft) {
           _poll?.cancel();
-          _fail("We couldn't get this song ready. Please try again.");
+          _fail(_importFailed);
         }
       } on ApiException catch (e) {
-        if (!e.isUnreachable) {
+        if (!mounted) return;
+        if (e.status == 404) {
+          // Deleted meanwhile.
+          _poll?.cancel();
+          _fail(_gone);
+        } else if (_passing(e)) {
+          setState(() => _netError = e);
+        } else {
           _poll?.cancel();
           _fail(e.userMessage);
         }
@@ -159,7 +227,7 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
     final store = AppScope.read(context);
     final song = _songIn(store);
     if (song == null) {
-      _fail('This song can no longer be found. Search for it again.');
+      _fail(_gone);
       return;
     }
     if (_phase == _Phase.importing) HapticFeedback.mediumImpact();
@@ -169,12 +237,34 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
     });
   }
 
-  void _fail(String message) {
+  void _fail(String message, {String title = "Couldn't get this song ready", bool permanent = false}) {
     if (!mounted) return;
+    _job?.cancel();
+    _poll?.cancel();
     setState(() {
       _phase = _Phase.failed;
       _error = message;
+      _errorTitle = title;
+      _errorFinal = permanent;
+      _netError = null;
     });
+  }
+
+  /// Back to Search to pick something else (from Search or the Library).
+  void _findAnother() {
+    AppScope.read(context).setTab(AppTab.search);
+    Navigator.of(context).popUntil((r) => r.isFirst);
+  }
+
+  /// An import whose answer got lost may have reached the server, so look
+  /// at the library again first, then import again.
+  Future<void> _retry() async {
+    final store = AppScope.read(context);
+    setState(() => _phase = _Phase.starting);
+    await store.loadSongs(silent: true);
+    if (!mounted) return;
+    final now = _songIn(store);
+    await _start(forceImport: now == null || now.status == SongStatus.draft);
   }
 
   void _sing(Song song, SingVersion v) {
@@ -186,6 +276,7 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
     final c = context.colors;
     final store = AppScope.of(context);
     final song = _songIn(store);
+    if (song?.catalog case final cat?) _seenVideoId = cat.videoId;
     final hit = widget.hit;
     final title = song?.title ?? hit?.title ?? '';
     final artist = song?.catalog?.artist ?? hit?.artist ?? '';
@@ -201,7 +292,10 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
           },
         ),
         const SizedBox(height: AppSpacing.lg),
-        Text(title, style: context.text.headlineSmall),
+        if (title.isNotEmpty)
+          Text(title, style: context.text.headlineSmall)
+        else if (_phase != _Phase.failed)
+          const SkeletonBox(width: 220, height: 28, radius: 8),
         if (artist.isNotEmpty) ...[
           const SizedBox(height: 4),
           Text(artist, style: context.text.bodyLarge?.copyWith(color: c.textMuted)),
@@ -216,13 +310,32 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
       case _Phase.starting:
         body = const LoadingView(compact: true);
       case _Phase.importing:
-        body = _ImportProgress(step: _step, progress: _progress);
+        final net = _netError;
+        body = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _ImportProgress(step: _step, progress: _progress),
+            if (net != null) ...[
+              const SizedBox(height: AppSpacing.lg),
+              Notice(tone: NoticeTone.warn, child: Text('${errorText(net)} Still trying…')),
+            ],
+          ],
+        );
       case _Phase.failed:
-        body = ErrorView(
-          error: ApiException(code: 'import_failed', message: _error ?? ''),
-          title: "Couldn't get this song ready",
-          compact: true,
-          onRetry: () => _start(forceImport: song?.status == SongStatus.draft),
+        body = Column(
+          children: [
+            ErrorView(
+              error: ApiException(code: 'import_failed', message: _error ?? ''),
+              title: _errorTitle,
+              compact: true,
+              onRetry: _errorFinal ? null : _retry,
+            ),
+            TextButton(
+              onPressed: _findAnother,
+              style: TextButton.styleFrom(foregroundColor: c.textMuted),
+              child: const Text('Find another song'),
+            ),
+          ],
         );
       case _Phase.ready:
         final versions = song == null ? const <SingVersion>[] : singVersionsFor(song);
