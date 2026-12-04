@@ -390,6 +390,7 @@ export const api = {
   billing: () => request<BillingInfo>("GET", "/api/billing"),
 
   // catalog (existing songs for karaoke; 503 `catalog_unavailable` when the server has it off)
+  catalogStatus: () => request<{ search: boolean }>("GET", "/api/catalog"),
   searchCatalog: (q: string, signal?: AbortSignal) => request<CatalogHit[]>("GET", `/api/catalog/search?q=${enc(q)}`, undefined, { signal }),
   /** Starts (or returns) the import. Poll `getJob(jobId)`; the song is `generating` until done. */
   importCatalogSong: (videoId: string) => request<CatalogImportResult>("POST", "/api/catalog/songs", { videoId }),

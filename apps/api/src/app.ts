@@ -714,6 +714,9 @@ export function createApp(deps: AppDeps) {
     return deps.catalog;
   };
 
+  /** Whether this server can search existing songs, so the Sing page knows before anyone types. */
+  app.get('/api/catalog', (c) => c.json({ search: Boolean(deps.catalog) }));
+
   app.get('/api/catalog/search', async (c) => {
     const { q } = CatalogSearchQuerySchema.parse({ q: c.req.query('q') ?? '' });
     return c.json(await catalogOr503().search(q));

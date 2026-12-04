@@ -3,16 +3,15 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Home, Library, LogIn, Mic, PlusCircle, Search, Settings, User } from "lucide-react";
+import { Home, Library, LogIn, Mic, PlusCircle, Settings, User } from "lucide-react";
 import { useAccount } from "@/lib/data";
-import { SITE_WITHOUT_SEARCH } from "./catalog/available";
 import { Logo } from "./brand";
 import { ThemeToggle } from "./ThemeToggle";
 import { cx } from "./ui";
 
 const NAV = [
   { href: "/app", label: "Home", icon: Home },
-  SITE_WITHOUT_SEARCH ? { href: "/app/search", label: "Sing", icon: Mic } : { href: "/app/search", label: "Search", icon: Search },
+  { href: "/app/search", label: "Sing", icon: Mic },
   { href: "/app/create", label: "Create", icon: PlusCircle },
   { href: "/app/library", label: "Library", icon: Library },
   { href: "/app/profile", label: "Profile", icon: User },

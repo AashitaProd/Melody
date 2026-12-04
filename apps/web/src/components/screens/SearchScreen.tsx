@@ -2,16 +2,16 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { CircleX, Music, Search, SearchX } from "lucide-react";
-import type { CatalogHit } from "@songmate/shared";
+import { CircleX, Disc3, Plus, Search, Sparkles } from "lucide-react";
+import type { CatalogHit, Song } from "@songmate/shared";
 import { isApiError } from "@/lib/api";
 import { catalogSongFor, useSongs } from "@/lib/data";
+import { isCatalog, songSubtitle } from "@/lib/songs";
 import { ErrorState } from "@/components/ApiState";
 import { CatalogList, CatalogListSkeleton } from "@/components/catalog/CatalogList";
-import { SongsToSing } from "@/components/catalog/SongsToSing";
-import { SITE_WITHOUT_SEARCH } from "@/components/catalog/available";
-import { isSearchOff, rememberQuery, searchCatalog, useSearchOff } from "@/components/catalog/session";
-import { EmptyState, Notice, PageHeader, cx } from "@/components/ui";
+import { checkSearch, rememberQuery, searchCatalog, useSearchState } from "@/components/catalog/session";
+import { ListGroup, ListSkeleton, SongRow } from "@/components/songs/SongRows";
+import { LinkButton, PageHeader, cx } from "@/components/ui";
 
 const PATH = "/app/search";
 const DEBOUNCE_MS = 400;
@@ -24,17 +24,14 @@ function toQuery(text: string) {
   return q.length < MIN ? "" : q;
 }
 
+/**
+ * The Sing tab: one search box over two clearly separate lists, the songs made with AI here and
+ * existing songs (found by search; only where the server has song search on).
+ */
 export function SearchScreen() {
-  if (SITE_WITHOUT_SEARCH)
-    return (
-      <div className="mx-auto max-w-2xl">
-        <PageHeader title="Sing a song" sub="Pick a song and sing along." />
-        <SongsToSing />
-      </div>
-    );
   return (
     <div className="mx-auto max-w-2xl">
-      <PageHeader title="Search" sub="Find a song you love and sing it." />
+      <PageHeader title="Sing a song" sub="Sing a song you made with AI, or find one you know." />
       {/* useSearchParams isn't known while prerendering. */}
       <Suspense fallback={<SearchField text="" disabled />}>
         <SearchBody />
@@ -47,7 +44,8 @@ function SearchBody() {
   const urlQ = useSearchParams().get("q") ?? "";
   const pathname = usePathname();
   const songs = useSongs();
-  const searchOff = useSearchOff();
+  const search = useSearchState();
+  const searchOff = search === "off";
   const [text, setText] = useState(urlQ);
   const [query, setQuery] = useState(() => toQuery(urlQ));
   /** The `q` this screen last read from or wrote to the URL. */
@@ -83,25 +81,31 @@ function SearchBody() {
     return () => clearTimeout(t);
   }, [text, query]);
 
+  useEffect(checkSearch, []);
+
   useEffect(() => {
     rememberQuery(query);
-    if (!query) return;
+    if (!query || searchOff) return;
     const ctrl = new AbortController();
     searchCatalog(query, ctrl.signal).then(
       (hits) => !ctrl.signal.aborted && setSettled({ query, hits }),
       (error: unknown) => !ctrl.signal.aborted && setSettled({ query, error }),
     );
     return () => ctrl.abort();
-  }, [query, attempt]);
+  }, [query, attempt, searchOff]);
 
   const retry = () => {
     setSettled(null);
     setAttempt((n) => n + 1);
   };
 
-  const loading = query !== "" && settled?.query !== query;
+  const loading = query !== "" && !searchOff && settled?.query !== query;
   const hits = query ? settled?.hits : undefined;
   const error = query && !loading ? settled?.error : undefined;
+  const libraryFound = (songs.data ?? [])
+    .filter((s) => s.catalog)
+    .slice(0, 10)
+    .map((s) => ({ videoId: s.catalog!.videoId, title: s.title, artist: s.catalog!.artist, durationMs: s.durationMs, thumbnailUrl: s.catalog!.thumbnailUrl }));
 
   return (
     <>
@@ -128,42 +132,103 @@ function SearchBody() {
         {loading ? "Searching…" : hits?.length ? `${hits.length} song${hits.length === 1 ? "" : "s"} found` : ""}
       </p>
 
-      {error ? (
-        isSearchOff(error) ? (
-          <>
-            <Notice className="mb-5">Song search is off here. Sing one of your songs or make a new one.</Notice>
-            <SongsToSing />
-          </>
-        ) : (
-          <ErrorState error={error} onRetry={retry} title={isApiError(error, "catalog_unavailable") ? "Search isn't working right now" : undefined} />
-        )
-      ) : hits ? (
-        hits.length ? (
-          <CatalogList rows={hits} label="Songs found" imported={(id) => catalogSongFor(songs.data, id)?.status === "ready"} />
-        ) : (
-          <EmptyState icon={<SearchX className="size-6" />} title="No songs found" body={`Nothing for “${settled?.query}”. Try another spelling or the singer’s name.`} />
-        )
-      ) : loading || songs.loading ? (
-        <CatalogListSkeleton label={loading ? "Searching…" : "Loading"} />
-      ) : searchOff ? (
-        <SongsToSing />
-      ) : (
-        <Idle found={(songs.data ?? []).filter((s) => s.catalog).slice(0, 10)} />
-      )}
+      <MadeWithAi songs={songs} text={text} />
 
-      {!searchOff && <p className="mt-8 text-center text-[13px] text-faint">Private test: songs come from YouTube.</p>}
+      <Section icon={<Disc3 className="size-5" aria-hidden />} title="Existing songs" sub="Songs by other singers, found by search">
+        {searchOff ? (
+          <>
+            {libraryFound.length > 0 && <CatalogList label="Existing songs" rows={libraryFound} />}
+            <Hint>{query ? `Searching existing songs isn’t switched on yet, so nothing was searched for “${query}”.` : "Searching existing songs isn’t switched on yet."}</Hint>
+          </>
+        ) : error ? (
+          <ErrorState error={error} onRetry={retry} title={isApiError(error, "catalog_unavailable") ? "Search isn't working right now" : undefined} />
+        ) : hits ? (
+          hits.length ? (
+            <CatalogList rows={hits} label="Existing songs found" imported={(id) => catalogSongFor(songs.data, id)?.status === "ready"} />
+          ) : (
+            <Hint>{`No existing songs found for “${settled?.query}”. Try another spelling or the singer’s name.`}</Hint>
+          )
+        ) : loading ? (
+          <CatalogListSkeleton label="Searching…" />
+        ) : libraryFound.length ? (
+          <CatalogList label="Existing songs" rows={libraryFound} />
+        ) : (
+          <Hint>Search above for a song you know, like “Tum Hi Ho” or “Arijit Singh”.</Hint>
+        )}
+      </Section>
+
+      {search === "on" && <p className="mt-8 text-center text-[13px] text-faint">Private test: existing songs come from YouTube.</p>}
     </>
   );
 }
 
-/** Before a search: the songs found earlier, or a hint. */
-function Idle({ found }: { found: NonNullable<ReturnType<typeof useSongs>["data"]> }) {
-  if (!found.length) return <EmptyState icon={<Music className="size-6" />} title="Find a song to sing" body="Search by song or singer, like “Tum Hi Ho” or “Arijit Singh”." />;
+function Section({ icon, title, sub, count, children }: { icon: React.ReactNode; title: string; sub: string; count?: number; children: React.ReactNode }) {
   return (
-    <section>
-      <h2 className="mb-3 text-xl font-semibold tracking-tight">Your songs</h2>
-      <CatalogList label="Your songs" rows={found.map((s) => ({ videoId: s.catalog!.videoId, title: s.title, artist: s.catalog!.artist, durationMs: s.durationMs, thumbnailUrl: s.catalog!.thumbnailUrl }))} />
+    <section className="mb-9" aria-label={title}>
+      <div className="mb-3 flex items-center gap-3">
+        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-fg/[0.07] text-muted">{icon}</span>
+        <div className="min-w-0">
+          <h2 className="text-xl leading-tight font-semibold tracking-tight">
+            {title}
+            {count != null && <span className="ml-2 text-base font-medium text-faint tabular-nums">{count}</span>}
+          </h2>
+          <p className="text-[13px] text-muted">{sub}</p>
+        </div>
+      </div>
+      {children}
     </section>
+  );
+}
+
+const Hint = ({ children }: { children: React.ReactNode }) => <p className="rounded-[18px] bg-card px-5 py-4 text-[15px] text-muted">{children}</p>;
+
+/** Whether a song made here matches the words typed: title, style, the thought it came from, or its lyrics. */
+function matches(song: Song, text: string): boolean {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [song.title, songSubtitle(song), song.mood, song.thoughts, ...song.lines.map((l) => l.text)].join(" ").toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+
+/** The songs made with AI that can be sung now, filtered as the user types. */
+function MadeWithAi({ songs, text }: { songs: ReturnType<typeof useSongs>; text: string }) {
+  const typed = text.trim();
+  const create = (primary: boolean) => (
+    <LinkButton href="/app/create" variant={primary ? "primary" : "secondary"}>
+      <Plus className="size-5" aria-hidden /> Create a song
+    </LinkButton>
+  );
+  const mine = (songs.data ?? []).filter((s) => !isCatalog(s) && s.status === "ready");
+  const shown = mine.filter((s) => matches(s, typed));
+  return (
+    <Section icon={<Sparkles className="size-5" aria-hidden />} title="Made with AI" sub="Songs you made in SongMate" count={songs.data ? shown.length : undefined}>
+      {songs.error ? (
+        <ErrorState error={songs.error} onRetry={songs.reload} title="Couldn't load your songs" />
+      ) : songs.loading ? (
+        <ListSkeleton rows={3} />
+      ) : !mine.length ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] bg-card px-5 py-4">
+          <p className="text-[15px] text-muted">No songs made yet. A sentence is enough to make one.</p>
+          {create(true)}
+        </div>
+      ) : shown.length ? (
+        <>
+          <ListGroup>
+            {shown.map((s) => (
+              <SongRow key={s.id} song={s} />
+            ))}
+          </ListGroup>
+          {!typed && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-muted">Want something new?</p>
+              {create(false)}
+            </div>
+          )}
+        </>
+      ) : (
+        <Hint>{`None of your songs match “${typed}”.`}</Hint>
+      )}
+    </Section>
   );
 }
 
@@ -202,7 +267,7 @@ function SearchField({
         spellCheck={false}
         maxLength={MAX}
         aria-label="Search songs or singers"
-        placeholder="Songs or singers"
+        placeholder="Search songs or singers"
         value={text}
         disabled={disabled}
         readOnly={!onChange}

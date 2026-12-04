@@ -10,7 +10,6 @@ const OFFERED: InstallKind[] = ["prompt", "ios", "in-app", "android", "mac-safar
 
 const BUTTON_LABEL: Partial<Record<InstallKind, string>> = {
   prompt: "Install app",
-  ios: "Add to Home Screen",
   "in-app": "Open in your browser",
   android: "How to install",
   "mac-safari": "Add to Dock",
@@ -31,15 +30,6 @@ function useInstall() {
     setShowSteps((v) => !v);
   };
   return { kind, offered: OFFERED.includes(kind), showSteps, declined, act };
-}
-
-function Step({ n, children }: { n: number; children: React.ReactNode }) {
-  return (
-    <li className="flex gap-3">
-      <span className="grid size-6 shrink-0 place-items-center rounded-full bg-fg/[0.07] text-[13px] font-semibold tabular-nums">{n}</span>
-      <span className="min-w-0 pt-0.5">{children}</span>
-    </li>
-  );
 }
 
 const Key = ({ children }: { children: React.ReactNode }) => <span className="font-semibold text-fg">{children}</span>;
@@ -66,25 +56,25 @@ function CopyLink() {
   );
 }
 
+/**
+ * iPhone and iPad: Apple lets no website install itself, so the one way is the Share menu. One line,
+ * shown straight away (newer iOS puts Share under the ⋯ button).
+ */
+function IosHint({ className }: { className?: string }) {
+  return (
+    <p className={cx("flex items-center gap-2.5 rounded-[12px] bg-fg/[0.05] px-3.5 py-3 text-[15px] text-muted", className)}>
+      <Share className="size-5 shrink-0 text-accent" aria-hidden />
+      <span>
+        Tap <Key>Share</Key> (or <Key>⋯</Key> then Share), then <Key>Add to Home Screen</Key>
+        <SquarePlus className={inlineIcon} aria-hidden />
+      </span>
+    </p>
+  );
+}
+
 /** How to install on browsers without a dialog for it. */
 export function InstallSteps({ kind, className }: { kind: InstallKind; className?: string }) {
-  if (kind === "ios")
-    return (
-      <div className={cx("text-[15px] text-muted", className)}>
-        <ol className="space-y-2.5">
-          <Step n={1}>
-            Tap <Key>Share</Key> <Share className={inlineIcon} aria-label="(the square with an arrow)" /> in Safari&apos;s toolbar (in Chrome, it&apos;s at the top right).
-          </Step>
-          <Step n={2}>
-            Scroll down and tap <Key>Add to Home Screen</Key> <SquarePlus className={inlineIcon} aria-hidden />.
-          </Step>
-          <Step n={3}>
-            Tap <Key>Add</Key>, then open SongMate from your Home Screen.
-          </Step>
-        </ol>
-        <p className="mt-3 text-[13px]">No &quot;Add to Home Screen&quot;? Open this page in Safari first. Notifications need iOS 16.4 or newer.</p>
-      </div>
-    );
+  if (kind === "ios") return <IosHint className={className} />;
   if (kind === "in-app") {
     const chrome = openInChromeHref();
     return (
@@ -133,9 +123,13 @@ export function InstallCard({ className }: { className?: string }) {
           <p className="text-[13px] text-muted">{PITCH}</p>
         </div>
       </div>
-      <Button className="mt-4 w-full sm:w-auto" onClick={act} aria-expanded={kind === "prompt" ? undefined : showSteps}>
-        <Download className="size-4" aria-hidden /> {BUTTON_LABEL[kind]}
-      </Button>
+      {kind === "ios" ? (
+        <IosHint className="mt-4" />
+      ) : (
+        <Button className="mt-4 w-full sm:w-auto" onClick={act} aria-expanded={kind === "prompt" ? undefined : showSteps}>
+          <Download className="size-4" aria-hidden /> {BUTTON_LABEL[kind]}
+        </Button>
+      )}
       {declined && <p className="mt-2 text-[13px] text-muted">No problem. You can install it any time from here or from your browser&apos;s menu.</p>}
       {showSteps && <InstallSteps kind={kind} className="mt-4" />}
     </Card>
@@ -163,10 +157,13 @@ export function InstallRow() {
       <div className="flex min-h-8 items-center gap-3.5">
         <Download className="size-5 shrink-0 text-muted" strokeWidth={1.75} aria-hidden />
         <span className="min-w-0 flex-1 text-[15px] font-medium">Save SongMate as an app</span>
-        <Button size="sm" onClick={act} aria-expanded={kind === "prompt" ? undefined : showSteps}>
-          {BUTTON_LABEL[kind]}
-        </Button>
+        {kind !== "ios" && (
+          <Button size="sm" onClick={act} aria-expanded={kind === "prompt" ? undefined : showSteps}>
+            {BUTTON_LABEL[kind]}
+          </Button>
+        )}
       </div>
+      {kind === "ios" && <IosHint className="mt-3 mb-1" />}
       {declined && <p className="mt-2 text-[13px] text-muted">You can install it any time from here or from your browser&apos;s menu.</p>}
       {showSteps && <InstallSteps kind={kind} className="mt-3 mb-1" />}
     </div>
@@ -218,12 +215,15 @@ export function InstallBanner() {
         <img src="/icons/icon-192.png" alt="" width={40} height={40} className="size-10 shrink-0 rounded-[10px]" />
         <div className="min-w-0 flex-1">
           <p className="text-[15px] font-semibold">Save SongMate as an app</p>
-          <p className="text-[13px] text-muted">Open it from your home screen and get told when songs are ready.</p>
+          {kind !== "ios" && <p className="text-[13px] text-muted">Open it from your home screen and get told when songs are ready.</p>}
         </div>
         <button type="button" onClick={dismissBanner} className="-m-2 grid size-10 shrink-0 place-items-center rounded-full text-muted hover:text-fg" aria-label="Not now">
           <X className="size-5" aria-hidden />
         </button>
       </div>
+      {kind === "ios" ? (
+        <IosHint className="mt-3" />
+      ) : (
       <Button
         size="sm"
         className="mt-3"
@@ -236,6 +236,7 @@ export function InstallBanner() {
       >
         <Download className="size-4" aria-hidden /> {BUTTON_LABEL[kind]}
       </Button>
+      )}
       {showSteps && <InstallSteps kind={kind} className="mt-4" />}
     </Card>
   );
