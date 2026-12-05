@@ -4,7 +4,7 @@
  * for the pitch lane and scoring, and a key / bpm / language / mood guess. Pure functions, no I/O.
  */
 import { hzToMidi } from '../shared.ts';
-import type { Language, LyricLine, MelodyNote, Mood, Part, SectionKind } from '../shared.ts';
+import type { Language, LineWord, LyricLine, MelodyNote, Mood, Part, SectionKind } from '../shared.ts';
 import type { VocalF0 } from '../music/split.ts';
 import type { LrcEntry } from './lrclib.ts';
 
@@ -110,11 +110,27 @@ export interface TimedText {
   text: string;
   startMs: number;
   endMs: number;
+  /** Measured word times (from the entry), inside [startMs, endMs]. */
+  words?: LineWord[];
+}
+
+/**
+ * An entry's word times fitted to its line's final [startMs, endMs] (after any shift): words that end
+ * past the line are cut at its end, the last word is held to the end; none at all when a word would
+ * start outside the line or they no longer fit.
+ */
+export function fitWords(words: LineWord[] | undefined, shiftMs: number, startMs: number, endMs: number): LineWord[] | undefined {
+  if (!words?.length) return undefined;
+  const out = words.map((w) => ({ startMs: Math.round(w.startMs + shiftMs), endMs: Math.min(endMs, Math.round(w.endMs + shiftMs)) }));
+  if (out.some((w) => w.startMs < startMs || w.startMs >= endMs || w.endMs < w.startMs)) return undefined;
+  // The last syllable is held until the line ends.
+  out[out.length - 1].endMs = endMs;
+  return out;
 }
 
 /**
  * Line timings: start from the LRC (+ offset); end at the next timestamp, capped at MAX_LINE_MS and
- * trimmed to where the vocal goes unvoiced.
+ * trimmed to where the vocal goes unvoiced. Measured word times stay with their line, cut to it.
  */
 export function timeLines(entries: LrcEntry[], track: PitchTrack, songMs: number, offsetMs = 0): TimedText[] {
   const out: TimedText[] = [];
@@ -130,7 +146,8 @@ export function timeLines(entries: LrcEntry[], track: PitchTrack, songMs: number
     else if (lastVoiced + LINE_TAIL_MS < endMs) endMs = Math.max(startMs + MIN_LINE_MS, lastVoiced + LINE_TAIL_MS);
     endMs = Math.round(Math.min(endMs, next, songMs));
     if (endMs <= startMs) continue;
-    out.push({ text: e.text, startMs, endMs });
+    const words = fitWords(e.words, offsetMs, startMs, endMs);
+    out.push(words ? { text: e.text, startMs, endMs, words } : { text: e.text, startMs, endMs });
   }
   return out;
 }
@@ -433,8 +450,9 @@ export interface CatalogAnalysis {
   offsetMs: number;
 }
 
-const latinShare = (entries: LrcEntry[]) => {
-  const text = entries.map((e) => e.text).join('');
+/** 0..1: how much of the lyrics is in Latin letters (romanised). */
+export const latinShare = (texts: string[]): number => {
+  const text = texts.join('');
   const letters = text.replace(/[^\p{L}]/gu, '');
   return letters ? (text.match(/[A-Za-z]/g)?.length ?? 0) / letters.length : 0;
 };
@@ -451,7 +469,7 @@ export function analyseCatalogSong(input: { songId: string; candidates: LrcEntry
     if (entries.filter((e) => e.text).length < 4) return;
     // Times worked out from this very vocal need no shift.
     const { offsetMs, score } = input.aligned ? { offsetMs: 0, score: alignmentScore(entries, track, 0) } : bestOffset(entries, track);
-    const adjusted = score + 0.03 * latinShare(entries);
+    const adjusted = score + 0.03 * latinShare(entries.map((e) => e.text));
     if (!pick || adjusted > pick.score) pick = { i, offsetMs, score: adjusted };
   });
   if (!pick) throw new Error('The lyrics found for this song are too short to use.');
@@ -468,6 +486,7 @@ export function analyseCatalogSong(input: { songId: string; candidates: LrcEntry
     startMs: t.startMs,
     endMs: t.endMs,
     notes: segmentNotes(track, t.startMs, t.endMs),
+    ...(t.words ? { words: t.words } : {}),
   }));
   const notes = lines.flatMap((l) => l.notes);
   const bpm = estimateBpm(notes);

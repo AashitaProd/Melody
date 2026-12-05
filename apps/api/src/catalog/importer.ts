@@ -1,8 +1,9 @@
 /**
  * The `import_catalog` job's work for one song:
- *   LRCLIB lyrics (fail fast when there are none; words without times are timed against the vocal by
- *   align.ts) → yt-dlp bestaudio → ffmpeg FLAC 44.1 kHz
- *   stereo → stem-split /split-audio?f0=1 (full, instrumental, vocals + vocal pitch) → lines,
+ *   LRCLIB lyrics (fail fast when there are none) → yt-dlp bestaudio → ffmpeg FLAC 44.1 kHz
+ *   stereo → stem-split /split-audio?f0=1 (full, instrumental, vocals + vocal pitch) → line and word
+ *   times by aligning the words to the vocal (align.ts; the LRC's own times when that isn't set up
+ *   or can't be trusted) → lines,
  *   parts and notes from the pitch (analysis.ts) → duets: /gate into male / female vocals →
  *   MP3s into AudioStorage under songs/<id>/, named like the ACE-Step provider's so key / tempo
  *   variants and song delete work the same.
@@ -19,9 +20,9 @@ import type { SplitAudioResult, SplitTrack, StemSplitClient } from '../music/spl
 import { songAudioPrefix } from '../music/acestep.ts';
 import { computePartGates } from '../duet.ts';
 import type { ImportOutcome } from '../jobs.ts';
-import { analyseCatalogSong } from './analysis.ts';
-import { MIN_ALIGN_SCORE, entriesFromAlignment } from './align.ts';
-import type { LyricsAligner } from './align.ts';
+import { PitchTrack, analyseCatalogSong, latinShare } from './analysis.ts';
+import { MIN_ALIGN_SCORE, entriesFromAlignment, judgeAlignment } from './align.ts';
+import type { AlignResult, LyricsAligner } from './align.ts';
 import { parseLrc } from './lrclib.ts';
 import type { LrcEntry, LyricsSource, PlainCandidate } from './lrclib.ts';
 import { singersIn } from './youtube.ts';
@@ -38,7 +39,7 @@ export interface CatalogImporterDeps {
   fetcher: AudioFetcher;
   splitter: Pick<StemSplitClient, 'splitAudio' | 'gate' | 'download'>;
   lyrics: LyricsSource;
-  /** Times lyrics that have no line times; without it only songs with synced lyrics can be imported. */
+  /** Times the words against the vocal; without it songs keep their LRC times and only synced lyrics can be imported. */
   aligner?: LyricsAligner;
   storage: AudioStorage;
   /** Where temp download folders go. Default: the OS temp dir. */
@@ -48,6 +49,10 @@ export interface CatalogImporterDeps {
 }
 
 type Progress = (p: GenerationProgress) => Promise<void>;
+
+/** About how long lyrics take to sing, per letter (measured 90 to 200 ms, with the breaths between lines). */
+const SUNG_MS_PER_LETTER = 120;
+const lettersIn = (lines: string[]) => lines.join('').replace(/[^\p{L}]/gu, '').length;
 
 export class CatalogImporter {
   constructor(private deps: CatalogImporterDeps) {}
@@ -65,11 +70,16 @@ export class CatalogImporter {
     const candidates = await this.deps.lyrics.find(song.title, artist, song.durationMs);
     const parsed = candidates.map((c) => parseLrc(c.synced).entries).filter((e) => e.filter((x) => x.text).length >= 4);
     let plain: PlainCandidate[] = [];
-    if (!parsed.length) {
-      if (this.deps.aligner) plain = (await this.deps.lyrics.findPlain?.(song.title, artist, song.durationMs)) ?? [];
-      if (!plain.length) {
-        throw new Error(`No ${this.deps.aligner ? '' : 'synced '}lyrics were found for "${song.title}"${byArtist}, so it can't be sung along to yet. Try another version of the song.`);
-      }
+    if (this.deps.aligner) {
+      // With an aligner every text is timed against the vocal, so untimed ones (often of a longer version) count too.
+      plain = await (this.deps.lyrics.findPlain?.(song.title, artist, song.durationMs) ?? Promise.resolve([])).catch((err) => {
+        if (!parsed.length) throw err;
+        console.warn('[catalog] untimed lyrics:', err instanceof Error ? err.message : err);
+        return [];
+      });
+    }
+    if (!parsed.length && !plain.length) {
+      throw new Error(`No ${this.deps.aligner ? '' : 'synced '}lyrics were found for "${song.title}"${byArtist}, so it can't be sung along to yet. Try another version of the song.`);
     }
 
     // 2. Audio → FLAC.
@@ -77,7 +87,7 @@ export class CatalogImporter {
 
     // 3. Stems + vocal pitch on the GPU box.
     await onProgress({ step: 'splitting_parts', progress: 35 });
-    const split = await this.withTicker(onProgress, 35, plain.length ? 60 : 78, (this.deps.expectedSplitMs ?? ((ms) => 20_000 + ms / 6))(song.durationMs), () =>
+    const split = await this.withTicker(onProgress, 35, this.deps.aligner ? 60 : 78, (this.deps.expectedSplitMs ?? ((ms) => 20_000 + ms / 6))(song.durationMs), () =>
       this.deps.splitter.splitAudio(flac, 'audio/flac', { f0: true }),
     ).catch((err) => {
       throw new Error(`Could not separate the singing from the music: ${err instanceof Error ? err.message : err}`);
@@ -85,12 +95,20 @@ export class CatalogImporter {
     if (!split.f0?.hz?.length) throw new Error('The stem splitter returned no vocal pitch for this song (is the stem-split service up to date?).');
     const durationMs = split.durationMs > 0 ? Math.round(split.durationMs) : song.durationMs;
 
-    // 4. Lines, parts, notes, key.
+    // 4. Lines, parts, notes, key. With an aligner the words are timed against this vocal; the LRC's own times are the fallback.
     let entries = parsed;
-    if (!entries.length) entries = [await this.timePlainLyrics(song.title, plain, split, durationMs, onProgress)];
+    let aligned = false;
+    if (this.deps.aligner) {
+      const texts = [...parsed.map((e) => e.filter((x) => x.text).map((x) => x.text)), ...plain.map((p) => p.lines)];
+      const timed = await this.timeByVocal(song.title, texts, parsed.length, split, durationMs, onProgress);
+      if (timed) {
+        entries = [timed];
+        aligned = true;
+      }
+    }
     await onProgress({ step: 'splitting_parts', progress: 82 });
     const hint = { genders: singersIn(`${info.originalTitle} ${artist}`).genders };
-    const analysis = analyseCatalogSong({ songId: song.id, candidates: entries, f0: split.f0, durationMs, hint, aligned: !parsed.length });
+    const analysis = analyseCatalogSong({ songId: song.id, candidates: entries, f0: split.f0, durationMs, hint, aligned });
 
     // 5. Duets: gate the vocal into a male and a female track by the detected line parts.
     let gated: { male: string; female: string } | undefined;
@@ -118,24 +136,59 @@ export class CatalogImporter {
     };
   }
 
-  /** Line times for untimed lyrics, from the separated vocal; the text that fits best wins. */
-  private async timePlainLyrics(title: string, plain: PlainCandidate[], split: SplitAudioResult, durationMs: number, onProgress: Progress): Promise<LrcEntry[]> {
+  /**
+   * Line and word times from the separated vocal for the text (of `texts`) that fits it best. The
+   * first `synced` texts come with LRC times: when no alignment can be trusted (or the aligner
+   * fails) this answers undefined and they are used instead; without them it fails the import.
+   */
+  private async timeByVocal(title: string, texts: string[][], synced: number, split: SplitAudioResult, durationMs: number, onProgress: Progress): Promise<LrcEntry[] | undefined> {
     const vocalsUrl = split.tracks.vocals;
     if (!vocalsUrl) throw new Error('The stem splitter returned no vocals track.');
-    const vocals = await this.deps.splitter.download(vocalsUrl);
-    const texts = plain.map((p) => p.lines);
-    const results = await this.withTicker(onProgress, 61, 81, 10_000 + durationMs / 7, () => this.deps.aligner!.align(vocals, texts)).catch((err) => {
+    const firsts = texts.map((_, i) => i).filter((i) => texts.findIndex((u) => u.join('\n') === texts[i].join('\n')) === i);
+    const syncedUnique = firsts.filter((i) => i < synced).length;
+    // Some videos sing the song twice (a film version and the audio, a reprise): each text is also tried twice over when that could fit.
+    const variants = firsts.flatMap((i, n) => {
+      const one = { text: texts[i], n, twice: false };
+      return lettersIn(texts[i]) * 2 * SUNG_MS_PER_LETTER <= durationMs ? [one, { text: [...texts[i], ...texts[i]], n, twice: true }] : [one];
+    });
+    let results: (AlignResult | null)[];
+    try {
+      const vocals = await this.deps.splitter.download(vocalsUrl);
+      results = await this.withTicker(onProgress, 61, 81, 10_000 + durationMs / 7, () => this.deps.aligner!.align(vocals, variants.map((v) => v.text)));
+    } catch (err) {
       console.error('[catalog] aligner:', err instanceof Error ? err.message : err);
+      if (synced) {
+        console.warn(`[catalog] "${title}": using the synced lyrics' own times (the aligner failed)`);
+        return undefined;
+      }
       throw new Error(`Could not match the words of "${title}" to the singing. Try again in a moment.`);
-    });
-    let best: { i: number; score: number } | undefined;
-    results.forEach((r, i) => {
-      if (r && (!best || r.score > best.score)) best = { i, score: r.score };
-    });
-    if (!best || best.score < MIN_ALIGN_SCORE) {
+    }
+    const track = new PitchTrack(split.f0!);
+    const voiced = (a: number, b: number) => track.voicedFraction(a, b);
+    // Best score first; romanised words by a nose, as the app shows them.
+    const ranked = variants
+      .map((v, i) => ({ ...v, r: results[i], rank: results[i] ? results[i]!.score + 0.03 * latinShare(v.text) : -1 }))
+      .filter((x): x is typeof x & { r: AlignResult } => !!x.r)
+      .sort((a, b) => b.rank - a.rank);
+    for (const { text, n, twice, r } of ranked) {
+      const verdict = judgeAlignment(text, r, voiced, durationMs);
+      const what = `"${title}" text ${n + 1}/${firsts.length}${n < syncedUnique ? ' (synced)' : ''}${twice ? ' sung twice' : ''}: ${JSON.stringify(verdict.stats)}`;
+      if (verdict.ok) {
+        console.log(`[catalog] ${what}: timed by the vocal`);
+        return entriesFromAlignment(text, r);
+      }
+      console.log(`[catalog] ${what}: not trusted, ${verdict.reason}`);
+    }
+    if (synced) {
+      console.log(`[catalog] "${title}": no alignment trusted, using the synced lyrics' own times`);
+      return undefined;
+    }
+    // Untimed words only: as before, any text whose words are what is sung will do.
+    const best = ranked.find((x) => !x.twice);
+    if (!best || best.r.score < MIN_ALIGN_SCORE) {
       throw new Error(`The lyrics found for "${title}" don't match what is sung in this video. Try another version of the song.`);
     }
-    return entriesFromAlignment(texts[best.i], results[best.i]!);
+    return entriesFromAlignment(best.text, best.r);
   }
 
   private async fetchFlac(videoId: string, onProgress: Progress): Promise<Uint8Array> {

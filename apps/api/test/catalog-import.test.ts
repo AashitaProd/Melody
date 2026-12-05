@@ -318,6 +318,27 @@ const plainOf = (id: number, lines: string[]): PlainCandidate => ({ id, trackNam
 /** An aligner answer that puts each line where songF0 sings it. */
 const alignedAt = (score: number): AlignResult => ({ score, lines: LINE_STARTS.map((s) => ({ startMs: s, endMs: s + 3300, score })) });
 
+/** A fake aligner that knows these texts (null for any other, like a text sung twice over). */
+const byText =
+  (known: [string[], AlignResult | null][]) =>
+  (texts: string[][]): (AlignResult | null)[] =>
+    texts.map((t) => known.find(([k]) => k.join('\n') === t.join('\n'))?.[1] ?? null);
+
+/** Word times the way align.py gives them: the line's span shared out over its words. */
+function withWords(texts: string[], r: AlignResult): AlignResult {
+  return {
+    ...r,
+    lines: r.lines.map((l, i) => {
+      if (!l) return l;
+      const n = texts[i].split(/\s+/).length;
+      const step = Math.floor((l.endMs - l.startMs) / n);
+      return { ...l, words: Array.from({ length: n }, (_, j) => ({ startMs: l.startMs + j * step, endMs: l.startMs + (j + 1) * step })) };
+    }),
+  };
+}
+/** An aligner answer with the lines at these starts, each 3.3 s long. */
+const alignedAtStarts = (starts: number[], score: number): AlignResult => ({ score, lines: starts.map((s) => ({ startMs: s, endMs: s + 3300, score })) });
+
 test('no synced lyrics but the words are known: they are timed against the vocal, best fit wins', async () => {
   const wrong = TEXTS.map((t) => `not ${t}`);
   let asked: string[][] = [];
@@ -326,14 +347,18 @@ test('no synced lyrics but the words are known: they are timed against the vocal
     plain: [plainOf(1, wrong), plainOf(2, TEXTS), plainOf(3, ['x'])],
     align: (texts) => {
       asked = texts;
-      return [alignedAt(0.1), alignedAt(0.6), null];
+      return byText([
+        [wrong, alignedAt(0.1)],
+        [TEXTS, alignedAt(0.6)],
+      ])(texts);
     },
   });
   await call('GET', '/api/catalog/search?q=tum');
   const { json } = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
   const job = await waitJob(json.jobId);
   assert.equal(job.status, 'done', job.error);
-  assert.deepEqual(asked, [wrong, TEXTS, ['x']]);
+  // Each text also twice over, in case the video sings the song twice.
+  assert.deepEqual(asked, [wrong, [...wrong, ...wrong], TEXTS, [...TEXTS, ...TEXTS], ['x'], ['x', 'x']]);
   const song = (await call('GET', `/api/songs/${json.song.id}`)).json;
   assert.equal(song.status, 'ready');
   const lines: { text: string; startMs: number }[] = song.lines;
@@ -346,8 +371,8 @@ test('words that are not what is sung, or an aligner that breaks, fail the job a
     throw new Error('Traceback: no module named torch');
   };
   for (const [align, message] of [
-    [() => [alignedAt(0.1)], /don't match what is sung in this video/],
-    [() => [null], /don't match what is sung in this video/],
+    [(t) => t.map(() => alignedAt(0.1)), /don't match what is sung in this video/],
+    [(t) => t.map(() => null), /don't match what is sung in this video/],
     [boom, /^Could not match the words of "Tum Hi Ho" to the singing/],
   ] as [Fakes['align'], RegExp][]) {
     const { call, waitJob, storage } = setup({ lyrics: [], plain: [plainOf(1, TEXTS)], align });
@@ -373,6 +398,92 @@ test('no words at all, or no aligner for untimed words: fails before downloading
     assert.match(job.error, message);
     assert.equal(calls.download, 0);
   }
+});
+
+// ---------- synced lyrics timed by the vocal ----------
+
+/** An LRC with these line starts. */
+const lrcAt = (starts: number[], texts: string[]) => starts.map((s, i) => `[00:${(s / 1000).toFixed(2).padStart(5, '0')}]${texts[i]}`).join('\n');
+const syncedOf = (synced: string): LrcCandidate[] => [{ id: 1, trackName: 'x', artistName: 'y', durationMs: 30_000, synced }];
+
+async function importSolo(fakes: Fakes) {
+  const { call, waitJob } = setup(fakes);
+  await call('GET', '/api/catalog/search?q=tum');
+  const { json } = await call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  const job = await waitJob(json.jobId);
+  assert.equal(job.status, 'done', job.error);
+  return job.song as { lines: { text: string; startMs: number; endMs: number; words?: { startMs: number; endMs: number }[] }[] };
+}
+
+test('synced lyrics made for a shorter recording: the times measured from the vocal win, with word times', async () => {
+  // The LRC runs twice as fast as this video sings it (a longer version).
+  const half = LINE_STARTS.map((s) => s / 2);
+  let asked: string[][] = [];
+  const song = await importSolo({
+    lyrics: syncedOf(lrcAt(half, TEXTS)),
+    align: (texts) => {
+      asked = texts;
+      return byText([[TEXTS, withWords(TEXTS, alignedAt(0.7))]])(texts);
+    },
+  });
+  assert.deepEqual(asked[0], TEXTS, 'the LRC is sent as words only');
+  assert.deepEqual(song.lines.map((l) => l.text), TEXTS);
+  assert.deepEqual(song.lines.map((l) => l.startMs), LINE_STARTS);
+  for (const l of song.lines) {
+    assert.equal(l.words?.length, l.text.split(/\s+/).length, l.text);
+    assert.equal(l.words![0].startMs, l.startMs);
+    assert.ok(l.words!.every((w, i) => w.startMs >= l.startMs && w.endMs <= l.endMs && w.endMs >= w.startMs && (!i || w.startMs >= l.words![i - 1].endMs)));
+    assert.equal(l.words!.at(-1)!.endMs, l.endMs, 'the last word is held to the end of the line');
+  }
+});
+
+test('an alignment that can not be trusted leaves the LRC times, without word times', async () => {
+  for (const r of [
+    // Low score: these may not be the words that are sung.
+    alignedAtStarts(LINE_STARTS.map((s) => s + 1000), 0.2),
+    // Good score, but every line crammed into a moment.
+    { score: 0.7, lines: LINE_STARTS.map((s) => ({ startMs: s, endMs: s + 100, score: 0.7 })) },
+    // Lines in the pauses between the singing.
+    { score: 0.7, lines: LINE_STARTS.map((s) => ({ startMs: s + 3550, endMs: s + 4950, score: 0.7 })) },
+  ]) {
+    const song = await importSolo({ lyrics: syncedOf(lrcFor(TEXTS)), align: byText([[TEXTS, withWords(TEXTS, r)]]) });
+    assert.deepEqual(song.lines.map((l) => l.startMs), LINE_STARTS);
+    assert.ok(song.lines.every((l) => !l.words));
+  }
+  // An aligner that fails also leaves the LRC times.
+  const song = await importSolo({
+    lyrics: syncedOf(lrcFor(TEXTS)),
+    align: () => {
+      throw new Error('Traceback: no module named torch');
+    },
+  });
+  assert.deepEqual(song.lines.map((l) => l.startMs), LINE_STARTS);
+});
+
+test('a video that sings the song twice is timed by the words twice over', async () => {
+  // The LRC has the song once (5 lines); the vocal sings those 5 lines twice (songF0 sings 10).
+  const once = TEXTS.slice(0, 5);
+  const song = await importSolo({
+    lyrics: syncedOf(lrcAt(LINE_STARTS.slice(0, 5), once)),
+    align: byText([
+      // Once: the aligner finds the second time through and the first is left out.
+      [once, alignedAtStarts(LINE_STARTS.slice(5), 0.7)],
+      [[...once, ...once], alignedAtStarts(LINE_STARTS, 0.7)],
+    ]),
+  });
+  assert.deepEqual(song.lines.map((l) => l.text), [...once, ...once]);
+  assert.deepEqual(song.lines.map((l) => l.startMs), LINE_STARTS);
+});
+
+test('word times that do not match the words of their line are dropped for that line only', async () => {
+  const r = withWords(TEXTS, alignedAt(0.7));
+  r.lines[0] = { ...r.lines[0]!, words: r.lines[0]!.words!.slice(1) };
+  r.lines[1] = { ...r.lines[1]!, words: [...r.lines[1]!.words!].reverse() };
+  const song = await importSolo({ lyrics: syncedOf(lrcFor(TEXTS)), align: byText([[TEXTS, r]]) });
+  assert.deepEqual(song.lines.map((l) => l.startMs), LINE_STARTS);
+  assert.equal(song.lines[0].words, undefined);
+  assert.equal(song.lines[1].words, undefined);
+  assert.ok(song.lines.slice(2).every((l) => l.words?.length === l.text.split(/\s+/).length));
 });
 
 test('split failures fail the job, leave a draft and store nothing', async () => {

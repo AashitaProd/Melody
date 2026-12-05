@@ -8,7 +8,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StemSplitClient } from '../src/music/split.ts';
-import { entriesFromAlignment } from '../src/catalog/align.ts';
+import { checkedWords, entriesFromAlignment, judgeAlignment } from '../src/catalog/align.ts';
+import type { AlignResult } from '../src/catalog/align.ts';
 import { LRCLIB_USER_AGENT, LrcLib, cleanLyricText, parseLrc, titleSimilarity, plainLines } from '../src/catalog/lrclib.ts';
 import {
   PitchTrack,
@@ -305,6 +306,45 @@ test('aligned lines become entries: gaps after lines that end early, lines with 
   );
 });
 
+test('aligned word times are kept only when there is one per word, in order, inside the line', () => {
+  const line = { startMs: 1000, endMs: 3000, score: 0.6 };
+  const w = (a: number, b: number) => ({ startMs: a, endMs: b });
+  const good = [w(1000, 1500), w(1500, 1500), w(1600, 2900)];
+  // "-" is a word to the client too (it splits on spaces), so it has its own (empty) time.
+  assert.deepEqual(checkedWords('tum - ho', { ...line, words: good }), good);
+  assert.equal(checkedWords('tum ho', { ...line, words: good }), undefined, 'count mismatch');
+  assert.equal(checkedWords('tum  hi   ho', { ...line, words: [w(1000, 1200), w(1100, 1300), w(1400, 1500)] }), undefined, 'overlapping');
+  assert.equal(checkedWords('tum hi ho', { ...line, words: [w(900, 1200), w(1200, 1300), w(1400, 1500)] }), undefined, 'before the line');
+  assert.equal(checkedWords('tum hi ho', { ...line, words: [w(1000, 1200), w(1200, 1300), w(1400, 3100)] }), undefined, 'after the line');
+  assert.equal(checkedWords('tum hi ho', line), undefined);
+  assert.equal(checkedWords('tum - ho', { ...line, score: 0.05, words: good }), undefined, 'a line barely heard');
+  const entries = entriesFromAlignment(['tum - ho', 'tum ho'], { score: 0.6, lines: [{ ...line, words: good }, { startMs: 3500, endMs: 5000, score: 0.6, words: good }] });
+  assert.deepEqual(entries[0], { startMs: 1000, text: 'tum - ho', words: good });
+  assert.deepEqual(entries[1], { startMs: 3500, text: 'tum ho' });
+});
+
+test('judgeAlignment trusts an alignment only when it fits the vocal', () => {
+  const track = new PitchTrack(f0Of(60_000, [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ startMs: 5000 + i * 5000, endMs: 8500 + i * 5000, midi: 60 }))));
+  const voiced = (a: number, b: number) => track.voicedFraction(a, b);
+  const texts = Array.from({ length: 8 }, (_, i) => `line number ${i}`);
+  const at = (starts: number[], score = 0.7, len = 3300): AlignResult => ({ score, lines: starts.map((s) => ({ startMs: s, endMs: s + len, score })) });
+  const starts = texts.map((_, i) => 5000 + i * 5000);
+  assert.deepEqual(judgeAlignment(texts, at(starts), voiced, 60_000), {
+    ok: true,
+    reason: '',
+    stats: { score: 0.7, lines: 8, weak: 0, crammed: 0, silent: 0, backwards: 0, uncovered: 0, firstMs: 5000, lastMs: 43_300 },
+  });
+  const reason = (r: AlignResult, ms = 60_000) => judgeAlignment(texts, r, voiced, ms).reason;
+  assert.match(reason(at(starts, 0.35)), /median score 0.35 < 0.4/);
+  assert.match(reason(at(starts, 0.7, 200)), /8\/8 lines crammed/);
+  assert.match(reason({ score: 0.7, lines: starts.map((s, i) => ({ startMs: s, endMs: s + 3300, score: i < 3 ? 0.05 : 0.7 })) }), /3\/8 lines barely heard/);
+  assert.match(reason(at([...starts.slice(0, 7), 10_000])), /1 lines out of order/);
+  // Half the song: the other half of the singing has no line.
+  assert.match(reason(at(texts.map((_, i) => 25_000 + i * 2300), 0.7, 2000)), /4\d% of the singing is away from every line/);
+  assert.match(reason(at(starts), 40_000), /outside the 40000 ms song/);
+  assert.match(reason({ score: 0.7, lines: texts.map(() => null) }), /no line was placed/);
+});
+
 // ---------- timing and sections ----------
 
 test('line ends stop at the next line, the 12 s cap, or where the singing stops', () => {
@@ -328,6 +368,44 @@ test('line ends stop at the next line, the 12 s cap, or where the singing stops'
     { text: 'b', startMs: 4000, endMs: 6250 },
     { text: 'c', startMs: 30_000, endMs: 42_000 },
   ]);
+});
+
+test('word times stay with their line, cut to its end; shifted with it; dropped when they no longer fit', () => {
+  const track = new PitchTrack(f0Of(60_000, [
+    { startMs: 1000, endMs: 3000, midi: 60 },
+    { startMs: 4000, endMs: 9000, midi: 62 },
+  ]));
+  const w = (a: number, b: number) => ({ startMs: a, endMs: b });
+  const lines = timeLines(
+    [
+      { startMs: 1000, text: 'tum hi', words: [w(1000, 1400), w(1500, 2000)] },
+      // The line is cut where the next starts: the last word is cut with it, and held to the end.
+      { startMs: 4000, text: 'ab tum hi', words: [w(4000, 4500), w(4600, 5000), w(5100, 7000)] },
+      { startMs: 6000, text: 'ho', words: [w(6000, 6500)] },
+      // The singing stops at 9 s: a word that starts after that is not in the line any more.
+      { startMs: 8000, text: 'ab ho', words: [w(8000, 8500), w(9900, 10_000)] },
+    ],
+    track,
+    60_000,
+  );
+  assert.deepEqual(lines, [
+    { text: 'tum hi', startMs: 1000, endMs: 3250, words: [w(1000, 1400), w(1500, 3250)] },
+    { text: 'ab tum hi', startMs: 4000, endMs: 6000, words: [w(4000, 4500), w(4600, 5000), w(5100, 6000)] },
+    { text: 'ho', startMs: 6000, endMs: 8000, words: [w(6000, 8000)] },
+    { text: 'ab ho', startMs: 8000, endMs: 9250 },
+  ]);
+  // Shifted LRC times shift the words too.
+  assert.deepEqual(timeLines([{ startMs: 500, text: 'tum hi', words: [w(500, 900), w(1000, 1500)] }], track, 60_000, 500)[0].words, [w(1000, 1400), w(1500, 9250)]);
+  // Lines analysed into the song keep their words.
+  const f0 = f0Of(40_000, [5000, 9000, 13_000, 17_000].map((s) => ({ startMs: s, endMs: s + 3000, midi: 60 })));
+  const a = analyseCatalogSong({
+    songId: 's',
+    candidates: [[5000, 9000, 13_000, 17_000].map((s) => ({ startMs: s, text: 'tum hi', words: [w(s, s + 1000), w(s + 1000, s + 2000)] }))],
+    f0,
+    durationMs: 40_000,
+    aligned: true,
+  });
+  assert.deepEqual(a.lines[1].words, [w(9000, 10_000), w(10_000, 12_250)]);
 });
 
 test('bestOffset finds the shift of a video with a longer intro', () => {

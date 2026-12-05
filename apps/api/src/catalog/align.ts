@@ -1,11 +1,13 @@
 /**
- * Line times for lyrics that have none: runs apps/lyrics-align/align.py (forced alignment) on the
- * separated vocal. Optional: without its Python environment such songs can't be imported.
+ * Line and word times from the separated vocal: runs apps/lyrics-align/align.py (forced alignment)
+ * on it. Used for every catalog song when set up (synced lyrics are then only the words and their
+ * order); without its Python environment songs keep their LRC times and untimed lyrics can't be imported.
  */
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { LineWord } from '../shared.ts';
 import type { LrcEntry } from './lrclib.ts';
 import { lastErrorLine } from './process.ts';
 
@@ -14,6 +16,8 @@ export interface AlignedLine {
   endMs: number;
   /** 0..1, how sure the model is that the line is sung there. */
   score: number;
+  /** When each word is sung: one per whitespace-separated word of the line's text, in order, inside the line. */
+  words?: LineWord[];
 }
 
 export interface AlignResult {
@@ -34,8 +38,116 @@ export interface LyricsAligner {
  * and is still mostly placed right.
  */
 export const MIN_ALIGN_SCORE = 0.3;
+/**
+ * To replace an LRC's own times the median must be higher: another song's Hindi words scored 0.33 on
+ * "Likhe Jo Khat Tujhe" (its own words 0.77; elsewhere right words measured 0.40 and up).
+ */
+export const TRUST_ALIGN_SCORE = 0.4;
+/** A line the model scores below this was barely heard (or isn't sung at all). */
+export const WEAK_LINE_SCORE = 0.1;
+/** Forced alignment squeezes words that aren't sung into a few frames each; sung letters take longer. */
+export const CRAMMED_MS_PER_LETTER = 40;
+/** A line whose span is this little voiced (by the pitch track) is placed where nobody sings. */
+const SILENT_VOICED = 0.1;
+/** More than this share of weak, crammed or silent lines and the alignment is not trusted. */
+export const MAX_BAD_SHARE = 0.25;
+/** Singing this far from every line still belongs to one (a held note, a breath early). */
+const COVER_PAD_MS = 2000;
+/** More than this share of the singing away from every line: the words are only part of what is sung (a video that sings the song twice). */
+export const MAX_UNCOVERED = 0.3;
+
+export interface AlignmentVerdict {
+  ok: boolean;
+  /** Why it is not trusted ('' when it is), and the numbers behind it, for the log. */
+  reason: string;
+  stats: { score: number; lines: number; weak: number; crammed: number; silent: number; backwards: number; uncovered: number; firstMs: number; lastMs: number };
+}
+
+/**
+ * Whether an alignment can be used as the song's timing: its words are what is sung (median score),
+ * most lines are heard, take a believable time and sit where the vocal is voiced, they come in order,
+ * cover most of the singing and all of them fit inside the song. `voiced(a, b)` is the 0..1 voiced
+ * share of the vocal in [a, b).
+ */
+export function judgeAlignment(texts: string[], result: AlignResult, voiced: (startMs: number, endMs: number) => number, songMs: number): AlignmentVerdict {
+  const letters = (t: string) => t.normalize('NFKD').replace(/[^\p{L}]/gu, '').length;
+  let weak = 0;
+  let crammed = 0;
+  let silent = 0;
+  let backwards = 0;
+  let prevStart = -Infinity;
+  let firstMs = Infinity;
+  let lastMs = -Infinity;
+  const spans: [number, number][] = [];
+  const counted = texts.filter((t) => letters(t) > 0).length;
+  texts.forEach((text, i) => {
+    const line = result.lines[i];
+    if (!letters(text)) return;
+    if (!line) {
+      weak++;
+      return;
+    }
+    if (line.score < WEAK_LINE_SCORE) weak++;
+    if (line.endMs - line.startMs < CRAMMED_MS_PER_LETTER * letters(text)) crammed++;
+    if (voiced(line.startMs, Math.max(line.endMs, line.startMs + 1000)) < SILENT_VOICED) silent++;
+    if (line.startMs < prevStart) backwards++;
+    prevStart = line.startMs;
+    spans.push([line.startMs - COVER_PAD_MS, line.endMs + COVER_PAD_MS]);
+    firstMs = Math.min(firstMs, line.startMs);
+    lastMs = Math.max(lastMs, line.endMs);
+  });
+  const uncovered = Math.round(uncoveredShare(spans, voiced, songMs) * 100) / 100;
+  const stats = { score: result.score, lines: counted, weak, crammed, silent, backwards, uncovered, firstMs, lastMs };
+  const max = Math.floor(counted * MAX_BAD_SHARE);
+  const reason =
+    !counted || !Number.isFinite(firstMs) ? 'no line was placed'
+    : result.score < TRUST_ALIGN_SCORE ? `median score ${result.score} < ${TRUST_ALIGN_SCORE}`
+    : weak > max ? `${weak}/${counted} lines barely heard`
+    : crammed > max ? `${crammed}/${counted} lines crammed`
+    : silent > max ? `${silent}/${counted} lines where nobody sings`
+    : backwards > 0 ? `${backwards} lines out of order`
+    : uncovered > MAX_UNCOVERED ? `${Math.round(uncovered * 100)}% of the singing is away from every line`
+    : firstMs < 0 || lastMs > songMs + 1000 ? `lines run ${firstMs}..${lastMs} ms, outside the ${songMs} ms song`
+    : '';
+  return { ok: !reason, reason, stats };
+}
+
+/** 0..1: the share of the vocal's voiced time outside all `spans`. */
+function uncoveredShare(spans: [number, number][], voiced: (startMs: number, endMs: number) => number, songMs: number): number {
+  const total = voiced(0, songMs) * songMs;
+  if (total <= 0) return 0;
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  let out = 0;
+  let at = 0;
+  for (const [a, b] of sorted) {
+    if (a > at) out += voiced(at, a) * (a - at);
+    at = Math.max(at, b);
+  }
+  if (songMs > at) out += voiced(at, songMs) * (songMs - at);
+  return out / total;
+}
+
 /** A held last syllable rings on after the model hears its letter; beyond this the line is over. */
 const HOLD_MS = 2500;
+
+/** The words of a line, split as the client splits them (packages/shared/src/words.ts). */
+export const wordsOf = (text: string): string[] => text.split(/\s+/).filter(Boolean);
+
+/**
+ * The aligner's word times for a line when they fit it: one per word of `text`, in order, inside the
+ * line, and the line was heard. Anything else is dropped (the client then estimates the words from the notes).
+ */
+export function checkedWords(text: string, line: AlignedLine): LineWord[] | undefined {
+  const words = line.words;
+  if (line.score < WEAK_LINE_SCORE || !Array.isArray(words) || !words.length || words.length !== wordsOf(text).length) return undefined;
+  let prev = line.startMs;
+  for (const w of words) {
+    if (!w || !Number.isFinite(w.startMs) || !Number.isFinite(w.endMs)) return undefined;
+    if (w.startMs < prev || w.endMs < w.startMs || w.endMs > line.endMs) return undefined;
+    prev = w.endMs;
+  }
+  return words.map((w) => ({ startMs: Math.round(w.startMs), endMs: Math.round(w.endMs) }));
+}
 
 /** Timed entries (with gap markers after lines that end well before the next) for analyseCatalogSong. */
 export function entriesFromAlignment(texts: string[], result: AlignResult): LrcEntry[] {
@@ -45,7 +157,8 @@ export function entriesFromAlignment(texts: string[], result: AlignResult): LrcE
     .sort((a, b) => a.line.startMs - b.line.startMs);
   const out: LrcEntry[] = [];
   sung.forEach(({ text, line }, i) => {
-    out.push({ startMs: line.startMs, text });
+    const words = checkedWords(text, line);
+    out.push(words ? { startMs: line.startMs, text, words } : { startMs: line.startMs, text });
     const gapMs = line.endMs + HOLD_MS;
     const next = sung[i + 1]?.line.startMs ?? Infinity;
     if (gapMs < next) out.push({ startMs: gapMs, text: '' });

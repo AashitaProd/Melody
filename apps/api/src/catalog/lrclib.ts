@@ -3,12 +3,16 @@
  * generic User-Agent and the song's title, artist and length: no user data.
  */
 
+import type { LineWord } from '../shared.ts';
+
 type Fetch = typeof fetch;
 
 /** One timed lyric line. Empty `text` marks where the previous line stops (a gap in the LRC). */
 export interface LrcEntry {
   startMs: number;
   text: string;
+  /** When each word of `text` is sung (one per word, measured from the vocal); only lines timed by the aligner have them. */
+  words?: LineWord[];
 }
 
 export interface ParsedLrc {
