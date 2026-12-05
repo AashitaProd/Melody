@@ -131,6 +131,21 @@ export function withWords(texts: string[], aligned: HeardLine[], words: HeardWor
   });
 }
 
+/** A line Whisper fits into less than this share of the fastest singing is not sung there. */
+const SQUEEZED_ROOM = 0.5;
+
+/**
+ * Without the words Whisper heard, the forced alignment still places every line, also those the
+ * singer never got to: they end up squeezed together, mostly at the very end of the song (a line of
+ * six words in a tenth of a second). Such a line may be left out instead of shown in the outro.
+ */
+export function squeezedUnsung(texts: string[], aligned: HeardLine[]): HeardLine[] {
+  return aligned.map((line, i) => {
+    const room = (line.endMs - line.startMs) / (syllables(texts[i]) * FASTEST_SYLLABLE_MS);
+    return room < SQUEEZED_ROOM && line.score < HIGH_SCORE ? { ...line, score: 0, unsung: true } : line;
+  });
+}
+
 /**
  * The words of a heard line: where Whisper heard them sung, not only where the forced alignment put
  * them. The forced alignment places every word of the text, also one the singer left out or sang
@@ -469,10 +484,11 @@ export function whisperListener(python: string, script: string, log: TimingLog =
   return (audioPath, texts, language, timeoutMs) => {
     const run = queue.then(async () => {
       const stdout = await runPython(python, [script, audioPath, '--language', language], JSON.stringify({ lines: texts }), timeoutMs);
-      const { lines, words } = JSON.parse(stdout) as { lines?: HeardLine[]; words?: HeardWord[] };
+      const { lines, words, heardError } = JSON.parse(stdout) as { lines?: HeardLine[]; words?: HeardWord[]; heardError?: string };
       if (!Array.isArray(lines) || lines.length !== texts.length) throw new Error('unexpected answer');
-      log(`[timing] Whisper aligned the lines:\n${describeLines(texts, lines)}\n[timing] Whisper heard: ${describeWords(words)}`);
-      return words?.length ? withWords(texts, lines, words) : lines;
+      const why = !words?.length && heardError ? ` (${heardError})` : '';
+      log(`[timing] Whisper aligned the lines:\n${describeLines(texts, lines)}\n[timing] Whisper heard: ${describeWords(words)}${why}`);
+      return words?.length ? withWords(texts, lines, words) : squeezedUnsung(texts, lines);
     });
     queue = run.catch(() => {});
     return run;

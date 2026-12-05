@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PitchTrack } from '../src/catalog/analysis.ts';
-import { describeLines, describeWords, heardShare, placeLines, placeWords, SongTimer, sungPhrases, syllablePace, withWords, WELL_SUNG_SHARE, type AlignedWord, type HeardLine, type Listener } from '../src/music/timing.ts';
+import { describeLines, describeWords, heardShare, placeLines, placeWords, SongTimer, squeezedUnsung, sungPhrases, syllablePace, withWords, WELL_SUNG_SHARE, type AlignedWord, type HeardLine, type Listener } from '../src/music/timing.ts';
 import { consonants, matchWords, type HeardWord } from '../src/music/heard-words.ts';
 import type { LyricLine } from '../src/shared.ts';
 
@@ -320,4 +320,17 @@ test('timer: words of each line where Whisper heard them, and old word times dro
   const out = (await timer.time({ lines: withOld, durationMs: 41_000 }, new Uint8Array([1]), 'pa'))!;
   assert.deepEqual(out[2].words?.map((w) => w.startMs), [10150, 10550, 10950, 11350, 11750, 12150, 12550]);
   assert.equal(out[1].words, undefined);
+});
+
+test('without the words heard, lines squeezed into the end of the song may be left out', () => {
+  const texts = ['मिलकर ये धुन फिर से गाएँ', 'तो ये शाम हुई और भी प्यारी', 'बातों में कुछ पल ठहर जाएँ'];
+  // Measured on a real song: Whisper put the last lines it could not find into the song's last tenth of a second.
+  const aligned = heard([[105360, 110320, 0.95], [126020, 126080, 0.37], [130040, 130040, 0]]);
+  const out = squeezedUnsung(texts, aligned);
+  assert.deepEqual(out[0], aligned[0]);
+  assert.equal(out[1].unsung, true);
+  assert.equal(out[1].score, 0);
+  assert.equal(out[2].unsung, true);
+  // A short line that Whisper is sure of stays.
+  assert.equal(squeezedUnsung(['ओ'], heard([[1000, 1040, 0.9]]))[0].unsung, undefined);
 });
