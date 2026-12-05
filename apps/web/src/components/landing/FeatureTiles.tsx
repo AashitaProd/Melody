@@ -7,36 +7,48 @@ import { SITE_WITHOUT_OWN_VOICE, SITE_WITHOUT_SEARCH } from "@/components/catalo
 import { RangeKeyboard } from "./RangeKeyboard";
 
 /*
- * Below the hero: the three things SongMate does, one calm row each (drawing on one side, a title and
- * one line on the other, alternating on wide screens), then the smaller features as a single quiet line.
- * The owner found the earlier seven-tile grid cluttered, so keep this to three rows.
+ * Below the hero: the three things SongMate does, each on its own full screen like the hero (a drawing,
+ * then a big centred title, one line and a link), on alternating grey and white bands so each reads as
+ * a separate page. Then the smaller features as one quiet line. The owner found the earlier seven-tile
+ * grid cluttered and asked for this separation, so keep it to three.
+ * Make your own sits on grey because its "rain on a Sunday" chip is page-coloured and needs a band behind it.
  */
 
-type Row = { href: string; title: string; line: string; art: ReactNode };
+type Page = { id: string; href: string; title: string; line: string; art: ReactNode; band: boolean };
 
-const ROWS: Row[] = [
+const PAGES: Page[] = [
   {
+    id: "sing",
     href: "/app/search",
     title: SITE_WITHOUT_SEARCH ? "Sing a song" : "Sing any song",
     line: "A line follows your voice, and the words light up as you sing.",
     art: (
-      <div className="space-y-8">
+      <div className="space-y-10 text-center [&_p]:mx-auto">
         <PitchLaneArt />
         <LyricsArt />
       </div>
     ),
+    band: true,
   },
   {
-    href: "/app/create",
-    title: "Make your own",
-    line: SITE_WITHOUT_OWN_VOICE ? "One thought becomes a song." : "One thought becomes a song, sung in your own voice if you like.",
-    art: <CreateArt />,
-  },
-  {
+    id: "voice",
     href: "/app/voice-test",
     title: "Fits your voice",
     line: "A short test finds the notes that suit you.",
     art: <RangeKeyboard />,
+    band: false,
+  },
+  {
+    id: "create",
+    href: "/app/create",
+    title: "Make your own",
+    line: SITE_WITHOUT_OWN_VOICE ? "One thought becomes a song." : "One thought becomes a song, sung in your own voice if you like.",
+    art: (
+      <div className="[&>div]:items-center">
+        <CreateArt />
+      </div>
+    ),
+    band: true,
   },
 ];
 
@@ -48,32 +60,28 @@ const ALSO = [
 
 export function FeatureTiles() {
   return (
-    <section className="mx-auto max-w-5xl px-6 pb-24 sm:pb-32" aria-labelledby="features-title">
-      <h2 id="features-title" className="sr-only">
-        What SongMate does
-      </h2>
-
-      <div className="motion-always space-y-20 sm:space-y-28">
-        {ROWS.map(({ href, title, line, art }, i) => (
-          <Link key={title} href={href} className="group grid items-center gap-8 md:grid-cols-2 md:gap-16">
-            <div className={cx("w-full", i % 2 === 1 && "md:order-2")} aria-hidden>
-              {art}
-            </div>
-            <div>
-              <h3 className="flex items-center gap-2 text-3xl font-bold tracking-[-0.03em] sm:text-4xl">
-                {title}
-                <ArrowRight
-                  className="size-6 text-accent opacity-0 transition-all group-hover:translate-x-1 group-hover:opacity-100 group-focus-visible:opacity-100"
-                  aria-hidden
-                />
-              </h3>
-              <p className="mt-3 max-w-sm text-lg text-muted">{line}</p>
-            </div>
+    <>
+      {PAGES.map(({ id, href, title, line, art, band }) => (
+        <section
+          key={id}
+          aria-labelledby={`${id}-title`}
+          className={cx("motion-always flex min-h-svh flex-col items-center justify-center px-6 py-24", band && "bg-card")}
+        >
+          <div className="w-full max-w-xl" aria-hidden>
+            {art}
+          </div>
+          <h2 id={`${id}-title`} className="mt-16 text-center text-[2.5rem] leading-none font-bold tracking-[-0.04em] sm:text-6xl">
+            {title}
+          </h2>
+          <p className="mt-5 max-w-md text-center text-lg text-balance text-muted">{line}</p>
+          <Link href={href} className="group mt-8 inline-flex min-h-11 items-center gap-1.5 font-semibold text-accent">
+            Try it
+            <ArrowRight className="size-4 transition-transform group-hover:translate-x-1" aria-hidden />
           </Link>
-        ))}
-      </div>
+        </section>
+      ))}
 
-      <p className="mt-24 flex flex-col items-center justify-center gap-x-3 gap-y-2 text-center text-muted sm:mt-32 sm:flex-row">
+      <p className="flex flex-col items-center justify-center gap-x-3 gap-y-2 px-6 pt-24 pb-16 text-center text-muted sm:flex-row sm:pt-32 sm:pb-20">
         {ALSO.map(({ href, label }, i) => (
           <span key={label} className="flex items-center gap-3">
             {i > 0 && <span className="hidden size-1 rounded-full bg-accent sm:block" aria-hidden />}
@@ -83,6 +91,6 @@ export function FeatureTiles() {
           </span>
         ))}
       </p>
-    </section>
+    </>
   );
 }
