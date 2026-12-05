@@ -80,6 +80,40 @@ export interface PushSubscriptionRecord {
 /** The most browsers one user gets push messages on; the ones not seen for longest go first. */
 export const MAX_PUSH_SUBSCRIPTIONS = 10;
 
+/** A new account: a password, a Google id, a passkey (saved after), or more than one. */
+export interface NewAccount {
+  email: string;
+  passwordHash: string | null;
+  displayName: string;
+  googleSub?: string;
+}
+
+/** A WebAuthn credential (passkey) of an account. */
+export interface Passkey {
+  /** The credential id, base64url. */
+  id: string;
+  userId: string;
+  /** COSE-encoded public key. */
+  publicKey: Uint8Array;
+  counter: number;
+  transports: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+/** A passkey ceremony in progress (one use, a few minutes). */
+export interface AuthChallenge {
+  id: string;
+  challenge: string;
+  purpose: 'register' | 'login';
+  /** Adding a passkey to this account. */
+  userId?: string;
+  /** Making a new account with a passkey. */
+  email?: string;
+  displayName?: string;
+  expiresAt: Date;
+}
+
 export class EmailTakenError extends Error {
   constructor() {
     super('An account with this email already exists.');
@@ -125,14 +159,28 @@ export interface Repo {
   getUser(id: string): Promise<User | undefined>;
   getUserByEmail(email: string): Promise<UserWithSecret | undefined>;
   /** Throws EmailTakenError when the email is already registered (case-insensitive). */
-  createUser(input: { email: string; passwordHash: string; displayName: string }): Promise<User>;
+  createUser(input: NewAccount): Promise<User>;
   /** A new guest of its own (one per device; GUEST_USER_ID is the old shared one). */
   createGuest(): Promise<User>;
   /**
    * Turns a device's guest into a full account, keeping its id and everything it made, and ends its
    * guest sessions. Undefined when `userId` is not such a guest. Throws EmailTakenError like createUser.
    */
-  upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }): Promise<User | undefined>;
+  upgradeGuest(userId: string, input: NewAccount): Promise<User | undefined>;
+  /** The account that signs in with this Google id. */
+  getUserByGoogleSub(sub: string): Promise<User | undefined>;
+  /** Lets the account sign in with Google from now on. */
+  linkGoogle(userId: string, sub: string): Promise<void>;
+  savePasskey(passkey: Omit<Passkey, 'createdAt' | 'lastUsedAt'>): Promise<void>;
+  getPasskey(id: string): Promise<Passkey | undefined>;
+  listPasskeys(userId: string): Promise<Passkey[]>;
+  /** Notes a sign-in with the passkey and the authenticator's new counter. */
+  usedPasskey(id: string, counter: number): Promise<void>;
+  /** False when the user has no such passkey. */
+  deletePasskey(userId: string, id: string): Promise<boolean>;
+  saveChallenge(challenge: AuthChallenge): Promise<void>;
+  /** The challenge, removed so it can't be used twice; undefined when unknown or expired. */
+  takeChallenge(id: string): Promise<AuthChallenge | undefined>;
   /** Notes that the user made a request now (guests unseen for long get deleted). */
   touchUser(userId: string): Promise<void>;
   /** Device guests (never GUEST_USER_ID) last seen before `before`, oldest first. */
@@ -252,6 +300,9 @@ const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) => b.cr
 export class MemoryRepo implements Repo {
   private users = new Map<string, UserWithSecret>();
   private seen = new Map<string, Date>();
+  private googleSubs = new Map<string, string>();
+  private passkeys = new Map<string, Passkey>();
+  private challenges = new Map<string, AuthChallenge>();
   private sessions = new Map<string, { userId: string; expiresAt: Date }>();
   private voice = new Map<string, VoiceProfile>();
   private songs = new Map<string, { userId: string; song: Song }>();
@@ -301,7 +352,7 @@ export class MemoryRepo implements Repo {
     const u = [...this.users.values()].find((u) => u.email?.toLowerCase() === e);
     return u && this.withStreak(u);
   }
-  async createUser(input: { email: string; passwordHash: string; displayName: string }) {
+  async createUser({ googleSub, ...input }: NewAccount) {
     if (await this.getUserByEmail(input.email)) throw new EmailTakenError();
     const u: UserWithSecret = {
       id: randomUUID(),
@@ -313,6 +364,7 @@ export class MemoryRepo implements Repo {
       ...input,
     };
     this.users.set(u.id, u);
+    if (googleSub) this.googleSubs.set(googleSub, u.id);
     return this.publicUser(u);
   }
   async createGuest() {
@@ -331,13 +383,48 @@ export class MemoryRepo implements Repo {
     this.seen.set(u.id, this.now());
     return this.publicUser(u);
   }
-  async upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }) {
+  async upgradeGuest(userId: string, { googleSub, ...input }: NewAccount) {
     const u = this.users.get(userId);
     if (!u?.isGuest || userId === GUEST_USER_ID) return undefined;
     if (await this.getUserByEmail(input.email)) throw new EmailTakenError();
     Object.assign(u, input, { isGuest: false });
+    if (googleSub) this.googleSubs.set(googleSub, userId);
     for (const [k, s] of this.sessions) if (s.userId === userId) this.sessions.delete(k);
     return this.publicUser(u);
+  }
+  async getUserByGoogleSub(sub: string) {
+    const id = this.googleSubs.get(sub);
+    return id ? this.getUser(id) : undefined;
+  }
+  async linkGoogle(userId: string, sub: string) {
+    for (const [k, v] of this.googleSubs) if (v === userId) this.googleSubs.delete(k);
+    this.googleSubs.set(sub, userId);
+  }
+  async savePasskey(p: Omit<Passkey, 'createdAt' | 'lastUsedAt'>) {
+    this.passkeys.set(p.id, { ...p, publicKey: new Uint8Array(p.publicKey), transports: [...p.transports], createdAt: this.now().toISOString(), lastUsedAt: null });
+  }
+  async getPasskey(id: string) {
+    const p = this.passkeys.get(id);
+    return p && { ...p, publicKey: new Uint8Array(p.publicKey), transports: [...p.transports] };
+  }
+  async listPasskeys(userId: string) {
+    return [...this.passkeys.values()].filter((p) => p.userId === userId).map((p) => ({ ...p, publicKey: new Uint8Array(p.publicKey), transports: [...p.transports] }));
+  }
+  async usedPasskey(id: string, counter: number) {
+    const p = this.passkeys.get(id);
+    if (p) Object.assign(p, { counter, lastUsedAt: this.now().toISOString() });
+  }
+  async deletePasskey(userId: string, id: string) {
+    if (this.passkeys.get(id)?.userId !== userId) return false;
+    return this.passkeys.delete(id);
+  }
+  async saveChallenge(c: AuthChallenge) {
+    this.challenges.set(c.id, { ...c });
+  }
+  async takeChallenge(id: string) {
+    const c = this.challenges.get(id);
+    this.challenges.delete(id);
+    return c && c.expiresAt > new Date() ? c : undefined;
   }
   async touchUser(userId: string) {
     if (this.users.has(userId)) this.seen.set(userId, this.now());
@@ -358,6 +445,9 @@ export class MemoryRepo implements Repo {
     this.generations.delete(userId);
     this.exercises.delete(userId);
     for (const [k, p] of this.push) if (p.userId === userId) this.push.delete(k);
+    for (const [k, v] of this.googleSubs) if (v === userId) this.googleSubs.delete(k);
+    for (const [k, p] of this.passkeys) if (p.userId === userId) this.passkeys.delete(k);
+    for (const [k, c] of this.challenges) if (c.userId === userId) this.challenges.delete(k);
     for (const m of [this.sessions, this.songs, this.takes, this.toolRuns, this.jobs] as Map<string, { userId: string }>[])
       for (const [k, v] of m) if (v.userId === userId) m.delete(k);
     this.creditEvents = this.creditEvents.filter((e) => e.userId !== userId);

@@ -7,6 +7,7 @@
  */
 import pg from 'pg';
 import { createApp } from './app.ts';
+import { GoogleVerifier } from './google.ts';
 import { OffAi } from './ai/service.ts';
 import { JobRunner } from './jobs.ts';
 import { MockMusicProvider, mockAudioUrls } from './music/mock.ts';
@@ -45,5 +46,6 @@ export function createServerlessApp(opts: {
     // Set by Vercel itself: visitors can't choose it.
     clientIp: (headers) => headers.get('x-real-ip') ?? undefined,
     maxPerUser: { songs: 50, takes: 500 },
+    google: process.env.GOOGLE_CLIENT_ID?.trim() ? new GoogleVerifier(process.env.GOOGLE_CLIENT_ID.trim()) : undefined,
   });
 }

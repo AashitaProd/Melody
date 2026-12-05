@@ -266,13 +266,14 @@ const FALLBACK_MESSAGE: Record<number, string> = {
 
 interface RequestOptions {
   signal?: AbortSignal;
-  auth?: boolean;
+  /** false: no token. "ifAny": the token this browser has, without making a guest first. Default: a guest is made if needed. */
+  auth?: boolean | "ifAny";
   headers?: Record<string, string>;
 }
 
 /** Sends a request; throws an ApiError unless the answer is a good one. */
 async function send(method: Method, path: string, body?: unknown, opts: RequestOptions = {}): Promise<Response> {
-  if (opts.auth !== false) await ensureSession();
+  if (opts.auth === undefined || opts.auth === true) await ensureSession();
   const token = opts.auth === false ? null : getToken();
   const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
   // A Blob (take audio) goes up as the raw body with its own type; everything else is JSON.
@@ -312,6 +313,9 @@ async function readJson(res: Response): Promise<unknown> {
   return data;
 }
 
+/** 401 codes that mean the session is gone (anything else: the sign-in attempt itself failed). */
+const SESSION_ENDED = new Set(["invalid_token", "sign_in_required", "http_401"]);
+
 async function failure(res: Response, token: string | null): Promise<ApiError> {
   const e = ((await readJson(res)) as { error?: { code?: unknown; message?: unknown; details?: unknown } } | null)?.error;
   const code = typeof e?.code === "string" ? e.code : `http_${res.status}`;
@@ -320,7 +324,8 @@ async function failure(res: Response, token: string | null): Promise<ApiError> {
   const ra = res.headers.get("Retry-After");
   const retryAfterSec = ra && /^\d+$/.test(ra.trim()) ? Number(ra) : undefined;
   // The handler checks the token is still the current one: a late answer must not drop a newer session.
-  if (res.status === 401 && token && onUnauthorized) onUnauthorized(token);
+  // Only for an ended session: a Google token or passkey that didn't work says nothing about this one.
+  if (res.status === 401 && token && onUnauthorized && SESSION_ENDED.has(code)) onUnauthorized(token);
   return new ApiError(res.status, code, message, details, retryAfterSec);
 }
 
@@ -373,6 +378,26 @@ export interface MeResponse {
 export interface AuthResponse {
   token: string;
   user: ApiUser;
+  /** Google and passkey sign-ups: this browser's guest became the account (it keeps its songs). */
+  guestKept?: boolean;
+}
+
+/** What the sign-in page can offer (GET /api/auth-options). */
+export interface AuthOptions {
+  google: { clientId: string } | null;
+  passkeys: boolean;
+}
+
+/** A WebAuthn ceremony started by the server: its options go to the browser, the id comes back with the answer. */
+export interface PasskeyChallenge<O> {
+  challengeId: string;
+  options: O;
+}
+
+export interface PasskeyInfo {
+  id: string;
+  createdAt: string;
+  lastUsedAt: string | null;
 }
 
 export type JobStatus = "queued" | "running" | "done" | "failed";
@@ -479,6 +504,20 @@ export const api = {
     return r;
   },
   login: (input: { email: string; password: string }) => request<AuthResponse>("POST", "/api/auth/login", input, { auth: false }),
+  authOptions: () => request<AuthOptions>("GET", "/api/auth-options", undefined, { auth: false }),
+  /** Google's ID token. Sent with this browser's guest, if any, so a new account keeps what the guest made. */
+  google: (credential: string) => request<AuthResponse>("POST", "/api/auth/google", { credential }, { auth: "ifAny" }),
+  /** With an email: a new account. Signed in: a passkey for this account. */
+  passkeyRegisterOptions: <O>(input: { email?: string; displayName?: string }) =>
+    request<PasskeyChallenge<O>>("POST", "/api/auth/passkey/register/options", input, { auth: "ifAny" }),
+  /** A new account's session, or `{ added: true }` when the passkey went to the signed-in account. */
+  passkeyRegisterVerify: (challengeId: string, response: unknown) =>
+    request<AuthResponse | { added: true }>("POST", "/api/auth/passkey/register/verify", { challengeId, response }, { auth: "ifAny" }),
+  passkeyLoginOptions: <O>() => request<PasskeyChallenge<O>>("POST", "/api/auth/passkey/login/options", {}, { auth: false }),
+  passkeyLoginVerify: (challengeId: string, response: unknown) =>
+    request<AuthResponse>("POST", "/api/auth/passkey/login/verify", { challengeId, response }, { auth: false }),
+  passkeys: () => request<PasskeyInfo[]>("GET", "/api/profile/passkeys"),
+  deletePasskey: (id: string) => request<void>("DELETE", `/api/profile/passkeys/${encodeURIComponent(id)}`),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<MeResponse>("GET", "/api/me"),
   billing: () => request<BillingInfo>("GET", "/api/billing"),

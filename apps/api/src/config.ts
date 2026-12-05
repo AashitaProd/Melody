@@ -49,6 +49,16 @@ export interface Config {
    * gets a private guest account, sign-ins and guests are limited per address, and songs/takes per user.
    */
   publicServer: boolean;
+  /** "Sign in with Google": the OAuth client id from Google Cloud (GOOGLE_CLIENT_ID). Unset: no Google button. */
+  googleClientId?: string;
+  /** Website addresses passkeys may be used from (PASSKEY_ORIGINS, comma-separated). Unset: the request's own address. */
+  passkeyOrigins?: string[];
+}
+
+/** A comma-separated list; undefined when empty. */
+function listEnv(v: string | undefined): string[] | undefined {
+  const list = (v ?? '').split(',').map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean);
+  return list.length ? list : undefined;
 }
 
 /** True when the Anthropic SDK has something to authenticate with. */
@@ -125,6 +135,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     catalogEnabled: env.CATALOG_ENABLED !== '0',
     billingEnabled: env.BILLING_ENABLED === '1' || env.BILLING_ENABLED === 'true',
     publicServer: env.PUBLIC_SERVER === '1' || env.PUBLIC_SERVER === 'true',
+    googleClientId: env.GOOGLE_CLIENT_ID?.trim() || undefined,
+    passkeyOrigins: listEnv(env.PASSKEY_ORIGINS),
   };
 }
 

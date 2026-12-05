@@ -259,6 +259,23 @@ export const SignupBodySchema = z.object({
   displayName: z.string().trim().min(1).max(60).optional(),
 });
 
+/** POST /api/auth/google: the ID token from Google's sign-in button. */
+export const GoogleSignInBodySchema = z.object({
+  credential: z.string().min(20).max(8192),
+});
+
+/** POST /api/auth/passkey/register/options. A new account needs an email; a signed-in account adds a passkey without one. */
+export const PasskeyRegisterOptionsBodySchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email('Enter a valid email address.')).pipe(z.string().max(254)).optional(),
+  displayName: z.string().trim().min(1).max(60).optional(),
+});
+
+/** POST /api/auth/passkey/{register,login}/verify: what the browser's WebAuthn call gave back, as JSON. */
+export const PasskeyVerifyBodySchema = z.object({
+  challengeId: z.string().min(1).max(100),
+  response: z.looseObject({ id: z.string().min(1).max(1024), type: z.string() }),
+});
+
 export const LoginBodySchema = z.object({
   email: z.string().trim().toLowerCase().max(254),
   password: z.string().min(1).max(200),

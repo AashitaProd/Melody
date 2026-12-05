@@ -31,6 +31,7 @@ import { allTools } from './tools/index.ts';
 import { ToolRunner } from './tools/runner.ts';
 import { setBillingEnabled } from './billing.ts';
 import { Accounts } from './accounts.ts';
+import { GoogleVerifier } from './google.ts';
 
 try {
   process.loadEnvFile('.env');
@@ -129,6 +130,8 @@ const app = createApp({
   tools,
   canSplitFour: stemSplit ? () => stemSplit.canSplitFour() : undefined,
   push,
+  google: config.googleClientId ? new GoogleVerifier(config.googleClientId) : undefined,
+  passkeyOrigins: config.passkeyOrigins,
   // Same protections as the serverless app. X-Real-IP comes from the proxy (nginx overwrites it), and the
   // server must listen only where that proxy can reach it.
   ...(config.publicServer && {

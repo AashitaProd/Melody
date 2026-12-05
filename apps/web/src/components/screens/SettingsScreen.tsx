@@ -14,6 +14,7 @@ import { consentUpload } from "@/components/voice/consentUpload";
 import { ButtonRow, Group, LinkRow, Row } from "@/components/voice/Group";
 import { InstallRow } from "@/components/pwa/InstallApp";
 import { NotificationsGroup } from "@/components/pwa/Notifications";
+import { PasskeysGroup } from "@/components/auth/PasskeysGroup";
 
 const PRO_PERKS = ["Unlimited songs", "Studio-quality AI voices & stems", "Full coach plan + weekly reports", "Download songs and takes"];
 
@@ -53,13 +54,13 @@ export function SettingsScreen() {
               onClick={async () => {
                 setSigningOut(true);
                 consentUpload.clear();
-                await signOut();
-                setSigningOut(false);
-                setMsg("Signed out. You're back on the guest account.");
+                await signOut(); // the app then goes to the sign-in page
               }}
             />
           </Group>
         )}
+
+        {!user.isGuest && <PasskeysGroup />}
 
         {billing && <PlanGroup billing={billing} />}
 

@@ -1,0 +1,31 @@
+/** Passkeys (WebAuthn): sign in with the fingerprint, face or PIN of this device or a phone nearby. */
+import { browserSupportsWebAuthn, startAuthentication, startRegistration } from "@simplewebauthn/browser";
+import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
+import { api, ApiError, type AuthResponse } from "./api";
+
+export function passkeysSupported(): boolean {
+  return typeof window !== "undefined" && browserSupportsWebAuthn();
+}
+
+/** Signs in with a passkey this device (or a phone nearby) has for this site. */
+export async function signInWithPasskey(): Promise<AuthResponse> {
+  const { challengeId, options } = await api.passkeyLoginOptions<PublicKeyCredentialRequestOptionsJSON>();
+  const response = await startAuthentication({ optionsJSON: options });
+  return api.passkeyLoginVerify(challengeId, response);
+}
+
+/** With an email: makes an account that signs in with a passkey. Signed in: adds a passkey to the account. */
+export async function createPasskey(input: { email?: string; displayName?: string } = {}) {
+  const { challengeId, options } = await api.passkeyRegisterOptions<PublicKeyCredentialCreationOptionsJSON>(input);
+  const response = await startRegistration({ optionsJSON: options });
+  return api.passkeyRegisterVerify(challengeId, response);
+}
+
+/** What to tell the person, or null when they closed the prompt themselves (nothing to say). */
+export function passkeyError(err: unknown): string | null {
+  if (err instanceof ApiError) return err.message;
+  const name = err instanceof Error ? err.name : "";
+  if (name === "NotAllowedError" || name === "AbortError") return null;
+  if (name === "InvalidStateError") return "This device already has a passkey for your account.";
+  return "Your device couldn't use a passkey here. Try another way to sign in.";
+}

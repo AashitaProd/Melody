@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
@@ -8,7 +8,10 @@ import { bestTranspose, buildLines, HISTORY_PAGE_SIZE, newSong, relayoutSong, sc
 import type { CreateSongInput, Exercise, Generation, GenerationKind, ProgressPoint, Song, VoiceProfile } from './shared.ts';
 import type { Config } from './config.ts';
 import { EmailTakenError, GUEST_USER_ID, sessionExpiry } from './repo.ts';
-import type { Repo, StoredTake, User } from './repo.ts';
+import type { NewAccount, Repo, StoredTake, User } from './repo.ts';
+import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server';
+import type { AuthenticationResponseJSON, AuthenticatorTransport, RegistrationResponseJSON } from '@simplewebauthn/server';
+import { InvalidGoogleTokenError, type GoogleVerifier } from './google.ts';
 import { GUEST_SESSION_DAYS, hashPassword, hashToken, newSessionToken, NO_PASSWORD_HASH, SESSION_DAYS, verifyPassword } from './auth.ts';
 import { Accounts } from './accounts.ts';
 import { getConnInfo } from '@hono/node-server/conninfo';
@@ -58,6 +61,9 @@ import {
   SuggestShayariBodySchema,
   SaveVoiceProfileBodySchema,
   SignupBodySchema,
+  GoogleSignInBodySchema,
+  PasskeyRegisterOptionsBodySchema,
+  PasskeyVerifyBodySchema,
   SongPictureBodySchema,
   SuggestLyricsBodySchema,
   UpdateSongBodySchema,
@@ -100,12 +106,22 @@ export interface AppDeps {
   maxPerUser?: { songs: number; takes: number };
   /** Push notifications (push.ts). Unset: the push routes answer 503. */
   push?: Notifier;
+  /** "Sign in with Google" (GOOGLE_CLIENT_ID). Unset: no Google button. */
+  google?: GoogleVerifier;
+  /**
+   * Website addresses passkeys may be used from (PASSKEY_ORIGINS), e.g. https://melody.aashita.ai.
+   * Unset: the address the request came in on (the website and API share it behind nginx), and localhost.
+   */
+  passkeyOrigins?: string[];
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 /** Reachable without a token on private-guest servers: signing in, and audio that players load by its unguessable URL. */
-const OPEN_PATH = /^\/api\/(auth\/(signup|login|logout|guest)\/?$|audio\/mock\/|media\/)/;
-const SIGNUP_PATH = /^\/api\/auth\/signup\/?$/;
+const OPEN_PATH = /^\/api\/(auth\/(signup|login|logout|guest|google|passkey\/(register|login)\/(options|verify))\/?$|auth-options\/?$|audio\/mock\/|media\/)/;
+/** Signing in or making an account: a session that ended must not get in the way. */
+const SIGNUP_PATH = /^\/api\/auth\/(signup|google|passkey\/(register|login)\/(options|verify))\/?$/;
+/** How long a passkey prompt may stay open. */
+const PASSKEY_CHALLENGE_MS = 5 * 60_000;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 /** The largest saved Create form: far more than one idea needs, with all its lyrics. */
 const MAX_IDEA_BYTES = 256 * 1024;
@@ -287,7 +303,7 @@ export function createApp(deps: AppDeps) {
   app.use('/api/*', async (c, next) => {
     const token = bearer(c);
     if (!token) {
-      if (deps.privateGuests && !OPEN_PATH.test(c.req.path)) throw new HttpError(401, 'sign_in_required', 'Please sign in or continue as a guest.');
+      if (deps.privateGuests && !OPEN_PATH.test(c.req.path)) throw new HttpError(401, 'sign_in_required', 'Please sign in.');
       c.set('userId', GUEST_USER_ID);
       return next();
     }
@@ -487,6 +503,206 @@ export function createApp(deps: AppDeps) {
   app.post('/api/auth/logout', async (c) => {
     const tokenHash = c.get('tokenHash');
     if (tokenHash) await repo.deleteSession(tokenHash);
+    return c.body(null, 204);
+  });
+
+  // What the sign-in page can offer.
+  app.get('/api/auth-options', (c) => c.json({ google: deps.google ? { clientId: deps.google.clientId } : null, passkeys: true }));
+
+  /**
+   * Signs in as `existing`, or makes the account: from the caller's device guest (which keeps what it
+   * made) when there is one, else new. `guestKept` tells the website the guest is the account now.
+   */
+  const signInOrCreate = async (c: Context<Env>, existing: User | undefined, account: NewAccount) => {
+    if (existing) return { ...(await startSession(existing)), guestKept: false, created: false };
+    try {
+      const caller = uid(c);
+      const upgraded = caller !== GUEST_USER_ID ? await repo.upgradeGuest(caller, account) : undefined;
+      const user = upgraded ?? (await repo.createUser(account));
+      return { ...(await startSession(user)), guestKept: !!upgraded, created: true };
+    } catch (err) {
+      if (err instanceof EmailTakenError) throw new HttpError(409, 'email_taken', 'An account with this email already exists. Sign in instead.');
+      throw err;
+    }
+  };
+
+  // "Sign in with Google": the ID token from Google's button. Finds the account by Google id, then by
+  // email (Google has checked the email is theirs, so that account gets linked), else makes one.
+  app.post('/api/auth/google', async (c) => {
+    if (!deps.google) throw new HttpError(503, 'google_off', 'Signing in with Google is not set up yet.');
+    const b = await body(c, GoogleSignInBodySchema);
+    await limitPerAddress(c, 'login', 60);
+    let who;
+    try {
+      who = await deps.google.verify(b.credential);
+    } catch (err) {
+      if (err instanceof InvalidGoogleTokenError) throw new HttpError(401, 'invalid_google_token', `${err.message} Please try again.`);
+      throw err;
+    }
+    let user = await repo.getUserByGoogleSub(who.sub);
+    if (!user) {
+      const byEmail = await repo.getUserByEmail(who.email);
+      if (byEmail && !byEmail.isGuest) {
+        await repo.linkGoogle(byEmail.id, who.sub);
+        const { passwordHash: _, ...u } = byEmail;
+        user = u;
+      }
+    }
+    const r = await signInOrCreate(c, user, { email: who.email, passwordHash: null, displayName: who.name ?? who.email.split('@')[0], googleSub: who.sub });
+    return c.json(r, r.created ? 201 : 200);
+  });
+
+  // ----- passkeys (WebAuthn): fingerprint, face or the device's PIN -----
+
+  /** The website address the passkey prompt ran on, and the domain passkeys belong to. */
+  const passkeySite = (c: Context<Env>) => {
+    const origin = c.req.header('Origin');
+    let url: URL | undefined;
+    try {
+      url = origin ? new URL(origin) : undefined;
+    } catch {
+      url = undefined;
+    }
+    if (!origin || !url) throw new HttpError(400, 'no_origin', 'Passkeys work from the website.');
+    const host = c.req.header('X-Forwarded-Host') ?? c.req.header('Host');
+    const allowed = deps.passkeyOrigins?.length
+      ? deps.passkeyOrigins.includes(origin) || LOCAL_ORIGIN.test(origin)
+      : LOCAL_ORIGIN.test(origin) || (url.protocol === 'https:' && url.host === host);
+    if (!allowed) throw new HttpError(403, 'origin_not_allowed', 'Passkeys can’t be used from this address.');
+    return { origin, rpID: url.hostname };
+  };
+
+  const newChallengeId = () => randomBytes(18).toString('base64url');
+
+  /** The caller's account when signed in to one (not a guest). */
+  const accountOf = async (c: Context<Env>) => {
+    if (uid(c) === GUEST_USER_ID) return undefined;
+    const user = await repo.getUser(uid(c));
+    return user && !user.isGuest ? user : undefined;
+  };
+
+  // Start adding a passkey: to the signed-in account, or (with an email) for a new account.
+  app.post('/api/auth/passkey/register/options', async (c) => {
+    const b = await body(c, PasskeyRegisterOptionsBodySchema);
+    await limitPerAddress(c, 'passkey', 120);
+    const { rpID } = passkeySite(c);
+    const account = await accountOf(c);
+    if (!account) {
+      if (!b.email) throw new HttpError(400, 'email_required', 'Enter your email to make an account with a passkey.');
+      const taken = await repo.getUserByEmail(b.email);
+      if (taken && !taken.isGuest) throw new HttpError(409, 'email_taken', 'An account with this email already exists. Sign in instead.');
+    }
+    const existing = account ? await repo.listPasskeys(account.id) : [];
+    const userName = account?.email ?? b.email!;
+    const options = await generateRegistrationOptions({
+      rpName: 'Melody',
+      rpID,
+      userName,
+      userDisplayName: account?.displayName ?? b.displayName ?? userName,
+      ...(account ? { userID: new TextEncoder().encode(account.id) } : {}),
+      attestationType: 'none',
+      excludeCredentials: existing.map((p) => ({ id: p.id, transports: p.transports })),
+      authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+    });
+    const challengeId = newChallengeId();
+    await repo.saveChallenge({
+      id: challengeId,
+      challenge: options.challenge,
+      purpose: 'register',
+      ...(account ? { userId: account.id } : { email: b.email!, ...(b.displayName ? { displayName: b.displayName } : {}) }),
+      expiresAt: new Date(Date.now() + PASSKEY_CHALLENGE_MS),
+    });
+    return c.json({ challengeId, options });
+  });
+
+  // Finish adding a passkey. For a new account this also makes the account and signs in.
+  app.post('/api/auth/passkey/register/verify', async (c) => {
+    const b = await body(c, PasskeyVerifyBodySchema);
+    await limitPerAddress(c, 'passkey', 120);
+    const { origin, rpID } = passkeySite(c);
+    const ch = await repo.takeChallenge(b.challengeId);
+    if (!ch || ch.purpose !== 'register') throw new HttpError(400, 'passkey_expired', 'That took too long. Please try again.');
+    if (ch.userId && ch.userId !== uid(c)) throw new HttpError(403, 'forbidden', 'Sign in again to add a passkey.');
+    let info;
+    try {
+      const v = await verifyRegistrationResponse({
+        response: b.response as unknown as RegistrationResponseJSON,
+        expectedChallenge: ch.challenge,
+        expectedOrigin: origin,
+        expectedRPID: rpID,
+        requireUserVerification: false,
+      });
+      if (!v.verified) throw new Error('not verified');
+      info = v.registrationInfo;
+    } catch {
+      throw new HttpError(400, 'passkey_failed', 'Your device could not make a passkey. Please try again.');
+    }
+    if (await repo.getPasskey(info.credential.id)) throw new HttpError(409, 'passkey_exists', 'This passkey is already saved.');
+    const passkey = (userId: string) => ({
+      id: info.credential.id,
+      userId,
+      publicKey: info.credential.publicKey,
+      counter: info.credential.counter,
+      transports: info.credential.transports ?? [],
+    });
+    if (ch.userId) {
+      await repo.savePasskey(passkey(ch.userId));
+      return c.json({ added: true }, 201);
+    }
+    const r = await signInOrCreate(c, undefined, { email: ch.email!, passwordHash: null, displayName: ch.displayName ?? ch.email!.split('@')[0] });
+    await repo.savePasskey(passkey(r.user.id));
+    return c.json(r, 201);
+  });
+
+  // Start signing in with a passkey: the device offers the passkeys it has for this site.
+  app.post('/api/auth/passkey/login/options', async (c) => {
+    await limitPerAddress(c, 'passkey', 120);
+    const { rpID } = passkeySite(c);
+    const options = await generateAuthenticationOptions({ rpID, userVerification: 'preferred' });
+    const challengeId = newChallengeId();
+    await repo.saveChallenge({ id: challengeId, challenge: options.challenge, purpose: 'login', expiresAt: new Date(Date.now() + PASSKEY_CHALLENGE_MS) });
+    return c.json({ challengeId, options });
+  });
+
+  app.post('/api/auth/passkey/login/verify', async (c) => {
+    const b = await body(c, PasskeyVerifyBodySchema);
+    await limitPerAddress(c, 'login', 60);
+    const { origin, rpID } = passkeySite(c);
+    const ch = await repo.takeChallenge(b.challengeId);
+    if (!ch || ch.purpose !== 'login') throw new HttpError(400, 'passkey_expired', 'That took too long. Please try again.');
+    const pk = await repo.getPasskey(b.response.id);
+    if (!pk) throw new HttpError(401, 'unknown_passkey', 'This passkey isn’t linked to a Melody account. Sign in another way, then add it in Settings.');
+    let newCounter;
+    try {
+      const v = await verifyAuthenticationResponse({
+        response: b.response as unknown as AuthenticationResponseJSON,
+        expectedChallenge: ch.challenge,
+        expectedOrigin: origin,
+        expectedRPID: rpID,
+        credential: { id: pk.id, publicKey: new Uint8Array(pk.publicKey), counter: pk.counter, transports: pk.transports as AuthenticatorTransport[] },
+        requireUserVerification: false,
+      });
+      if (!v.verified) throw new Error('not verified');
+      newCounter = v.authenticationInfo.newCounter;
+    } catch {
+      throw new HttpError(401, 'passkey_failed', 'That passkey didn’t work. Please try again.');
+    }
+    await repo.usedPasskey(pk.id, newCounter);
+    const user = await repo.getUser(pk.userId);
+    if (!user) throw new HttpError(401, 'unknown_passkey', 'This passkey isn’t linked to a Melody account.');
+    return c.json(await startSession(user));
+  });
+
+  // The signed-in account's passkeys, to see and remove them in Settings.
+  app.get('/api/profile/passkeys', async (c) => {
+    const account = await accountOf(c);
+    const list = account ? await repo.listPasskeys(account.id) : [];
+    return c.json(list.map((p) => ({ id: p.id, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt })));
+  });
+
+  app.delete('/api/profile/passkeys/:id', async (c) => {
+    const account = await accountOf(c);
+    if (!account || !(await repo.deletePasskey(account.id, c.req.param('id')))) throw notFound('Passkey', c.req.param('id'));
     return c.body(null, 204);
   });
 

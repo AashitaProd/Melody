@@ -3,7 +3,7 @@ import type { ArchivedFilter, Exercise, Generation, Idea, LyricLine, Shayari, So
 import type { Job } from '../jobs.ts';
 import { ActiveJobError, checkIdeaSave, EmailTakenError, GUEST_USER_ID, JobFinishedError, MAX_PUSH_SUBSCRIPTIONS, practiceDay, sessionExpiry, streakOf, withShayariDefaults } from '../repo.ts';
 import { countUse } from './usage.ts';
-import type { DraftSongResult, GenerationQuery, PushSubscriptionRecord, Repo, SaveIdeaResult, StoredTake, StoredToolRun, User, UserWithSecret } from '../repo.ts';
+import type { AuthChallenge, DraftSongResult, GenerationQuery, NewAccount, Passkey, PushSubscriptionRecord, Repo, SaveIdeaResult, StoredTake, StoredToolRun, User, UserWithSecret } from '../repo.ts';
 import { effectiveCredits, OutOfCreditsError, songCost } from '../billing.ts';
 
 // Return `date` columns as 'YYYY-MM-DD' strings instead of local-midnight Date objects.
@@ -25,6 +25,18 @@ function toUser(r: Row): UserWithSecret {
     creditsDay: r.credits_day,
     streakDays: streakOf([...(r.sung_at ?? []).map(practiceDay), ...(r.exercise_days ?? [])], practiceDay(new Date())),
     isGuest: r.is_guest,
+  };
+}
+
+function toPasskey(r: Row): Passkey {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    publicKey: new Uint8Array(r.public_key),
+    counter: Number(r.counter),
+    transports: r.transports ?? [],
+    createdAt: iso(r.created_at),
+    lastUsedAt: r.last_used_at ? iso(r.last_used_at) : null,
   };
 }
 
@@ -188,12 +200,13 @@ export class PgRepo implements Repo {
     return rows[0] ? toUser(rows[0]) : undefined;
   }
 
-  async createUser(input: { email: string; passwordHash: string; displayName: string }) {
+  async createUser(input: NewAccount) {
     try {
-      const { rows } = await this.pool.query('insert into users (email, password_hash, display_name) values ($1, $2, $3) returning *', [
+      const { rows } = await this.pool.query('insert into users (email, password_hash, display_name, google_sub) values ($1, $2, $3, $4) returning *', [
         input.email,
         input.passwordHash,
         input.displayName,
+        input.googleSub ?? null,
       ]);
       const { passwordHash: _, ...user } = toUser(rows[0]);
       return user;
@@ -209,12 +222,12 @@ export class PgRepo implements Repo {
     return user;
   }
 
-  async upgradeGuest(userId: string, input: { email: string; passwordHash: string; displayName: string }) {
+  async upgradeGuest(userId: string, input: NewAccount) {
     try {
       const upgraded = await this.tx(async (c) => {
         const { rowCount } = await c.query(
-          'update users set email = $3, password_hash = $4, display_name = $5, is_guest = false where id = $1 and is_guest and id <> $2',
-          [userId, GUEST_USER_ID, input.email, input.passwordHash, input.displayName],
+          'update users set email = $3, password_hash = $4, display_name = $5, google_sub = $6, is_guest = false where id = $1 and is_guest and id <> $2',
+          [userId, GUEST_USER_ID, input.email, input.passwordHash, input.displayName, input.googleSub ?? null],
         );
         if (!rowCount) return false;
         await c.query('delete from sessions where user_id = $1', [userId]);
@@ -225,6 +238,67 @@ export class PgRepo implements Repo {
       if ((err as { code?: string }).code === '23505') throw new EmailTakenError();
       throw err;
     }
+  }
+
+  async getUserByGoogleSub(sub: string) {
+    const { rows } = await this.pool.query('select id from users where google_sub = $1', [sub]);
+    return rows[0] ? this.getUser(rows[0].id) : undefined;
+  }
+
+  async linkGoogle(userId: string, sub: string) {
+    await this.pool.query('update users set google_sub = $2 where id = $1', [userId, sub]);
+  }
+
+  async savePasskey(p: Omit<Passkey, 'createdAt' | 'lastUsedAt'>) {
+    await this.pool.query('insert into passkeys (id, user_id, public_key, counter, transports) values ($1, $2, $3, $4, $5)', [
+      p.id,
+      p.userId,
+      Buffer.from(p.publicKey),
+      p.counter,
+      p.transports,
+    ]);
+  }
+
+  async getPasskey(id: string) {
+    const { rows } = await this.pool.query('select * from passkeys where id = $1', [id]);
+    return rows[0] ? toPasskey(rows[0]) : undefined;
+  }
+
+  async listPasskeys(userId: string) {
+    const { rows } = await this.pool.query('select * from passkeys where user_id = $1 order by created_at', [userId]);
+    return rows.map(toPasskey);
+  }
+
+  async usedPasskey(id: string, counter: number) {
+    await this.pool.query('update passkeys set counter = $2, last_used_at = now() where id = $1', [id, counter]);
+  }
+
+  async deletePasskey(userId: string, id: string) {
+    const { rowCount } = await this.pool.query('delete from passkeys where id = $1 and user_id = $2', [id, userId]);
+    return !!rowCount;
+  }
+
+  async saveChallenge(c: AuthChallenge) {
+    await this.pool.query('delete from auth_challenges where expires_at <= now()');
+    await this.pool.query(
+      'insert into auth_challenges (id, challenge, purpose, user_id, email, display_name, expires_at) values ($1, $2, $3, $4, $5, $6, $7)',
+      [c.id, c.challenge, c.purpose, c.userId ?? null, c.email ?? null, c.displayName ?? null, c.expiresAt],
+    );
+  }
+
+  async takeChallenge(id: string) {
+    const { rows } = await this.pool.query('delete from auth_challenges where id = $1 returning *', [id]);
+    const r = rows[0];
+    if (!r || new Date(r.expires_at) <= new Date()) return undefined;
+    return {
+      id: r.id,
+      challenge: r.challenge,
+      purpose: r.purpose,
+      ...(r.user_id ? { userId: r.user_id } : {}),
+      ...(r.email ? { email: r.email } : {}),
+      ...(r.display_name ? { displayName: r.display_name } : {}),
+      expiresAt: new Date(r.expires_at),
+    } satisfies AuthChallenge;
   }
 
   async touchUser(userId: string) {

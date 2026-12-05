@@ -49,6 +49,40 @@ test('users and sessions', opts, async () => {
   assert.equal(await repo.userIdForSession('t1'), undefined);
 });
 
+test('Google ids, passkeys and passkey challenges', opts, async () => {
+  const g = await repo.createUser({ email: 'goog@example.test', passwordHash: null, displayName: 'G', googleSub: 'sub-1' });
+  assert.equal((await repo.getUserByGoogleSub('sub-1'))?.id, g.id);
+  assert.equal((await repo.getUserByEmail('goog@example.test'))?.passwordHash, null);
+  const e = await repo.createUser({ email: 'mail@example.test', passwordHash: 'h', displayName: 'M' });
+  await repo.linkGoogle(e.id, 'sub-2');
+  assert.equal((await repo.getUserByGoogleSub('sub-2'))?.id, e.id);
+  assert.equal(await repo.getUserByGoogleSub('nobody'), undefined);
+  const guest = await repo.createGuest();
+  assert.equal((await repo.upgradeGuest(guest.id, { email: 'gg@example.test', passwordHash: null, displayName: 'GG', googleSub: 'sub-3' }))?.isGuest, false);
+  assert.equal((await repo.getUserByGoogleSub('sub-3'))?.id, guest.id);
+
+  await repo.savePasskey({ id: 'cred-1', userId: g.id, publicKey: new Uint8Array([1, 2, 3]), counter: 0, transports: ['internal', 'hybrid'] });
+  const pk = await repo.getPasskey('cred-1');
+  assert.deepEqual([pk?.userId, [...pk!.publicKey], pk?.counter, pk?.transports, pk?.lastUsedAt], [g.id, [1, 2, 3], 0, ['internal', 'hybrid'], null]);
+  await repo.usedPasskey('cred-1', 7);
+  assert.equal((await repo.getPasskey('cred-1'))?.counter, 7);
+  assert.ok((await repo.getPasskey('cred-1'))?.lastUsedAt);
+  assert.equal((await repo.listPasskeys(g.id)).length, 1);
+  assert.equal(await repo.deletePasskey(e.id, 'cred-1'), false, 'only the owner');
+  assert.equal(await repo.deletePasskey(g.id, 'cred-1'), true);
+  assert.equal(await repo.getPasskey('cred-1'), undefined);
+
+  await repo.saveChallenge({ id: 'c1', challenge: 'abc', purpose: 'register', email: 'new@example.test', displayName: 'N', expiresAt: new Date(Date.now() + 60_000) });
+  await repo.saveChallenge({ id: 'c2', challenge: 'def', purpose: 'login', expiresAt: new Date(Date.now() - 1000) });
+  const c1 = await repo.takeChallenge('c1');
+  assert.deepEqual([c1?.challenge, c1?.purpose, c1?.email, c1?.displayName, c1?.userId], ['abc', 'register', 'new@example.test', 'N', undefined]);
+  assert.equal(await repo.takeChallenge('c1'), undefined, 'used once');
+  assert.equal(await repo.takeChallenge('c2'), undefined, 'expired');
+
+  // An account still needs an email.
+  await assert.rejects(pool.query("insert into users (display_name, is_guest) values ('x', false)"));
+});
+
 test('device guests: created, upgraded once (email taken is refused), seen, swept and deleted with their rows', opts, async () => {
   const g = await repo.createGuest();
   assert.equal(g.isGuest, true);

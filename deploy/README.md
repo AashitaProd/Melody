@@ -79,6 +79,26 @@ The server needs `yt-dlp` (search; the standalone binary in `/usr/local/bin`, no
 search is on. The API log then says `catalog: on (private testing, downloads on the GPU box)`.
 To switch it off again, set `CATALOG_ENABLED=0` and restart.
 
+## Sign-in (Google, passkeys)
+
+Everyone signs in before using the app (5 Dec 2026): with Google, a passkey (fingerprint, face or
+screen lock) or email and password. Guests can no longer get into the website; a guest from before
+who makes an account on the same browser keeps their songs.
+
+Passkeys need nothing on the server. Google needs a client id:
+
+1. Google Cloud Console → APIs & Services → OAuth consent screen: app name Melody, support email,
+   authorised domain `aashita.ai`.
+2. Credentials → Create credentials → OAuth client ID → Web application. Authorised JavaScript
+   origins: `https://melody.aashita.ai` (and `http://localhost:3001` for development). No redirect
+   URI is needed.
+3. Put the client id (not a secret) in the env file and restart the API; the button appears on the
+   next page load:
+
+```sh
+ssh aashita-general-root 'echo "GOOGLE_CLIENT_ID=<id>.apps.googleusercontent.com" >> /etc/sites/melody.env && systemctl restart melody-api'
+```
+
 ## Logs and status
 
 ```sh
