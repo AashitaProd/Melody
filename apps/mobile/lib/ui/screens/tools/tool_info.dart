@@ -88,8 +88,8 @@ const toolList = <ToolText>[
   ToolText(
     id: ToolId.song,
     name: 'Save as a song',
-    short: 'Put it in your library',
-    long: 'Puts it in your library as a new song, with its words timed so you can sing it.',
+    short: 'Put it in your songs',
+    long: 'Puts it in your songs on Sing as a new song, with its words timed so you can sing it.',
     action: 'Save as a song',
     icon: Icons.library_add_outlined,
   ),

@@ -68,7 +68,7 @@ class _ToolRunScreenState extends State<ToolRunScreen> {
               _stuck = null;
             });
             _tools.upsert(run);
-            // A saved song is new in the library.
+            // A saved song is new in your songs.
             if (ended && run.songId != null) unawaited(_store.loadSongs(silent: true));
           },
           onError: (Object e) {
@@ -265,7 +265,7 @@ class _Results extends StatelessWidget {
           AppCard(
             child: Row(
               children: [
-                Expanded(child: Text('It is in your library now.', style: context.text.titleMedium)),
+                Expanded(child: Text('It is in your songs on Sing now.', style: context.text.titleMedium)),
                 const SizedBox(width: AppSpacing.md),
                 PrimaryButton(
                   label: 'Open the song',
@@ -607,7 +607,7 @@ class _RemoveState extends State<_Remove> {
           active
               ? 'It stops and is thrown away.'
               : run.songId != null
-              ? 'The song stays in your library.'
+              ? 'The song stays in your songs.'
               : "This can't be undone.",
         ),
         actions: [

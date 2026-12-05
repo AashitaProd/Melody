@@ -131,7 +131,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       child: Text('No practice yet.', style: context.text.bodyMedium?.copyWith(color: c.textMuted)),
                     ),
                     TextButton(
-                      onPressed: () => store.setTab(AppTab.library),
+                      onPressed: () => store.setTab(AppTab.search),
                       style: TextButton.styleFrom(foregroundColor: c.accent, visualDensity: VisualDensity.compact),
                       child: const Text('Pick a song to sing'),
                     ),

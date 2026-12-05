@@ -11,7 +11,6 @@ import 'package:songmate/state/app_store.dart';
 import 'package:songmate/ui/screens/catalog_song_screen.dart';
 import 'package:songmate/ui/screens/coach_screen.dart';
 import 'package:songmate/ui/screens/home_screen.dart';
-import 'package:songmate/ui/screens/library_screen.dart';
 import 'package:songmate/ui/screens/search_screen.dart';
 import 'package:songmate/ui/screens/take_review_screen.dart';
 import 'package:songmate/ui/tabs.dart';
@@ -150,35 +149,6 @@ void main() {
     });
   });
 
-  group('Library', () {
-    testWidgets('an empty library hides the filters and offers Find and Create', (tester) async {
-      final server = _Server({
-        'GET /api/songs': (_) => _json([]),
-        'GET /api/takes': (_) => _json([]),
-      });
-      await _pump(tester, server, const LibraryScreen());
-
-      expect(find.text('No songs yet'), findsOneWidget);
-      expect(find.text('Songs you make or find will show up here.'), findsOneWidget);
-      expect(find.text('Duets'), findsNothing);
-      await tester.tap(find.text('Find a song'));
-      expect(server.store.tab, AppTab.search);
-    });
-
-    testWidgets('the Duets filter explains an empty result', (tester) async {
-      final server = _Server({
-        'GET /api/songs': (_) => _json([songJson(source: 'ai')]),
-        'GET /api/takes': (_) => _json([]),
-      });
-      await _pump(tester, server, const LibraryScreen());
-
-      await tester.tap(find.text('Duets'));
-      await tester.pumpAndSettle();
-      expect(find.text('No duets yet'), findsOneWidget);
-      expect(find.text('Find a duet to sing, or make one.'), findsOneWidget);
-    });
-  });
-
   group('Search', () {
     Future<void> search(WidgetTester tester, String q) async {
       await tester.enterText(find.byType(TextField), q);
@@ -193,7 +163,10 @@ void main() {
       });
       await _pump(tester, server, const SearchScreen());
       await search(tester, 'tum hi ho');
-      expect(find.text("Song search isn't available"), findsOneWidget);
+      expect(
+        find.text('Searching all songs isn’t on yet, so only your songs were searched for “tum hi ho”.'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('a passing search failure can be retried', (tester) async {
@@ -217,6 +190,57 @@ void main() {
       await _pump(tester, server, const SearchScreen());
       expect(find.text('Your songs'), findsOneWidget);
       expect(find.text('Tum Hi Ho'), findsOneWidget);
+    });
+
+    testWidgets('with no songs yet: no filters, a hint, and what was sung', (tester) async {
+      final server = _Server({
+        'GET /api/songs': (_) => _json([]),
+        'GET /api/takes': (_) => _json([]),
+      });
+      await _pump(tester, server, const SearchScreen());
+      expect(find.text('Search for a song above. The songs you pick show up here.'), findsOneWidget);
+      expect(find.text('Duets'), findsNothing);
+      expect(find.text('Recently sung'), findsOneWidget);
+      expect(find.text('Every time you sing, your take and its score are kept here.'), findsOneWidget);
+    });
+
+    testWidgets('the Duets filter explains an empty result', (tester) async {
+      final server = _Server({
+        'GET /api/songs': (_) => _json([songJson(source: 'ai')]),
+        'GET /api/takes': (_) => _json([]),
+      });
+      await _pump(tester, server, const SearchScreen());
+      expect(find.text('Made with AI'), findsOneWidget);
+      await tester.tap(find.text('Duets'));
+      await tester.pumpAndSettle();
+      expect(find.text('No duets yet.'), findsOneWidget);
+    });
+
+    testWidgets('a search is remembered, and picking it searches again', (tester) async {
+      final server = _Server({
+        'GET /api/songs': (_) => _json([]),
+        'GET /api/takes': (_) => _json([]),
+        'GET /api/catalog/search': (_) => _json([]),
+      });
+      await _pump(tester, server, const SearchScreen());
+      await tester.enterText(find.byType(TextField), 'kesariya');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(server.store.recentSearches, ['kesariya']);
+
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      expect(find.text('Recent searches'), findsOneWidget);
+      await tester.tap(find.text('kesariya'));
+      await tester.pumpAndSettle();
+      expect(find.text('All songs'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(server.store.recentSearches, isEmpty);
+      expect(find.text('Recent searches'), findsNothing);
     });
   });
 
@@ -260,11 +284,11 @@ void main() {
   });
 
   group('Take review', () {
-    testWidgets('a missing take says so and links to the library', (tester) async {
+    testWidgets('a missing take says so and links to Sing', (tester) async {
       final server = _Server({});
       await _pump(tester, server, const TakeReviewScreen(takeId: 'gone'), load: false);
       expect(find.text('Take not found'), findsOneWidget);
-      expect(find.text('Go to library'), findsOneWidget);
+      expect(find.text('Go to Sing'), findsOneWidget);
     });
 
     testWidgets('an unscored take still offers the recording and Sing again', (tester) async {

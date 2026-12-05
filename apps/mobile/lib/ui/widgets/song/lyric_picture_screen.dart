@@ -217,7 +217,7 @@ class _LyricPictureScreenState extends State<LyricPictureScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Archive this song?'),
         content: const Text(
-          'It leaves your library but nothing is deleted. Find it in Create › History › Archived, where you can bring it back.',
+          'It leaves your songs but nothing is deleted. Find it in Create › Song history › Archived, where you can bring it back.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -238,7 +238,7 @@ class _LyricPictureScreenState extends State<LyricPictureScreen> {
       messenger
         ?..hideCurrentSnackBar()
         ..showSnackBar(
-          SnackBar(content: Text('Archived “${widget.song.title}”. It\'s in Create › History › Archived.')),
+          SnackBar(content: Text('Archived “${widget.song.title}”. It\'s in Create › Song history › Archived.')),
         );
     } catch (e) {
       if (!mounted) return;

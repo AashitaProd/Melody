@@ -171,7 +171,7 @@ class HomeScreen extends StatelessWidget {
               SectionHeader(
                 'Your songs',
                 action: songs.isEmpty ? null : 'See all',
-                onAction: () => store.setTab(AppTab.library),
+                onAction: () => store.setTab(AppTab.search),
               ),
               if (songsLoading)
                 Row(
@@ -214,7 +214,7 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-/// How many songs the Home shelf shows (the rest are in the Library).
+/// How many songs the Home shelf shows (the rest are on Sing).
 const _recentCount = 6;
 
 /// The song to pick up: the one from the newest take that can still be sung,

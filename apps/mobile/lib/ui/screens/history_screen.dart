@@ -13,24 +13,26 @@ import '../widgets/create_song_tiles.dart' show openSong;
 import 'auth_screen.dart';
 import 'song_detail_screen.dart';
 
-/// Which generations the history shows.
+/// Which generations a history page shows. Each kind's history is its own
+/// page, opened from where that kind is made (song history from Create).
 enum HistoryKind {
-  all('All', null),
-  songs('Songs', 'lyrics'),
-  shayari('Shayari', 'shayari');
+  songs('Song history', 'lyrics'),
+  shayari('Shayari history', 'shayari');
 
-  const HistoryKind(this.label, this.wire);
-  final String label;
+  const HistoryKind(this.title, this.wire);
+  final String title;
 
-  /// `kind` for `GET /api/history`; null: every kind.
-  final String? wire;
+  /// `kind` for `GET /api/history`.
+  final String wire;
 }
 
-/// Everything the AI wrote for you, newest first: what you asked for next to
-/// what came back. Archived generations and songs have their own view, where
-/// they can be brought back.
+/// What the AI wrote for you of one kind, newest first: what you asked for
+/// next to what came back. Archived generations (and, for songs, archived
+/// songs) have their own view, where they can be brought back.
 class HistoryScreen extends StatefulWidget {
-  const HistoryScreen({super.key, this.archived = false});
+  const HistoryScreen({super.key, this.kind = HistoryKind.songs, this.archived = false});
+
+  final HistoryKind kind;
 
   /// Opens on the Archived view.
   final bool archived;
@@ -41,7 +43,7 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> {
   late bool _archived = widget.archived;
-  HistoryKind _kind = HistoryKind.all;
+  HistoryKind get _kind => widget.kind;
 
   List<Generation> _items = const [];
   List<Song> _songs = const [];
@@ -116,10 +118,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
   }
 
-  void _setView({bool? archived, HistoryKind? kind}) {
+  void _setView({required bool archived}) {
     setState(() {
-      _archived = archived ?? _archived;
-      _kind = kind ?? _kind;
+      _archived = archived;
       _items = const [];
       _songs = const [];
       _open.clear();
@@ -170,7 +171,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       unawaited(store.loadSongs(silent: true));
       messenger
         ?..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('“${s.title}” is back in your library.')));
+        ..showSnackBar(SnackBar(content: Text('“${s.title}” is back in your songs.')));
     } catch (e) {
       if (!mounted) return;
       setState(() => _songs = [s, ..._songs]);
@@ -203,10 +204,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
           padding: EdgeInsets.fromLTRB(AppSpacing.xl, 0, AppSpacing.xl, bottomPad),
           children: [
             PageHeader(
-              title: _archived ? 'Archived' : 'History',
+              title: _kind.title,
               subtitle: _archived
-                  ? 'Songs and writing you put away. Bring any of them back.'
-                  : 'Everything the AI wrote for you, next to what you asked for.',
+                  ? (_kind == HistoryKind.songs
+                        ? 'Songs and lyrics you put away. Bring any of them back.'
+                        : 'Shayari you put away. Bring any of them back.')
+                  : 'Every ${_kind == HistoryKind.songs ? 'song' : 'shayari'} you asked for: what you wrote, and what came back.',
             ),
             SegmentedControl<bool>(
               segments: const [
@@ -215,14 +218,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ],
               selected: _archived,
               onChanged: (v) => _setView(archived: v),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Wrap(
-              spacing: AppSpacing.sm,
-              children: [
-                for (final k in HistoryKind.values)
-                  ChoicePill(label: k.label, selected: _kind == k, onTap: () => _setView(kind: k)),
-              ],
             ),
             const SizedBox(height: AppSpacing.lg),
             ..._body(context),
@@ -270,7 +265,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           title: _archived ? 'Nothing archived' : 'Nothing here yet',
           message: _archived
               ? 'Archive a song from its picture page, or anything in your history, and it waits here.'
-              : 'Lyrics the AI writes for you show up here, with what you asked for.',
+              : '${_kind == HistoryKind.songs ? 'Lyrics' : 'Shayari'} the AI writes for you show up here, with what you asked for.',
         ),
       ];
     }

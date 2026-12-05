@@ -155,7 +155,7 @@ void main() {
   });
 
   group('MainShell', () {
-    testWidgets('has Home, Search, Create, Library and Profile tabs, no Coach', (tester) async {
+    testWidgets('has Home, Sing, Create, Tools and Profile tabs, no Library or Coach', (tester) async {
       tester.view.physicalSize = const Size(1170, 2532);
       tester.view.devicePixelRatio = 3;
       addTearDown(tester.view.reset);
@@ -167,17 +167,18 @@ void main() {
         ),
       );
       await tester.pump();
-      for (final label in ['Home', 'Search', 'Create', 'Tools', 'Library', 'Profile']) {
+      for (final label in ['Home', 'Sing', 'Create', 'Tools', 'Profile']) {
         expect(find.bySemanticsLabel(label), findsOneWidget, reason: label);
       }
       expect(find.bySemanticsLabel('Coach'), findsNothing);
+      expect(find.bySemanticsLabel('Library'), findsNothing);
 
-      await tester.tap(find.bySemanticsLabel('Search'));
+      await tester.tap(find.bySemanticsLabel('Sing'));
       await tester.pump();
       expect(store.tab, AppTab.search);
-      await tester.tap(find.bySemanticsLabel('Library'));
+      await tester.tap(find.bySemanticsLabel('Profile'));
       await tester.pump();
-      expect(store.tab, AppTab.library);
+      expect(store.tab, AppTab.profile);
     });
   });
 }

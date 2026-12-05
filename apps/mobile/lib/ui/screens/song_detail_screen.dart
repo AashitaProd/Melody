@@ -356,7 +356,7 @@ class _SongDetailScreenState extends State<SongDetailScreen> {
             ],
 
             if (ready) ...[
-              Text('Choose your version', style: context.text.headlineSmall),
+              Text('Which part will you sing?', style: context.text.headlineSmall),
               const SizedBox(height: AppSpacing.md),
               VersionPicker(
                 versions: singVersionsFor(song),

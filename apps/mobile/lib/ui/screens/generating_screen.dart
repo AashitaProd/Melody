@@ -126,8 +126,8 @@ class _GeneratingScreenState extends State<GeneratingScreen> with SingleTickerPr
     HapticFeedback.heavyImpact();
     await Future<void>.delayed(const Duration(milliseconds: 700));
     if (!mounted) return;
-    // The song page's back button says "Library": land there, not on Create.
-    AppScope.read(context).setTab(AppTab.library);
+    // The new song is among your songs on Sing: land there, not on Create.
+    AppScope.read(context).setTab(AppTab.search);
     replacePage(context, SongDetailScreen(songId: widget.songId));
   }
 

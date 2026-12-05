@@ -22,7 +22,7 @@ const _importSteps = [
 enum _Phase { starting, importing, ready, failed }
 
 const _importFailed = "We couldn't get this song ready. Please try again.";
-const _gone = 'This song is no longer in your library. Retry to get it again.';
+const _gone = 'This song is no longer in your songs. Retry to get it again.';
 
 /// A wrong answer for this video (not a song, too long, gone): trying again can't help.
 bool _permanent(Object e) => e is ApiException && const [400, 404, 422].contains(e.status);
@@ -36,7 +36,7 @@ bool _passing(Object e) =>
 /// studio.
 ///
 /// Open it with a search [hit], or with the [songId] of a catalog song that
-/// is already in the library.
+/// is already in your songs.
 class CatalogSongScreen extends StatefulWidget {
   const CatalogSongScreen({super.key, this.hit, this.songId}) : assert(hit != null || songId != null);
 
@@ -103,7 +103,7 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
       _progress = 0;
       _phase = _Phase.starting;
     });
-    // Only once the library is known: importing a song that's already there
+    // Only once your songs are known: importing a song that's already there
     // would make a second copy.
     if (!store.songsRes.isReady) {
       await store.loadSongs(silent: true);
@@ -250,7 +250,7 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
     });
   }
 
-  /// Back to Search to pick something else (from Search or the Library).
+  /// Back to Sing to pick something else.
   void _findAnother() {
     AppScope.read(context).setTab(AppTab.search);
     Navigator.of(context).popUntil((r) => r.isFirst);
@@ -343,7 +343,7 @@ class _CatalogSongScreenState extends State<CatalogSongScreen> {
         body = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('Choose your version', style: context.text.titleLarge),
+            Text('Which part will you sing?', style: context.text.titleLarge),
             const SizedBox(height: AppSpacing.md),
             if (selected != null)
               VersionPicker(

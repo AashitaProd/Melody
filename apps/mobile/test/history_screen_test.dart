@@ -46,6 +46,7 @@ Map<String, dynamic> _gen(String id, {String kind = 'lyrics', bool archived = fa
 
 Future<List<http.Request>> _pump(
   WidgetTester tester, {
+  HistoryKind kind = HistoryKind.songs,
   bool archived = false,
   http.Response Function(http.Request req)? history,
 }) async {
@@ -86,7 +87,7 @@ Future<List<http.Request>> _pump(
   await tester.pumpWidget(
     MaterialApp(
       theme: buildTheme(Brightness.light),
-      home: AppScope(store: store, child: HistoryScreen(archived: archived)),
+      home: AppScope(store: store, child: HistoryScreen(kind: kind, archived: archived)),
     ),
   );
   await tester.pumpAndSettle();
@@ -98,10 +99,10 @@ void main() {
 
   testWidgets('shows what was asked next to what came back, newest first, and opens up', (tester) async {
     await _pump(tester);
-    expect(find.text('History'), findsWidgets);
+    expect(find.text('Song history'), findsOneWidget);
     expect(find.text('Monsoon evening g1'), findsOneWidget);
     expect(find.text('Hindi · Romantic · Bollywood · Duet'), findsOneWidget);
-    expect(find.text('Urdu · Love · Classic · 2 lines'), findsOneWidget);
+    expect(find.text('Yaadein g2'), findsNothing);
     expect(find.text('Baarish g1'), findsOneWidget); // the compact "You got" line
     expect(find.text('Boondon mein tum'), findsNothing);
 
@@ -111,13 +112,18 @@ void main() {
     expect(find.text('Chorus'), findsOneWidget);
   });
 
-  testWidgets('filters ask the server for one kind', (tester) async {
+  testWidgets('song history asks the server for songs only', (tester) async {
     final seen = await _pump(tester);
-    await tester.tap(find.text('Shayari').first);
-    await tester.pumpAndSettle();
-    expect(seen.last.url.queryParameters['kind'], 'shayari');
+    expect(seen.firstWhere((r) => r.url.path == '/api/history').url.queryParameters['kind'], 'lyrics');
+  });
+
+  testWidgets('shayari history is its own page', (tester) async {
+    final seen = await _pump(tester, kind: HistoryKind.shayari);
+    expect(seen.firstWhere((r) => r.url.path == '/api/history').url.queryParameters['kind'], 'shayari');
+    expect(find.text('Shayari history'), findsOneWidget);
     expect(find.text('Monsoon evening g1'), findsNothing);
     expect(find.text('Yaadein g2'), findsOneWidget);
+    expect(find.text('Urdu · Love · Classic · 2 lines'), findsOneWidget);
   });
 
   testWidgets('archiving a generation takes it out of the list', (tester) async {
@@ -136,7 +142,7 @@ void main() {
     expect(seen.any((r) => r.url.path == '/api/history' && r.url.queryParameters['archived'] == 'only'), isTrue);
     expect(find.text('Old song'), findsOneWidget);
     expect(find.text('Archived songs · 1'), findsOneWidget);
-    expect(find.text('Unarchive'), findsNWidgets(3));
+    expect(find.text('Unarchive'), findsNWidgets(2));
     await tester.tap(find.text('Unarchive').first);
     await tester.pumpAndSettle();
     final put = seen.lastWhere((r) => r.method == 'PUT');

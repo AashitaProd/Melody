@@ -481,7 +481,7 @@ void main() {
         ],
       );
       await _pump(tester, server, const ToolRunScreen(runId: _runA));
-      expect(find.text('It is in your library now.'), findsOneWidget);
+      expect(find.text('It is in your songs on Sing now.'), findsOneWidget);
       expect(find.text('Open the song'), findsOneWidget);
       expect(find.text('42 notes, edited'), findsOneWidget);
       expect(find.text('Listen and edit'), findsOneWidget);

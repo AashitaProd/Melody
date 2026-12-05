@@ -210,7 +210,7 @@ class CoachScreen extends StatelessWidget {
         if (songId == null || store.songById(songId) == null) {
           ScaffoldMessenger.of(
             context,
-          ).showSnackBar(const SnackBar(content: Text('That song is no longer in your library.')));
+          ).showSnackBar(const SnackBar(content: Text('That song is no longer in your songs.')));
           return;
         }
         pushPage(

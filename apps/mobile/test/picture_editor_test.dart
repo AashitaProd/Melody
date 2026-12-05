@@ -298,13 +298,13 @@ void main() {
       await tester.tap(find.text('Archive song'));
       await tester.pumpAndSettle();
       expect(find.text('Archive this song?'), findsOneWidget);
-      expect(find.textContaining('History › Archived'), findsOneWidget);
+      expect(find.textContaining('Song history › Archived'), findsOneWidget);
       await tester.tap(find.text('Archive'));
       await tester.pumpAndSettle();
       final put = seen.singleWhere((r) => r.url.path == '/api/songs/s1/archive');
       expect(jsonDecode(put.body), {'archived': true});
       expect(find.byType(LyricPictureScreen), findsNothing);
-      expect(find.textContaining('It\'s in Create › History › Archived'), findsOneWidget);
+      expect(find.textContaining('It\'s in Create › Song history › Archived'), findsOneWidget);
     });
   });
 }

@@ -51,7 +51,7 @@ class _ToolsScreenState extends State<ToolsScreen> {
     super.dispose();
   }
 
-  /// A run that saved a song has just finished: the song is new in the library.
+  /// A run that saved a song has just finished: the song is new in your songs.
   void _noticeSongs() {
     final runs = _tools.runs ?? const <ToolRun>[];
     final saved = runs.any((r) => _working.contains(r.id) && r.status == ToolRunStatus.done && r.songId != null);
@@ -93,7 +93,7 @@ class _ToolsScreenState extends State<ToolsScreen> {
           active
               ? 'It stops and is thrown away.'
               : run.songId != null
-              ? 'The song stays in your library.'
+              ? 'The song stays in your songs.'
               : "This can't be undone.",
         ),
         actions: [

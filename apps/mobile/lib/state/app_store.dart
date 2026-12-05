@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -68,6 +69,10 @@ class AppStore extends ChangeNotifier {
 
   static const onboardedKey = 'songmate.onboarded';
   static const themeModeKey = 'songmate.themeMode';
+  static const recentSearchesKey = 'melody.recentSearches';
+
+  /// How many searches Sing remembers.
+  static const maxRecentSearches = 8;
 
   final ApiClient api;
   final KeyValueStore _storage;
@@ -120,6 +125,9 @@ class AppStore extends ChangeNotifier {
 
   /// Light / dark / follow-the-system. Persisted; light by default.
   AppThemeMode themeMode = AppThemeMode.light;
+
+  /// The songs searched for on Sing, newest first, kept on this device only.
+  List<String> recentSearches = const [];
 
   // ---------------------------------------------------------------- getters
 
@@ -195,6 +203,7 @@ class AppStore extends ChangeNotifier {
   Future<void> init() async {
     themeMode = AppThemeMode.parse(await _storage.get(themeModeKey));
     if (themeMode != AppThemeMode.light) notifyListeners();
+    recentSearches = _parseRecentSearches(await _storage.get(recentSearchesKey));
     await api.init();
     unawaited(ideas.init());
     onboarded = api.hasToken || await _storage.get(onboardedKey) == '1';
@@ -215,6 +224,34 @@ class AppStore extends ChangeNotifier {
     unawaited(_storage.set(themeModeKey, mode.name));
     notifyListeners();
   }
+
+  static List<String> _parseRecentSearches(String? raw) {
+    if (raw == null) return const [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return const [];
+      return List.unmodifiable(list.whereType<String>().take(maxRecentSearches));
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  void _setRecentSearches(List<String> list) {
+    recentSearches = List.unmodifiable(list.take(maxRecentSearches));
+    unawaited(_storage.set(recentSearchesKey, recentSearches.isEmpty ? null : jsonEncode(recentSearches)));
+    notifyListeners();
+  }
+
+  /// Puts a search first; the same words in another case count as the same search.
+  void addRecentSearch(String query) {
+    final q = query.trim();
+    if (q.isEmpty || (recentSearches.isNotEmpty && recentSearches.first == q)) return;
+    _setRecentSearches([q, ...recentSearches.where((r) => r.toLowerCase() != q.toLowerCase())]);
+  }
+
+  void removeRecentSearch(String query) => _setRecentSearches(recentSearches.where((r) => r != query).toList());
+
+  void clearRecentSearches() => _setRecentSearches(const []);
 
   void setTab(int i) {
     if (tab == i) return;

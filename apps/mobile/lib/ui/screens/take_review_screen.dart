@@ -27,7 +27,7 @@ class TakeReviewScreen extends StatefulWidget {
 class _TakeReviewScreenState extends State<TakeReviewScreen> {
   ApiException? _error;
 
-  /// Loading the take's song when it isn't in the library list.
+  /// Loading the take's song when it isn't in the songs list.
   bool _songLoading = false;
   ApiException? _songError;
 
@@ -72,9 +72,9 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
     if (mounted) setState(() => _songLoading = false);
   }
 
-  /// Back to the Library (the take or its song is gone).
-  void _toLibrary() {
-    AppScope.read(context).setTab(AppTab.library);
+  /// Back to Sing (the take or its song is gone).
+  void _toSing() {
+    AppScope.read(context).setTab(AppTab.search);
     Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
@@ -91,7 +91,7 @@ class _TakeReviewScreenState extends State<TakeReviewScreen> {
           icon: Icons.mic_none_rounded,
           title: 'Take not found',
           message: 'This take may have been deleted along with its song.',
-          action: PrimaryButton(label: 'Go to library', expand: false, height: 44, onPressed: _toLibrary),
+          action: PrimaryButton(label: 'Go to Sing', expand: false, height: 44, onPressed: _toSing),
         ),
       ),
     ),

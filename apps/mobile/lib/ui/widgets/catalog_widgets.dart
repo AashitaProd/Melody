@@ -59,7 +59,7 @@ class CatalogHitTile extends StatelessWidget {
   /// Around the row; a [CatalogList] insets it from the card's edges.
   final EdgeInsetsGeometry padding;
 
-  /// Already in the user's library (opens straight to the version picker).
+  /// Already in the user's songs (opens straight to the version picker).
   final bool imported;
 
   @override
@@ -68,7 +68,7 @@ class CatalogHitTile extends StatelessWidget {
     final meta = [if (hit.artist.isNotEmpty) hit.artist, if (hit.durationMs > 0) formatMs(hit.durationMs)].join(' · ');
     return Semantics(
       button: true,
-      label: '${hit.title}${hit.artist.isEmpty ? '' : ', ${hit.artist}'}${imported ? ', in your library' : ''}',
+      label: '${hit.title}${hit.artist.isEmpty ? '' : ', ${hit.artist}'}${imported ? ', in your songs' : ''}',
       excludeSemantics: true,
       child: Pressable(
         onTap: onTap,
@@ -113,7 +113,7 @@ class CatalogHitTile extends StatelessWidget {
 const _listRowPadding = EdgeInsets.fromLTRB(AppSpacing.md, AppSpacing.md - 2, AppSpacing.lg, AppSpacing.md - 2);
 
 /// Songs in one grouped card with hairlines between them (web `CatalogList`).
-/// [imported] marks the ones already in the library.
+/// [imported] marks the ones already in your songs.
 class CatalogList extends StatelessWidget {
   const CatalogList({super.key, required this.hits, required this.onOpen, this.imported});
 
