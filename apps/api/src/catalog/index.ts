@@ -7,8 +7,12 @@
 import { randomUUID } from 'node:crypto';
 import type { CatalogHit, CatalogImportResult, Language, Song } from '../shared.ts';
 import { HttpError } from '../errors.ts';
+import { ActiveJobError } from '../repo.ts';
 import type { Repo } from '../repo.ts';
 import type { JobRunner } from '../jobs.ts';
+import type { AudioStorage } from '../storage/storage.ts';
+import type { StemVariants } from '../music/variants.ts';
+import { songAudioPrefix } from '../music/acestep.ts';
 import type { CatalogService } from './service.ts';
 import type { CatalogImporter } from './importer.ts';
 import { MAX_SONG_MS, cleanTitle, guessArtist, thumbnailUrl } from './youtube.ts';
@@ -25,9 +29,16 @@ export interface CatalogSearcher {
 export interface YtCatalogDeps {
   ytdlp: CatalogSearcher;
   repo: Repo;
-  jobs: Pick<JobRunner, 'startImport' | 'activeJob'>;
+  jobs: Pick<JobRunner, 'startImport' | 'startReimport' | 'activeJob'>;
   importer: Pick<CatalogImporter, 'run'>;
+  /** Where the importer stores the song's audio: a re-import removes the old files from it. */
+  storage?: Pick<AudioStorage, 'keyForUrl' | 'delete'>;
+  /** Key / tempo variants of the old audio, removed after a re-import. */
+  variants?: Pick<StemVariants, 'deleteAll'>;
 }
+
+/** Re-imports one user may start per hour (each one downloads and splits the song again on the GPU box). */
+export const REIMPORTS_PER_HOUR = 10;
 
 const GRADIENTS: [string, string][] = [
   ['#FF4F81', '#9B6BFF'],
@@ -151,6 +162,45 @@ export class YtCatalogService implements CatalogService {
     };
     const job = await this.deps.jobs.startImport(userId, song, (onProgress) => this.deps.importer.run(song, onProgress));
     return { song, jobId: job.id };
+  }
+
+  async reimportSong(userId: string, songId: string): Promise<CatalogImportResult> {
+    const { repo, jobs } = this.deps;
+    const song = await repo.getSong(userId, songId);
+    if (!song) throw new HttpError(404, 'not_found', `Song ${songId} was not found.`);
+    if (song.source !== 'catalog' || !song.catalog) throw new HttpError(422, 'not_catalog_song', 'Only songs found through search can be fetched again.');
+    const running = await jobs.activeJob(song.id);
+    if (running) throw new HttpError(409, 'import_running', 'This song is already being fetched. Wait for it to finish.', { jobId: running.id });
+    if (song.status !== 'ready') throw new HttpError(409, 'not_ready', 'This song is not ready yet. Get it ready first.');
+    if ((await repo.countUse(`reimport:${userId}`, 3_600_000)) > REIMPORTS_PER_HOUR) {
+      throw new HttpError(429, 'too_many_requests', 'That’s a lot of re-timing. Try again in an hour.');
+    }
+    let job;
+    try {
+      job = await jobs.startReimport(userId, song, (onProgress) => this.deps.importer.run(song, onProgress), (old, now) => this.removeOldAudio(old, now));
+    } catch (err) {
+      if (!(err instanceof ActiveJobError)) throw err;
+      // Another request started one at the same moment.
+      const other = await jobs.activeJob(song.id);
+      throw new HttpError(409, 'import_running', 'This song is already being fetched. Wait for it to finish.', other ? { jobId: other.id } : undefined);
+    }
+    return { song, jobId: job.id };
+  }
+
+  /** The audio files of `old` that `now` no longer uses, and the key / tempo variants made from them. */
+  private async removeOldAudio(old: Song, now: Song) {
+    const { storage, variants } = this.deps;
+    if (!storage) return;
+    const prefix = songAudioPrefix(old.id);
+    const kept = new Set(Object.values(now.audio ?? {}));
+    for (const url of Object.values(old.audio ?? {})) {
+      if (!url || kept.has(url)) continue;
+      const key = storage.keyForUrl(url);
+      if (!key?.startsWith(prefix)) continue; // not ours (demo audio, another song's)
+      await storage.delete(key).catch((err) => console.warn(`[catalog] could not delete ${key}:`, err instanceof Error ? err.message : err));
+    }
+    // Variants are named after the stems they were made from, so every one left belongs to the old audio.
+    await variants?.deleteAll(old.id);
   }
 }
 

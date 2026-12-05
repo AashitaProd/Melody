@@ -58,6 +58,8 @@ export class ApiError extends Error {
     readonly details?: ApiErrorDetail[],
     /** Seconds from the Retry-After header (503 ai_busy). */
     readonly retryAfterSec?: number,
+    /** `details` when the server sent an object rather than a list (409 `import_running`: `{ jobId }`). */
+    readonly info?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ApiError";
@@ -321,12 +323,13 @@ async function failure(res: Response, token: string | null): Promise<ApiError> {
   const code = typeof e?.code === "string" ? e.code : `http_${res.status}`;
   const message = typeof e?.message === "string" && e.message ? e.message : (FALLBACK_MESSAGE[res.status] ?? "Something went wrong. Please try again.");
   const details = Array.isArray(e?.details) ? (e.details as ApiErrorDetail[]) : undefined;
+  const info = e?.details && typeof e.details === "object" && !details ? (e.details as Record<string, unknown>) : undefined;
   const ra = res.headers.get("Retry-After");
   const retryAfterSec = ra && /^\d+$/.test(ra.trim()) ? Number(ra) : undefined;
   // The handler checks the token is still the current one: a late answer must not drop a newer session.
   // Only for an ended session: a Google token or passkey that didn't work says nothing about this one.
   if (res.status === 401 && token && onUnauthorized && SESSION_ENDED.has(code)) onUnauthorized(token);
-  return new ApiError(res.status, code, message, details, retryAfterSec);
+  return new ApiError(res.status, code, message, details, retryAfterSec, info);
 }
 
 async function request<T>(method: Method, path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
@@ -527,6 +530,11 @@ export const api = {
   searchCatalog: (q: string, signal?: AbortSignal) => request<CatalogHit[]>("GET", `/api/catalog/search?q=${enc(q)}`, undefined, { signal }),
   /** Starts (or returns) the import. Poll `getJob(jobId)`; the song is `generating` until done. */
   importCatalogSong: (videoId: string) => request<CatalogImportResult>("POST", "/api/catalog/songs", { videoId }),
+  /**
+   * Fetches a ready catalog song again in place (fresh lyrics, times and audio; same id). It stays
+   * `ready` with its old lines until the job is done. 409 `import_running` (`info.jobId`) while one runs.
+   */
+  reimportCatalogSong: (songId: string) => request<CatalogImportResult>("POST", `/api/catalog/songs/${enc(songId)}/reimport`),
 
   // songs
   /** 2–5 lyric suggestions for a thought (free: only creating the song costs a credit). */

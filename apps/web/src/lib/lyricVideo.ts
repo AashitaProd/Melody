@@ -240,7 +240,8 @@ export async function makeLyricVideo(
     const addFrames = async () => {
       for (let i = 0; i < total; i++) {
         signal.throwIfAborted();
-        film.draw((i * 1000) / FPS);
+        // Each frame is on screen for 1 / FPS: drawn as the song is halfway through it, a word lights at most half a frame early or late.
+        film.draw(((i + 0.5) * 1000) / FPS);
         await frames.add(i / FPS, 1 / FPS);
         if (i % 8 === 0) {
           onProgress(i / total);
