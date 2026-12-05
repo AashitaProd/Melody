@@ -2,19 +2,17 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { CreateArt, LyricsArt, PitchLaneArt } from "@/components/site/art";
-import { cx } from "@/components/ui";
 import { SITE_WITHOUT_OWN_VOICE, SITE_WITHOUT_SEARCH } from "@/components/catalog/available";
 import { RangeKeyboard } from "./RangeKeyboard";
 
 /*
- * Below the hero: the three things SongMate does, each on its own full screen like the hero (a drawing,
- * then a big centred title, one line and a link), on alternating grey and white bands so each reads as
- * a separate page. Then the smaller features as one quiet line. The owner found the earlier seven-tile
- * grid cluttered and asked for this separation, so keep it to three.
- * Make your own sits on grey because its "rain on a Sunday" chip is page-coloured and needs a band behind it.
+ * Below the hero: one screen on a grey band holding the three things SongMate does as three equal
+ * panels (drawing, title, one line, a link), with a hairline between them: side by side on wide
+ * screens, stacked on phones. Then the smaller features as one quiet line. The owner found the earlier
+ * seven-tile grid cluttered and asked for one page with clear separation, so keep it to three.
  */
 
-type Page = { id: string; href: string; title: string; line: string; art: ReactNode; band: boolean };
+type Page = { id: string; href: string; title: string; line: string; art: ReactNode };
 
 const PAGES: Page[] = [
   {
@@ -28,7 +26,6 @@ const PAGES: Page[] = [
         <LyricsArt />
       </div>
     ),
-    band: true,
   },
   {
     id: "voice",
@@ -36,7 +33,6 @@ const PAGES: Page[] = [
     title: "Fits your voice",
     line: "A short test finds the notes that suit you.",
     art: <RangeKeyboard />,
-    band: false,
   },
   {
     id: "create",
@@ -48,7 +44,6 @@ const PAGES: Page[] = [
         <CreateArt />
       </div>
     ),
-    band: true,
   },
 ];
 
@@ -61,25 +56,26 @@ const ALSO = [
 export function FeatureTiles() {
   return (
     <>
-      {PAGES.map(({ id, href, title, line, art, band }) => (
-        <section
-          key={id}
-          aria-labelledby={`${id}-title`}
-          className={cx("motion-always flex min-h-svh flex-col items-center justify-center px-6 py-24", band && "bg-card")}
-        >
-          <div className="w-full max-w-xl" aria-hidden>
-            {art}
-          </div>
-          <h2 id={`${id}-title`} className="mt-16 text-center text-[2.5rem] leading-none font-bold tracking-[-0.04em] sm:text-6xl">
-            {title}
-          </h2>
-          <p className="mt-5 max-w-md text-center text-lg text-balance text-muted">{line}</p>
-          <Link href={href} className="group mt-8 inline-flex min-h-11 items-center gap-1.5 font-semibold text-accent">
-            Try it
-            <ArrowRight className="size-4 transition-transform group-hover:translate-x-1" aria-hidden />
-          </Link>
-        </section>
-      ))}
+      <section aria-labelledby="features-title" className="motion-always flex min-h-svh items-center bg-card px-6 py-20">
+        <h2 id="features-title" className="sr-only">
+          What SongMate does
+        </h2>
+        <div className="mx-auto grid w-full max-w-6xl divide-y divide-line-strong md:grid-cols-3 md:divide-x md:divide-y-0">
+          {PAGES.map(({ id, href, title, line, art }) => (
+            <div key={id} className="flex flex-col items-center py-14 text-center md:px-10 md:py-4">
+              <div className="flex min-h-48 w-full max-w-sm items-center" aria-hidden>
+                <div className="w-full">{art}</div>
+              </div>
+              <h3 className="mt-10 text-3xl font-bold tracking-[-0.03em] sm:text-4xl">{title}</h3>
+              <p className="mt-3 max-w-xs text-balance text-muted">{line}</p>
+              <Link href={href} className="group mt-6 inline-flex min-h-11 items-center gap-1.5 font-semibold text-accent">
+                Try it
+                <ArrowRight className="size-4 transition-transform group-hover:translate-x-1" aria-hidden />
+              </Link>
+            </div>
+          ))}
+        </div>
+      </section>
 
       <p className="flex flex-col items-center justify-center gap-x-3 gap-y-2 px-6 pt-24 pb-16 text-center text-muted sm:flex-row sm:pt-32 sm:pb-20">
         {ALSO.map(({ href, label }, i) => (
