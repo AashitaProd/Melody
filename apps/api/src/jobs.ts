@@ -120,7 +120,33 @@ export class JobRunner {
     return job;
   }
 
-  private async runImport(job: Job, task: ImportTask) {
+  /**
+   * Runs a ready catalog song's import again in place (same song id, so its links and takes stay).
+   * The song stays `ready` with its old lines and audio until the new ones are saved, so it can be
+   * sung meanwhile and a failure (or a server that stops) leaves it as it was. After the save,
+   * `replaced` gets the song as it was, to remove its old audio. Throws ActiveJobError when the song
+   * already has a job.
+   */
+  async startReimport(userId: string, song: Song, task: ImportTask, replaced: (old: Song, now: Song) => Promise<void>): Promise<Job> {
+    const now = new Date().toISOString();
+    const job: Job = {
+      id: `job-${randomUUID()}`,
+      kind: 'import_catalog',
+      userId,
+      songId: song.id,
+      status: 'queued',
+      progress: 0,
+      step: 'downloading',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.repo.saveJob(job);
+    this.background(this.tracked(job, () => this.runImport(job, task, replaced)));
+    return job;
+  }
+
+  /** `replaced` set: a re-import of a ready song (startReimport), which a failure leaves untouched. */
+  private async runImport(job: Job, task: ImportTask, replaced?: (old: Song, now: Song) => Promise<void>) {
     // Progress can be reported from timers; chain the writes so an old one never lands after a newer one.
     let writes: Promise<unknown> = Promise.resolve();
     const progress = (p: GenerationProgress) => {
@@ -139,12 +165,19 @@ export class JobRunner {
         return;
       }
       const ready = await this.repo.saveSong(job.userId, { ...latest, ...outcome.patch, status: 'ready' });
+      // Best effort: old audio left behind costs storage, not the song.
+      await replaced?.(latest, ready).catch((err) => console.warn(`[jobs] ${job.id} cleanup:`, err instanceof Error ? err.message : err));
       await this.update(job, { status: 'done', step: 'done', progress: 100 });
-      await this.tell(job.userId, messages.songReady(ready));
+      if (!replaced) await this.tell(job.userId, messages.songReady(ready)); // a re-import is watched on the song's page
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[jobs] ${job.id} failed:`, message);
       await writes;
+      if (replaced) {
+        // The song keeps its lines and audio; only the job tells what went wrong.
+        await this.update(job, { status: 'failed', error: message }).catch((e) => console.warn(`[jobs] ${job.id} could not be ended:`, e instanceof Error ? e.message : e));
+        return;
+      }
       const latest = await this.repo.getSong(job.userId, job.songId);
       if (!latest) return;
       const draft: Song = { ...latest, status: 'draft' };

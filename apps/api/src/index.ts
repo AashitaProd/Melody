@@ -110,7 +110,7 @@ function makeCatalog() {
     aligner: cc.alignPython ? new PythonAligner({ python: cc.alignPython, script: cc.alignScript, ffmpeg: cc.ffmpegPath }) : undefined,
     storage: audioStorage,
   });
-  return new YtCatalogService({ ytdlp: { search: (q) => ytdlp.search(q), info: (id) => videos.info(id) }, repo, jobs, importer });
+  return new YtCatalogService({ ytdlp: { search: (q) => ytdlp.search(q), info: (id) => videos.info(id) }, repo, jobs, importer, storage: audioStorage, variants: stemVariants });
 }
 const catalog = makeCatalog();
 

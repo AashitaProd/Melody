@@ -13,6 +13,7 @@ import { defaultVersion, singVersions, type SingVersion } from "@/lib/versions";
 import { ErrorState } from "@/components/ApiState";
 import { CatalogThumb } from "@/components/catalog/CatalogThumb";
 import { ImportProgress } from "@/components/catalog/ImportProgress";
+import { Retime } from "@/components/catalog/Retime";
 import { VersionPicker } from "@/components/catalog/VersionPicker";
 import { forgetJob, hitFor, importOnce, isSearchOff, jobFor, searchHref, useSearchOff } from "@/components/catalog/session";
 import { EmptyCard } from "@/components/songs/EmptyCard";
@@ -229,6 +230,7 @@ function Ready({ song }: { song: Song }) {
       <LinkButton href={singHref(song, version.choice, version.transpose)} size="lg" className="mt-5 w-full">
         <Mic className="size-5" /> Start singing
       </LinkButton>
+      <Retime song={song} />
     </section>
   );
 }

@@ -1141,6 +1141,11 @@ export function createApp(deps: AppDeps) {
     return c.json(await catalogOr503().importSong(uid(c), videoId), 201);
   });
 
+  // Fetches a ready catalog song of the caller's again in place (fresh lyrics, times, words and
+  // audio; same id, so links and takes stay), e.g. when its lyrics are out of sync. The song keeps
+  // its lines and audio until the new ones are saved. 202 with the job; 409 while a job runs.
+  app.post('/api/catalog/songs/:id/reimport', async (c) => c.json(await catalogOr503().reimportSong(uid(c), c.req.param('id')), 202));
+
   app.get('/api/jobs/:id', async (c) => {
     const id = c.req.param('id');
     const view = await jobs.view(uid(c), id);

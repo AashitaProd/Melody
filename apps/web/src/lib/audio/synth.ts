@@ -12,7 +12,7 @@
  * a soft pad + bass + light kick/click at song.bpm, and an oscillator "guide vocal"
  * for every melody note.
  */
-import { isUserLine, midiToHz, type Part, type SingChoice, type Song } from "@songmate/shared";
+import { heardSongMs, isUserLine, midiToHz, outputDelaySec, type Part, type SingChoice, type Song } from "@songmate/shared";
 import { onSilence } from "./appSounds";
 import { getAudioContext } from "./mic";
 
@@ -243,10 +243,14 @@ export class SongPlayer {
     return job;
   }
 
-  /** Current song position in ms (song time, i.e. already corrected for tempo). */
+  /**
+   * The song position being heard now, in ms of song time (tempo already undone). The context
+   * clock runs ahead of the speakers by the output latency (large on Bluetooth), so that is taken
+   * off: lyrics light up and pitch samples are stamped when the sound reaches the singer.
+   */
   get positionMs(): number {
     if (!this.playing || !this.ctx) return this.songStart;
-    return this.songStart + Math.max(0, this.ctx.currentTime - this.ctxStart) * 1000 * this.opts.tempo;
+    return heardSongMs({ songStartMs: this.songStart, startSec: this.ctxStart, nowSec: this.ctx.currentTime, delaySec: outputDelaySec(this.ctx), tempo: this.opts.tempo });
   }
 
   get endMs() {

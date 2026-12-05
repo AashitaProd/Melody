@@ -22,7 +22,7 @@ import type { AlignResult, LyricsAligner } from '../src/catalog/align.ts';
 import type { LrcCandidate, LyricsSource, PlainCandidate } from '../src/catalog/lrclib.ts';
 import type { YtEntry } from '../src/catalog/youtube.ts';
 import type { CatalogHit } from '../src/shared.ts';
-import { BASE, sleep } from './helpers.ts';
+import { BASE, draftInput, sleep } from './helpers.ts';
 
 const SOLO_ID = 'BjL7AuPsmEk';
 const DUET_ID = 'Umqb9KENgmk';
@@ -152,7 +152,7 @@ function setup(fakes: Fakes = {}, opts: { catalog?: boolean; repo?: Repo } = {})
     },
   };
   const importer = new CatalogImporter({ fetcher, splitter, lyrics, aligner, storage });
-  const catalog = opts.catalog === false ? undefined : new YtCatalogService({ ytdlp, repo, jobs, importer });
+  const catalog = opts.catalog === false ? undefined : new YtCatalogService({ ytdlp, repo, jobs, importer, storage });
   const app = createApp({ repo, ai: new MockAi(), jobs, config: { aiMode: 'off', musicProvider: 'mock' }, storage, catalog });
 
   const call = async (method: string, path: string, body?: unknown) => {
@@ -436,6 +436,106 @@ test('one library song per video: importing again follows the running job, retri
   assert.equal(mine.length, 1);
 });
 
+/** Imports SOLO_ID and waits for it: the ready song. */
+async function imported(s: ReturnType<typeof setup>) {
+  await s.call('GET', '/api/catalog/search?q=tum');
+  const { json } = await s.call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  const job = await s.waitJob(json.jobId);
+  assert.equal(job.status, 'done', job.error);
+  return job.song;
+}
+
+test('re-timing a catalog song imports it again in place and removes the old audio after', async () => {
+  let release!: () => void;
+  const fakes: Fakes = {};
+  const s = setup(fakes);
+  const first = await imported(s);
+  const oldKeys = Object.values(first.audio as Record<string, string>).map((u) => s.storage.keyForUrl(u)!);
+  assert.equal(s.storage.objects.size, 3);
+
+  // LRCLIB has better lyrics by now.
+  const better = TEXTS.map((t) => `${t} haan`);
+  fakes.lyrics = [{ id: 2, trackName: 'x', artistName: 'y', durationMs: SONG_MS, synced: lrcFor(better) }];
+  fakes.splitGate = new Promise<void>((r) => (release = r));
+  await sleep(5); // new file names carry the time
+  const res = await s.call('POST', `/api/catalog/songs/${first.id}/reimport`);
+  assert.equal(res.status, 202, JSON.stringify(res.json));
+  assert.equal(res.json.song.id, first.id);
+
+  // Meanwhile the song is still there to sing, as it was, and a second request is refused.
+  for (let i = 0; i < 400 && s.calls.split < 2; i++) await sleep(5);
+  assert.equal(s.calls.split, 2);
+  const during = (await s.call('GET', `/api/songs/${first.id}`)).json;
+  assert.equal(during.status, 'ready');
+  assert.deepEqual(during.lines, first.lines);
+  assert.deepEqual(during.audio, first.audio);
+  const again = await s.call('POST', `/api/catalog/songs/${first.id}/reimport`);
+  assert.equal(again.status, 409);
+  assert.equal(again.json.error.code, 'import_running');
+  assert.equal(again.json.error.details.jobId, res.json.jobId);
+
+  release();
+  const job = await s.waitJob(res.json.jobId);
+  assert.equal(job.status, 'done', job.error);
+  assert.equal(job.progress, 100);
+  const after = job.song;
+  assert.equal(after.id, first.id);
+  assert.equal(after.createdAt, first.createdAt);
+  assert.equal(after.status, 'ready');
+  assert.deepEqual(after.lines.map((l: any) => l.text), better);
+  assert.deepEqual(after.lines.map((l: any) => l.startMs), LINE_STARTS);
+  assert.deepEqual(after.lines.map((l: any) => l.id), first.lines.map((l: any) => l.id));
+  assert.notDeepEqual(after.audio, first.audio);
+  // Only the new stems are left.
+  for (const k of oldKeys) assert.ok(!s.storage.objects.has(k), `old ${k} still stored`);
+  assert.equal(s.storage.objects.size, 3);
+  for (const u of Object.values(after.audio as Record<string, string>)) assert.ok(s.storage.objects.has(s.storage.keyForUrl(u)!));
+  assert.equal((await s.repo.listSongs(GUEST_USER_ID)).length, 1);
+});
+
+test('a re-time that fails leaves the song, its lines and its audio as they were', async () => {
+  const fakes: Fakes = {};
+  const s = setup(fakes);
+  const first = await imported(s);
+  const objects = [...s.storage.objects.keys()].sort();
+  for (const broken of [{ splitError: new Error('Stem split failed (HTTP 500).') }, { badTrack: 'vocals' }, { lyrics: [] }] as Fakes[]) {
+    Object.assign(fakes, broken);
+    const res = await s.call('POST', `/api/catalog/songs/${first.id}/reimport`);
+    assert.equal(res.status, 202);
+    const job = await s.waitJob(res.json.jobId);
+    assert.equal(job.status, 'failed');
+    assert.ok(job.error.length > 10, job.error);
+    const song = (await s.call('GET', `/api/songs/${first.id}`)).json;
+    assert.equal(song.status, 'ready');
+    assert.deepEqual(song.lines, first.lines);
+    assert.deepEqual(song.audio, first.audio);
+    assert.deepEqual([...s.storage.objects.keys()].sort(), objects, `after: ${job.error}`);
+    for (const k of Object.keys(broken)) delete fakes[k as keyof Fakes];
+  }
+});
+
+test('re-time: only ready catalog songs of the caller', async () => {
+  const s = setup({ lyrics: [] });
+  assert.equal((await s.call('POST', '/api/catalog/songs/song-nope/reimport')).status, 404);
+
+  // A made song.
+  const made = await s.call('POST', '/api/songs/draft', draftInput);
+  assert.equal(made.status, 201);
+  const notCatalog = await s.call('POST', `/api/catalog/songs/${made.json.id}/reimport`);
+  assert.equal(notCatalog.status, 422, JSON.stringify(notCatalog.json));
+  assert.equal(notCatalog.json.error.code, 'not_catalog_song');
+
+  // An import that failed is retried by importing it again, not re-timed.
+  await s.call('GET', '/api/catalog/search?q=tum');
+  const { json } = await s.call('POST', '/api/catalog/songs', { videoId: SOLO_ID });
+  assert.equal((await s.waitJob(json.jobId)).status, 'failed');
+  const draft = await s.call('POST', `/api/catalog/songs/${json.song.id}/reimport`);
+  assert.equal(draft.status, 409);
+  assert.equal(draft.json.error.code, 'not_ready');
+
+  assert.equal((await setup({}, { catalog: false }).call('POST', `/api/catalog/songs/${json.song.id}/reimport`)).status, 503);
+});
+
 /**
  * The same import against Postgres (job kind import_catalog, step downloading, catalog columns).
  * Uses its own database next to TEST_DATABASE_URL's (`<name>_catalog_import`, created if missing,
@@ -480,6 +580,15 @@ test('import with Postgres', { skip: process.env.TEST_DATABASE_URL ? false : 'TE
     assert.ok(stored?.audio?.maleVocal && stored.audio.femaleVocal && stored.audio.instrumental);
     const row = await pool.query('select kind, status, step from jobs where id = $1', [res.json.jobId]);
     assert.deepEqual(row.rows[0], { kind: 'import_catalog', status: 'done', step: 'done' });
+
+    // Re-timed in place: a second import_catalog job for the same, ready song.
+    const again = await call('POST', `/api/catalog/songs/${res.json.song.id}/reimport`);
+    assert.equal(again.status, 202, JSON.stringify(again.json));
+    assert.equal((await waitJob(again.json.jobId)).status, 'done');
+    const retimed = await repo.getSong(GUEST_USER_ID, res.json.song.id);
+    assert.equal(retimed?.status, 'ready');
+    assert.equal(retimed?.lines.length, 10);
+    assert.notEqual(retimed?.audio?.instrumental, stored?.audio?.instrumental);
 
     const failing = setup({ lyrics: [] }, { repo });
     await failing.call('GET', '/api/catalog/search?q=tum');

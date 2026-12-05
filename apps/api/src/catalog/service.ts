@@ -14,4 +14,9 @@ export interface CatalogService {
   search(q: string): Promise<CatalogHit[]>;
   /** Creates the song (status `generating`) and starts its import job. */
   importSong(userId: string, videoId: string): Promise<CatalogImportResult>;
+  /**
+   * Runs the import of the user's ready catalog song again in place (fresh lyrics, times, words
+   * and audio under the same song id). The song stays as it is until the new import is saved.
+   */
+  reimportSong(userId: string, songId: string): Promise<CatalogImportResult>;
 }
