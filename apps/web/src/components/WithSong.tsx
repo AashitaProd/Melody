@@ -18,7 +18,7 @@ export function WithSong({ id, children }: { id: string; children: (song: Song) 
         icon={<Music className="size-6" />}
         title="Song not found"
         body="It may have been deleted, or it belongs to another account."
-        action={<LinkButton href="/app/library">Go to library</LinkButton>}
+        action={<LinkButton href="/app/search">Go to Sing</LinkButton>}
       />
     );
   if (error) return <ErrorState error={error} onRetry={reload} title="Couldn't load this song" />;

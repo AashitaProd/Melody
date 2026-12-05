@@ -52,7 +52,7 @@ export function ShayariListScreen() {
   return (
     <div className="mx-auto max-w-4xl animate-fade-up">
       <PageHeader
-        eyebrow="Library"
+        eyebrow="Create"
         title="My shayari"
         action={
           list.length > 0 && (
@@ -82,7 +82,7 @@ export function ShayariListScreen() {
       )}
       {!q.loading && !q.error && (
         <Link
-          href="/app/history?view=archived&kind=shayari"
+          href="/app/create/shayari/history?view=archived"
           className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-lg text-sm text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
           <Archive className="size-4" aria-hidden /> Archived shayari

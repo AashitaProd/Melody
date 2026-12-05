@@ -388,8 +388,8 @@ export function ShayariStudio({
               text: (
                 <>
                   Archived. You&apos;ll find it in{" "}
-                  <Link href="/app/history" className="font-semibold text-accent hover:underline">
-                    History
+                  <Link href="/app/create/shayari/history?view=archived" className="font-semibold text-accent hover:underline">
+                    Shayari history
                   </Link>
                   , where you can bring it back.
                 </>
@@ -562,7 +562,7 @@ export function ShayariStudio({
         </div>
         {archiving && archiving !== "busy" && (
           <div role="alertdialog" aria-label="Archive this shayari?" className="mt-2 flex flex-wrap items-center gap-2 rounded-[14px] bg-card px-4 py-3">
-            <span className="flex-1 text-sm">Archive this shayari? It leaves My shayari and waits in History.</span>
+            <span className="flex-1 text-sm">Archive this shayari? It leaves My shayari and waits in Shayari history.</span>
             <Button variant="danger" size="sm" onClick={() => void archive(true)}>
               Archive
             </Button>

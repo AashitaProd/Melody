@@ -22,7 +22,7 @@ import { LinkButton, Notice, Skeleton } from "@/components/ui";
 const JOB_POLL_MS = 1000;
 const SONG_POLL_MS = 2000;
 const IMPORT_FAILED = "We couldn't get this song ready. Please try again.";
-const GONE = "This song is no longer in your library. Retry to get it again.";
+const GONE = "This song is no longer in your songs. Retry to get it again.";
 
 /**
  * An existing song from search: imports it when needed (with progress), then offers the versions to
@@ -222,7 +222,7 @@ function Ready({ song }: { song: Song }) {
   return (
     <section>
       <h2 id={heading} className="mb-3 text-xl font-bold tracking-[-0.02em]">
-        Choose your version
+        Which part will you sing?
       </h2>
       <VersionPicker versions={versions} value={version.id} onChange={setPicked} labelledBy={heading} />
       {song.lines.length === 0 && <Notice className="mt-3">No synced lyrics yet. You can still sing along.</Notice>}

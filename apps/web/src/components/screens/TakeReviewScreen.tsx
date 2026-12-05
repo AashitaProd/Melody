@@ -47,7 +47,7 @@ function TakeNotFound() {
       icon={<Mic className="size-6" />}
       title="Take not found"
       body="This take may have been deleted along with its song."
-      action={<LinkButton href="/app/library">Go to library</LinkButton>}
+      action={<LinkButton href="/app/search">Go to Sing</LinkButton>}
     />
   );
 }

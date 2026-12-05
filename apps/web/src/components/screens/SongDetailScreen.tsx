@@ -61,7 +61,7 @@ function Detail({ song }: { song: Song }) {
     setDeleteError(null);
     try {
       await deleteSong(song.id);
-      router.push("/app/library");
+      router.push("/app/search");
     } catch (err) {
       setDeleteError(err);
       setDeleting(false);
@@ -70,8 +70,8 @@ function Detail({ song }: { song: Song }) {
 
   return (
     <div className="animate-fade-up mx-auto max-w-5xl">
-      <Link href="/app/library" className="-mt-2 mb-4 inline-flex min-h-11 items-center gap-1.5 rounded-full text-sm font-medium text-muted transition-colors duration-150 hover:text-fg">
-        <ArrowLeft className="size-4" aria-hidden /> Library
+      <Link href="/app/search" className="-mt-2 mb-4 inline-flex min-h-11 items-center gap-1.5 rounded-full text-sm font-medium text-muted transition-colors duration-150 hover:text-fg">
+        <ArrowLeft className="size-4" aria-hidden /> Sing
       </Link>
 
       <header className="flex flex-col items-center gap-6 text-center sm:flex-row sm:items-center sm:gap-8 sm:text-left">
@@ -108,7 +108,7 @@ function Detail({ song }: { song: Song }) {
             )
           ) : ready ? (
             <section>
-              <SectionTitle title="Choose your version" />
+              <SectionTitle title="Which part will you sing?" />
               <VersionList song={song} versions={versions} selected={version} onChange={(v) => setPicked(v.id)} />
               <div className="mt-4 overflow-hidden rounded-[24px] bg-card p-5">
                 <div className="motion-always" aria-hidden>

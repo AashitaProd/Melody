@@ -1,8 +1,19 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { IdeaHistoryScreen } from "@/components/screens/IdeaHistoryScreen";
+import { HistoryScreen } from "@/components/screens/HistoryScreen";
+import { PageSkeleton } from "@/components/ui";
 
-export const metadata: Metadata = { title: "Your ideas" };
+export const metadata: Metadata = { title: "Song history" };
 
-export default function Page() {
-  return <IdeaHistoryScreen />;
+type Params = { view?: string | string[] };
+
+/** `?view=ideas` opens the ideas written but not sent, `?view=archived` the Archived tab. */
+export default function Page({ searchParams }: { searchParams: Promise<Params> }) {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      {searchParams.then((sp) => (
+        <HistoryScreen kind="lyrics" view={sp.view === "archived" || sp.view === "ideas" ? sp.view : "recent"} />
+      ))}
+    </Suspense>
+  );
 }

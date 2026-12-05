@@ -340,14 +340,14 @@ function Maker({ song, close }: { song: Song; close: ReactNode }) {
               text: (
                 <>
                   Song archived. You&apos;ll find it in{" "}
-                  <Link href="/app/history" className="font-semibold text-accent hover:underline">
-                    History
+                  <Link href="/app/create/history?view=archived" className="font-semibold text-accent hover:underline">
+                    Song history
                   </Link>
                   , where you can bring it back.
                 </>
               ),
             }
-          : { tone: "info", text: "Song back in your library." },
+          : { tone: "info", text: "Song back in your songs." },
       );
     } catch (err) {
       setNote({ tone: "error", text: errorMessage(err) });
@@ -566,7 +566,7 @@ function Maker({ song, close }: { song: Song; close: ReactNode }) {
           </div>
           {archiving === "confirm" && (
             <div role="alertdialog" aria-label="Archive this song?" className="mt-2 flex flex-wrap items-center gap-2 rounded-[14px] bg-card px-4 py-3">
-              <span className="flex-1 text-sm">Archive this song? It leaves your library and waits in History.</span>
+              <span className="flex-1 text-sm">Archive this song? It leaves your songs and waits in Song history.</span>
               <Button variant="danger" size="sm" onClick={() => void archive(true)}>
                 Archive
               </Button>

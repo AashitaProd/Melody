@@ -15,6 +15,14 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  // Library is part of Sing now, and each page keeps its own history. Old links still land somewhere useful.
+  async redirects() {
+    return [
+      { source: "/app/library", destination: "/app/search", permanent: false },
+      { source: "/app/history", has: [{ type: "query", key: "kind", value: "shayari" }], destination: "/app/create/shayari/history", permanent: false },
+      { source: "/app/history", destination: "/app/create/history", permanent: false },
+    ];
+  },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

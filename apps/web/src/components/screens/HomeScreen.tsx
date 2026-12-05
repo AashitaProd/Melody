@@ -134,7 +134,7 @@ export function HomeScreen() {
             title="Your songs"
             action={
               songs.length > 0 && (
-                <Link href="/app/library" className={`-my-2 inline-flex min-h-11 items-center rounded-lg text-[15px] font-medium text-accent hover:underline ${focusRing}`}>
+                <Link href="/app/search" className={`-my-2 inline-flex min-h-11 items-center rounded-lg text-[15px] font-medium text-accent hover:underline ${focusRing}`}>
                   See all
                 </Link>
               )

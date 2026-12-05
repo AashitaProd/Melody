@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Music, Search, Trash2 } from "lucide-react";
+import { Music, Search, Trash2 } from "lucide-react";
 import type { Idea } from "@songmate/shared";
 import { refreshIdeas, useIdeas } from "@/lib/ideas";
 import { useAccountToken } from "@/lib/data";
@@ -16,7 +16,7 @@ import { ListGroup, ListSkeleton } from "@/components/songs/SongRows";
 import { CreateArt } from "@/components/site/art";
 import { MusicScene } from "@/components/site/MusicScene";
 import { relativeDate } from "@/components/songs/songTarget";
-import { Button, LinkButton, Notice, PageHeader } from "@/components/ui";
+import { Button, LinkButton, Notice } from "@/components/ui";
 
 interface Entry {
   idea: Idea;
@@ -34,8 +34,8 @@ function toEntry(idea: Idea): Entry {
 
 const titleOf = (f: CreateForm) => f.thoughts.trim() || f.own?.title.trim() || f.own?.lines.find((l) => l.text.trim())?.text.trim() || "Lyrics without an idea";
 
-/** Everything written on the Create screen: search it, open it again, delete it. */
-export function IdeaHistoryScreen() {
+/** Everything written on the Create screen, shown on Song history: search it, open it again, delete it. */
+export function IdeaHistory() {
   const router = useRouter();
   const hydrated = useHydrated();
   const signedIn = useAccountToken() !== null;
@@ -90,11 +90,7 @@ export function IdeaHistoryScreen() {
   };
 
   return (
-    <div className="mx-auto max-w-3xl animate-fade-up">
-      <Link href="/app/create" className="-mt-2 mb-4 inline-flex min-h-11 items-center gap-1.5 rounded-full text-sm font-medium text-muted transition-colors duration-150 hover:text-fg">
-        <ArrowLeft className="size-4" aria-hidden /> Create
-      </Link>
-      <PageHeader title="Your ideas" />
+    <div className="max-w-3xl">
       {hydrated && !signedIn && entries.length > 0 && (
         <Notice className="mb-4">
           Only in this browser. Sign in to keep them.

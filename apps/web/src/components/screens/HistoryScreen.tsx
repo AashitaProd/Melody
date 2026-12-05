@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Archive, ArchiveRestore, ChevronDown, Feather, History, Lightbulb, Loader2, Music } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, ChevronDown, Feather, History, Lightbulb, Loader2, Music } from "lucide-react";
 import type { Generation, Shayari, Song } from "@songmate/shared";
 import { api, errorMessage, isApiError } from "@/lib/api";
 import { archiveShayari, archiveSong, useArchivedShayaris, useArchivedSongs } from "@/lib/data";
@@ -15,18 +15,20 @@ import { useHistory } from "@/components/history/useHistory";
 import { SongArt } from "@/components/songs/SongArt";
 import { ListGroup, ListSkeleton } from "@/components/songs/SongRows";
 import { relativeDate, songTarget } from "@/components/songs/songTarget";
-import { Badge, Button, Card, Chip, EmptyState, LinkButton, PageHeader, Segmented, cx } from "@/components/ui";
+import { IdeaHistory } from "@/components/history/IdeaHistory";
+import { Badge, Button, Card, EmptyState, LinkButton, PageHeader, Segmented, cx } from "@/components/ui";
 
-export type HistoryKind = "all" | Generation["kind"];
-export type HistoryView = "recent" | "archived";
+export type HistoryKind = Generation["kind"];
+/** "ideas" is only on song history: what was written on Create but not sent. */
+export type HistoryView = "recent" | "ideas" | "archived";
 type Kind = HistoryKind;
 type View = HistoryView;
 
-const KINDS: { id: Kind; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "lyrics", label: "Songs" },
-  { id: "shayari", label: "Shayari" },
-];
+/** Each kind's history is its own page, reached from where that kind is made. */
+const PAGE: Record<Kind, { title: string; sub: string; back: { href: string; label: string } }> = {
+  lyrics: { title: "Song history", sub: "Every song you asked for: what you wrote, and what came back.", back: { href: "/app/create", label: "Create" } },
+  shayari: { title: "Shayari history", sub: "Every shayari you asked for: what you wrote, and what came back.", back: { href: "/app/create/shayari", label: "Shayari" } },
+};
 
 const KIND_ICON = { lyrics: Music, shayari: Feather } as const;
 
@@ -44,12 +46,11 @@ function titleOf(g: Generation): string {
   return first || describePrompt(g.kind, g.prompt).thoughts || (g.kind === "lyrics" ? "Song lyrics" : "Shayari");
 }
 
-/** Every song and shayari asked of the AI: what was written, what came back. Archived ones on their own tab. */
-export function HistoryScreen(props: { view?: View; kind?: Kind }) {
-  const [kind, setKind] = useState<Kind>(props.kind ?? "all");
-  const [view, setView] = useState<View>(props.view ?? "recent");
+/** The songs or the shayari asked of the AI: what was written, what came back. Archived ones on their own tab. */
+export function HistoryScreen({ kind, view: firstView }: { kind: Kind; view?: View }) {
+  const [view, setView] = useState<View>(kind === "shayari" && firstView === "ideas" ? "recent" : (firstView ?? "recent"));
   const archived = view === "archived";
-  const h = useHistory(kind === "all" ? undefined : kind, archived ? "only" : undefined);
+  const h = useHistory(kind, archived ? "only" : undefined);
   const [note, setNote] = useState<{ text: string; undo?: () => void } | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -87,34 +88,27 @@ export function HistoryScreen(props: { view?: View; kind?: Kind }) {
 
   return (
     <div className="mx-auto max-w-4xl animate-fade-up">
-      <PageHeader title="History" sub="Every song and shayari you asked for: what you wrote, and what came back." />
+      <Link href={PAGE[kind].back.href} className="-mt-2 mb-4 inline-flex min-h-11 items-center gap-1.5 rounded-full text-sm font-medium text-muted transition-colors duration-150 hover:text-fg">
+        <ArrowLeft className="size-4" aria-hidden /> {PAGE[kind].back.label}
+      </Link>
+      <PageHeader title={PAGE[kind].title} sub={PAGE[kind].sub} />
 
-      <div className="mb-4 max-w-sm">
+      <div className="mb-5 max-w-sm">
         <Segmented
           label="Which history"
           value={view}
           onChange={switchView}
           options={[
             { value: "recent", label: "History" },
+            ...(kind === "lyrics" ? [{ value: "ideas" as const, label: "Ideas", icon: <Lightbulb className="size-4" aria-hidden /> }] : []),
             { value: "archived", label: "Archived", icon: <Archive className="size-4" aria-hidden /> },
           ]}
         />
       </div>
-      <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="Show">
-        {KINDS.map((k) => (
-          <Chip
-            key={k.id}
-            active={kind === k.id}
-            onClick={() => {
-              setKind(k.id);
-              setNote(null);
-            }}
-            className="h-11!"
-          >
-            {k.label}
-          </Chip>
-        ))}
-      </div>
+      {view === "ideas" ? (
+        <IdeaHistory />
+      ) : (
+        <>
 
       <div aria-live="polite">
         {note && (
@@ -147,25 +141,13 @@ export function HistoryScreen(props: { view?: View; kind?: Kind }) {
         <ErrorState error={h.error} onRetry={h.reload} title="Couldn't load your history" />
       ) : h.items.length === 0 ? (
         archived ? (
-          <p className="text-sm text-muted">
-            No archived prompts
-            {kind === "all" ? "" : kind === "lyrics" ? " for songs" : " for shayari"}.
-          </p>
+          <p className="text-sm text-muted">No archived prompts {kind === "lyrics" ? "for songs" : "for shayari"}.</p>
         ) : (
           <EmptyState
             icon={<History className="size-6" />}
-            title={kind === "shayari" ? "No shayari yet" : kind === "lyrics" ? "No song lyrics yet" : "Nothing here yet"}
-            body="When Melody writes lyrics or shayari for you, what you asked and what it wrote are kept here."
-            action={
-              <div className="flex flex-wrap gap-2">
-                {kind !== "shayari" && <LinkButton href="/app/create">Write a song</LinkButton>}
-                {kind !== "lyrics" && (
-                  <LinkButton href="/app/create/shayari" variant={kind === "all" ? "secondary" : "primary"}>
-                    Write shayari
-                  </LinkButton>
-                )}
-              </div>
-            }
+            title={kind === "shayari" ? "No shayari yet" : "No song lyrics yet"}
+            body={`When Melody writes ${kind === "shayari" ? "shayari" : "lyrics"} for you, what you asked and what it wrote are kept here.`}
+            action={kind === "shayari" ? <LinkButton href="/app/create/shayari">Write shayari</LinkButton> : <LinkButton href="/app/create">Write a song</LinkButton>}
           />
         )
       ) : (
@@ -185,17 +167,7 @@ export function HistoryScreen(props: { view?: View; kind?: Kind }) {
           )}
         </>
       )}
-
-      {!archived && kind !== "shayari" && (
-        <Link
-          href="/app/create/history"
-          className="mt-8 flex min-h-11 items-center gap-2 rounded-lg text-sm text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          <Lightbulb className="size-4 shrink-0" aria-hidden />
-          <span>
-            Song ideas you wrote but never sent are in <span className="font-semibold text-accent">Your ideas</span>.
-          </span>
-        </Link>
+        </>
       )}
     </div>
   );

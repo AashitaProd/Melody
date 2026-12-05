@@ -186,10 +186,10 @@ function Editor({ song }: { song: Song }) {
   return (
     <div className="animate-fade-up">
       <Link
-        href={song.status === "ready" ? `/app/songs/${song.id}` : "/app/library"}
+        href={song.status === "ready" ? `/app/songs/${song.id}` : "/app/search"}
         className="mb-1 -ml-2 inline-flex h-11 items-center gap-0.5 rounded-xl pr-3 pl-1 text-[15px] font-medium text-accent hover:bg-fg/[0.04]"
       >
-        <ChevronLeft className="size-5" /> {song.status === "ready" ? "Back to song" : "Library"}
+        <ChevronLeft className="size-5" /> {song.status === "ready" ? "Back to song" : "Sing"}
       </Link>
 
       <header className="mb-6">

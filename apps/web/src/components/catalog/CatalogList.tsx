@@ -27,7 +27,7 @@ export function CatalogList({ rows, label, imported }: { rows: Row[]; label: str
                 {imported?.(r.videoId) ? (
                   <>
                     <CircleCheck className="size-5 shrink-0 text-success" strokeWidth={1.75} aria-hidden />
-                    <span className="sr-only">In your library</span>
+                    <span className="sr-only">In your songs</span>
                   </>
                 ) : (
                   <ChevronRight className="size-5 shrink-0 text-faint" strokeWidth={1.75} aria-hidden />

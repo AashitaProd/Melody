@@ -25,7 +25,7 @@ export default function manifest(): MetadataRoute.Manifest {
     ],
     shortcuts: [
       { name: "Create a song", url: "/app/create", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
-      { name: "Your library", url: "/app/library", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
+      { name: "Sing a song", url: "/app/search", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
     ],
   };
 }

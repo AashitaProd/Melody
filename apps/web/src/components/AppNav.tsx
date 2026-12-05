@@ -3,7 +3,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { History, Home, Library, LogIn, Mic, PlusCircle, Settings, SlidersHorizontal, User } from "lucide-react";
+import { Home, LogIn, Mic, PlusCircle, Settings, SlidersHorizontal, User } from "lucide-react";
 import { useAccount } from "@/lib/data";
 import { Logo } from "./brand";
 import { ThemeToggle } from "./ThemeToggle";
@@ -14,19 +14,16 @@ const NAV = [
   { href: "/app/search", label: "Sing", icon: Mic },
   { href: "/app/create", label: "Create", icon: PlusCircle },
   { href: "/app/tools", label: "Tools", icon: SlidersHorizontal },
-  { href: "/app/library", label: "Library", icon: Library },
   { href: "/app/profile", label: "Profile", icon: User },
 ] as const;
-
-/** The sidebar has room for more; on phones History sits in the top bar. */
-const SIDE_NAV = [...NAV.slice(0, 5), { href: "/app/history", label: "History", icon: History }, NAV[5]] as const;
 
 function isActive(path: string | null, href: string) {
   if (!path) return false;
   if (href === "/app") return path === "/app";
-  if (href === "/app/search" && path.startsWith("/app/catalog")) return true;
+  // Songs and takes are opened from Sing; shayari is made on Create, and its history lives there.
+  if (href === "/app/search" && ["/app/catalog", "/app/songs", "/app/takes"].some((p) => path.startsWith(p))) return true;
+  if (href === "/app/create" && path.startsWith("/app/shayari")) return true;
   if (href === "/app/profile" && path.startsWith("/app/coach")) return true;
-  if (href === "/app/library" && (path.startsWith("/app/songs") || path.startsWith("/app/takes") || path.startsWith("/app/shayari"))) return true;
   return path === href || path.startsWith(`${href}/`);
 }
 
@@ -46,7 +43,7 @@ function SidebarInner({ path }: { path: string | null }) {
         <Logo href="/" />
       </div>
       <nav className="flex flex-col gap-0.5" aria-label="Main">
-        {SIDE_NAV.map(({ href, label, icon: Icon }) => {
+        {NAV.map(({ href, label, icon: Icon }) => {
           const active = isActive(path, href);
           return (
             <Link key={href} href={href} aria-current={active ? "page" : undefined} className={sideLink(active)}>
@@ -89,7 +86,7 @@ function BottomInner({ path }: { path: string | null }) {
   if (path?.endsWith("/sing")) return null;
   return (
     <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg pb-[env(safe-area-inset-bottom)] lg:hidden">
-      <div className="mx-auto grid max-w-lg grid-cols-6">
+      <div className="mx-auto grid max-w-lg grid-cols-5">
         {NAV.map(({ href, label, icon: Icon }) => {
           const active = isActive(path, href);
           return (
@@ -128,13 +125,6 @@ function TopBarInner({ path }: { path: string | null }) {
     <header className={cx("sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-bg px-4 lg:hidden [&>a]:min-h-11", singing && "max-lg:[@media(max-height:719px)]:hidden")}>
       <Logo href="/app" />
       <div className="flex items-center gap-2">
-        <Link
-          href="/app/history"
-          aria-label="History"
-          className="-m-1 grid size-11 place-items-center rounded-md text-muted transition-colors duration-150 hover:bg-fg/[0.05] hover:text-fg"
-        >
-          <History className="size-[18px]" strokeWidth={1.75} />
-        </Link>
         <ThemeToggle />
         <Link
           href="/app/settings"

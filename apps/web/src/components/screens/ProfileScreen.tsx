@@ -161,7 +161,7 @@ function Progress({ user }: { user: ApiUser }) {
       ) : !first || !last ? (
         <Card className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-3 text-sm text-muted">
           No practice yet.
-          <Link href="/app/library" className="-my-1 inline-flex min-h-11 items-center font-semibold text-accent hover:underline">
+          <Link href="/app/search" className="-my-1 inline-flex min-h-11 items-center font-semibold text-accent hover:underline">
             Pick a song to sing
           </Link>
         </Card>

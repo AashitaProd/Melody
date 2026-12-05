@@ -67,7 +67,7 @@ function Results({ run }: { run: ToolRun }) {
     <div className="space-y-6">
       {run.songId && (
         <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
-          <p className="font-medium">It is in your library now.</p>
+          <p className="font-medium">It is in your songs on Sing now.</p>
           <LinkButton href={`/app/songs/${run.songId}`}>Open the song</LinkButton>
         </Card>
       )}
@@ -204,7 +204,7 @@ function Remove({ run }: { run: ToolRun }) {
     <div className="mt-12">
       {asking ? (
         <Card className="space-y-4 p-5">
-          <p>{active ? "Stop this and throw it away?" : run.songId ? "Delete this entry? The song stays in your library." : "Delete this result? This can't be undone."}</p>
+          <p>{active ? "Stop this and throw it away?" : run.songId ? "Delete this entry? The song stays in your songs." : "Delete this result? This can't be undone."}</p>
           {error != null && <InlineError error={error} />}
           <div className="flex gap-2">
             <Button variant="secondary" className="flex-1" disabled={busy} onClick={() => setAsking(false)}>

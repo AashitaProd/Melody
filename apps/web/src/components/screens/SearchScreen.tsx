@@ -2,19 +2,17 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ArrowRight, CircleX, Plus, Search } from "lucide-react";
+import { CircleX, History, Search, X } from "lucide-react";
 import type { CatalogHit, Song } from "@songmate/shared";
 import { isApiError } from "@/lib/api";
-import { catalogSongFor, useSongs } from "@/lib/data";
+import { catalogSongFor, useSongs, useTakes } from "@/lib/data";
+import { addRecentSearch, clearRecentSearches, removeRecentSearch, useRecentSearches } from "@/lib/recentSearches";
 import { isCatalog, songSubtitle } from "@/lib/songs";
 import { ErrorState } from "@/components/ApiState";
 import { CatalogList, CatalogListSkeleton } from "@/components/catalog/CatalogList";
 import { checkSearch, rememberQuery, searchCatalog, useSearchState } from "@/components/catalog/session";
-import Link from "next/link";
-import { EmptyCard } from "@/components/songs/EmptyCard";
-import { ListGroup, ListSkeleton, SongRow } from "@/components/songs/SongRows";
-import { CreateArt, LyricsArt } from "@/components/site/art";
-import { LinkButton, PageHeader, cx } from "@/components/ui";
+import { ListGroup, ListSkeleton, SongRow, TakeRow } from "@/components/songs/SongRows";
+import { Button, Chip, PageHeader, cx } from "@/components/ui";
 
 const PATH = "/app/search";
 const DEBOUNCE_MS = 400;
@@ -28,13 +26,14 @@ function toQuery(text: string) {
 }
 
 /**
- * The Sing tab: one search box over two clearly separate lists, the songs made with AI here and
- * existing songs (found by search; only where the server has song search on).
+ * The Sing tab: one search over the user's own songs and all songs in any language (only where the
+ * server has song search on). Before typing: recent searches, the user's songs, and what was sung.
+ * Opening a song leads to picking a part, then the studio.
  */
 export function SearchScreen() {
   return (
     <div className="mx-auto max-w-2xl">
-      <PageHeader title="Sing a song" />
+      <PageHeader title="Sing a song" sub="Any song, in any language. Pick your part and sing." />
       {/* useSearchParams isn't known while prerendering. */}
       <Suspense fallback={<SearchField text="" disabled />}>
         <SearchBody />
@@ -105,7 +104,13 @@ function SearchBody() {
   const loading = query !== "" && !searchOff && settled?.query !== query;
   const hits = query ? settled?.hits : undefined;
   const error = query && !loading ? settled?.error : undefined;
-  const libraryFound = foundSongs(songs.data).map((s) => ({ videoId: s.catalog!.videoId, title: s.title, artist: s.catalog!.artist, durationMs: s.durationMs, thumbnailUrl: s.catalog!.thumbnailUrl }));
+  const typed = text.trim();
+
+  const pickRecent = (q: string) => {
+    setText(q);
+    commit(q);
+    addRecentSearch(q);
+  };
 
   return (
     <>
@@ -116,6 +121,7 @@ function SearchBody() {
         onSubmit={() => {
           if (toQuery(text) === query && settled?.error) retry();
           else commit(text);
+          if (toQuery(text)) addRecentSearch(toQuery(text));
           input.current?.blur();
         }}
         onClear={() => {
@@ -132,49 +138,72 @@ function SearchBody() {
         {loading ? "Searching…" : hits?.length ? `${hits.length} song${hits.length === 1 ? "" : "s"} found` : ""}
       </p>
 
-      <MadeWithAi songs={songs} text={text} />
-
-      <Section title="Existing songs">
-        {searchOff ? (
+      {/* Opening a song found by a search keeps that search in Recent searches. */}
+      <div
+        onClickCapture={(e) => {
+          const q = toQuery(text);
+          if (q && e.target instanceof Element && e.target.closest("a")) addRecentSearch(q);
+        }}
+      >
+        {typed ? (
           <>
-            {libraryFound.length > 0 && <CatalogList label="Existing songs" rows={libraryFound} />}
-            <Hint>{query ? `Searching existing songs isn’t on yet, so “${query}” wasn’t searched.` : "Searching existing songs isn’t on yet."}</Hint>
+            <YourSongs songs={songs} text={typed} />
+            {query && (
+              <Section title="All songs">
+                {searchOff ? (
+                  <Hint>{`Searching all songs isn’t on yet, so only your songs were searched for “${query}”.`}</Hint>
+                ) : error ? (
+                  <ErrorState error={error} onRetry={retry} title={isApiError(error, "catalog_unavailable") ? "Search isn't working right now" : undefined} />
+                ) : hits ? (
+                  hits.length ? (
+                    <CatalogList rows={hits} label="Songs found" imported={(id) => catalogSongFor(songs.data, id)?.status === "ready"} />
+                  ) : (
+                    <Hint>{`Nothing found for “${settled?.query}”. Try another spelling.`}</Hint>
+                  )
+                ) : (
+                  <CatalogListSkeleton label="Searching…" />
+                )}
+              </Section>
+            )}
           </>
-        ) : error ? (
-          <ErrorState error={error} onRetry={retry} title={isApiError(error, "catalog_unavailable") ? "Search isn't working right now" : undefined} />
-        ) : hits ? (
-          hits.length ? (
-            <CatalogList rows={hits} label="Existing songs found" imported={(id) => catalogSongFor(songs.data, id)?.status === "ready"} />
-          ) : (
-            <Hint>{`Nothing found for “${settled?.query}”. Try another spelling.`}</Hint>
-          )
-        ) : loading ? (
-          <CatalogListSkeleton label="Searching…" />
-        ) : libraryFound.length ? (
-          <CatalogList label="Existing songs" rows={libraryFound} />
         ) : (
-          <EmptyCard art={<LyricsArt line="Tum Hi Ho" next="Arijit Singh" />} title="Search for a song you know" />
+          <>
+            <RecentSearches onPick={pickRecent} />
+            <YourSongs songs={songs} text="" />
+            <RecentlySung songs={songs} />
+          </>
         )}
-      </Section>
+      </div>
 
-      {search === "on" && <p className="mt-8 text-center text-[13px] text-faint">Private test: existing songs come from YouTube.</p>}
+      {search === "on" && <p className="mt-8 text-center text-[13px] text-faint">Private test: songs found come from YouTube.</p>}
     </>
   );
 }
 
-/** Up to 10 videos found earlier, each once (older servers made a library copy per import try). */
-function foundSongs(songs: Song[] | undefined): Song[] {
-  const videos = [...new Set((songs ?? []).flatMap((s) => (s.source === "catalog" && s.catalog ? [s.catalog.videoId] : [])))];
-  return videos.slice(0, 10).map((v) => catalogSongFor(songs, v)!);
+/**
+ * The user's own songs: made with AI here, and the ones picked from search. A song picked from search
+ * shows once (older servers made a library copy per import try).
+ */
+function ownSongs(songs: Song[] | undefined): Song[] {
+  const seen = new Set<string>();
+  return (songs ?? []).flatMap((s) => {
+    if (!(isCatalog(s) && s.catalog)) return [s];
+    if (seen.has(s.catalog.videoId)) return [];
+    seen.add(s.catalog.videoId);
+    return [catalogSongFor(songs, s.catalog.videoId)!];
+  });
 }
 
-function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
+function Section({ title, count, action, children }: { title: string; count?: number; action?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="mb-10" aria-label={title}>
-      <h2 className="mb-3 text-xl leading-tight font-bold tracking-[-0.02em]">
-        {title}
-        {count != null && <span className="ml-2 text-base font-semibold text-faint tabular-nums">{count}</span>}
-      </h2>
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 className="text-xl leading-tight font-bold tracking-[-0.02em]">
+          {title}
+          {count != null && <span className="ml-2 text-base font-semibold text-faint tabular-nums">{count}</span>}
+        </h2>
+        {action}
+      </div>
       {children}
     </section>
   );
@@ -182,7 +211,9 @@ function Section({ title, count, children }: { title: string; count?: number; ch
 
 const Hint = ({ children }: { children: React.ReactNode }) => <p className="rounded-[24px] bg-card px-5 py-4 text-[15px] break-words text-muted">{children}</p>;
 
-/** Whether a song made here matches the words typed: title, style, the thought it came from, or its lyrics. */
+const textLink = "-my-2 inline-flex min-h-11 items-center rounded-lg px-1 text-[15px] font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+/** Whether a song matches the words typed: title, artist or style, the thought it came from, or its lyrics. */
 function matches(song: Song, text: string): boolean {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
@@ -190,50 +221,134 @@ function matches(song: Song, text: string): boolean {
   return words.every((w) => hay.includes(w));
 }
 
-/** The songs made with AI that can be sung now, filtered as the user types. */
-function MadeWithAi({ songs, text }: { songs: ReturnType<typeof useSongs>; text: string }) {
-  const typed = text.trim();
-  const mine = (songs.data ?? []).filter((s) => !isCatalog(s) && s.status === "ready");
-  const shown = mine.filter((s) => matches(s, typed));
+/** The searches made here before, newest first. */
+function RecentSearches({ onPick }: { onPick: (q: string) => void }) {
+  const recent = useRecentSearches();
+  if (!recent.length) return null;
   return (
-    <Section title="Made with AI" count={songs.data ? shown.length : undefined}>
+    <Section
+      title="Recent searches"
+      action={
+        <button type="button" onClick={clearRecentSearches} className={textLink}>
+          Clear
+        </button>
+      }
+    >
+      <ul className="flex flex-wrap gap-2">
+        {recent.map((q) => (
+          <li key={q} className="flex h-11 items-center rounded-full bg-card transition-colors duration-150 hover:bg-card-hover">
+            <button type="button" onClick={() => onPick(q)} className="flex h-full max-w-[16rem] items-center gap-2 rounded-full pr-1 pl-4 text-[15px] font-medium focus-visible:outline-2 focus-visible:outline-accent">
+              <History className="size-4 shrink-0 text-faint" aria-hidden />
+              <span className="truncate">{q}</span>
+            </button>
+            <button type="button" onClick={() => removeRecentSearch(q)} aria-label={`Remove “${q}”`} className="grid size-11 place-items-center rounded-full text-faint transition-colors duration-150 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
+              <X className="size-4" aria-hidden />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
+type Filter = "all" | "ai" | "duets" | "drafts";
+const FILTERS: { id: Filter; label: string; match: (s: Song) => boolean }[] = [
+  { id: "all", label: "All", match: () => true },
+  { id: "ai", label: "Made with AI", match: (s) => !isCatalog(s) },
+  { id: "duets", label: "Duets", match: (s) => s.isDuet },
+  { id: "drafts", label: "Drafts", match: (s) => s.status !== "ready" },
+];
+const FIRST_ROWS = 8;
+
+/** The user's songs: all of them with filters, or the ones matching what's typed. */
+function YourSongs({ songs, text }: { songs: ReturnType<typeof useSongs>; text: string }) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const [all, setAll] = useState(false);
+  const mine = ownSongs(songs.data);
+  const searching = text !== "";
+  const shown = searching ? mine.filter((s) => matches(s, text)) : mine.filter(FILTERS.find((f) => f.id === filter)!.match);
+  const rows = all || searching ? shown : shown.slice(0, FIRST_ROWS);
+
+  if (searching && songs.data && !shown.length) return null;
+  return (
+    <Section
+      title="Your songs"
+      count={songs.data && mine.length ? shown.length : undefined}
+    >
       {songs.error ? (
         <ErrorState error={songs.error} onRetry={songs.reload} title="Couldn't load your songs" />
       ) : songs.loading ? (
         <ListSkeleton rows={3} />
       ) : !mine.length ? (
-        // Nothing made yet: the way to make one, as a card like Home's.
-        <Link
-          href="/app/create"
-          className="group flex flex-col overflow-hidden rounded-[24px] bg-card p-5 transition-colors duration-150 hover:bg-card-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:p-6"
-        >
-          <span className="motion-always flex min-h-24 items-center sm:min-h-28" aria-hidden>
-            <span className="w-full">
-              <CreateArt />
-            </span>
-          </span>
-          <span className="mt-4 flex items-center justify-between gap-3">
-            <span className="text-xl leading-tight font-bold tracking-[-0.02em]">Create a song</span>
-            <span className="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-accent-ink transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden>
-              <ArrowRight className="size-5" strokeWidth={2.25} />
-            </span>
-          </span>
-        </Link>
-      ) : shown.length ? (
+        <Hint>Search for a song above. The songs you pick show up here.</Hint>
+      ) : (
         <>
-          <ListGroup>
-            {shown.map((s) => (
-              <SongRow key={s.id} song={s} />
-            ))}
-          </ListGroup>
-          {!typed && (
-            <LinkButton href="/app/create" variant="secondary" className="mt-4">
-              <Plus className="size-5" aria-hidden /> Create a song
-            </LinkButton>
+          {!searching && (
+            <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Show songs">
+              {FILTERS.map((f) => (
+                <Chip
+                  key={f.id}
+                  active={filter === f.id}
+                  onClick={() => {
+                    setFilter(f.id);
+                    setAll(false);
+                  }}
+                  className="!h-11"
+                >
+                  {f.label} <span className="tabular-nums opacity-60">{mine.filter(f.match).length}</span>
+                </Chip>
+              ))}
+            </div>
+          )}
+          {shown.length ? (
+            <ListGroup>
+              {rows.map((s) => (
+                <SongRow key={s.id} song={s} />
+              ))}
+            </ListGroup>
+          ) : (
+            <Hint>{filter === "duets" ? "No duets yet." : filter === "drafts" ? "No drafts." : "No songs made with AI yet."}</Hint>
+          )}
+          {rows.length < shown.length && (
+            <Button variant="secondary" className="mt-4" onClick={() => setAll(true)}>
+              Show all {shown.length}
+            </Button>
           )}
         </>
+      )}
+    </Section>
+  );
+}
+
+const FIRST_TAKES = 3;
+
+/** The singing history: every take, newest first. */
+function RecentlySung({ songs }: { songs: ReturnType<typeof useSongs> }) {
+  const takesQ = useTakes();
+  const [all, setAll] = useState(false);
+  const takes = takesQ.data ?? [];
+  const rows = all ? takes : takes.slice(0, FIRST_TAKES);
+  return (
+    <Section title="Recently sung" count={takesQ.data && takes.length ? takes.length : undefined}>
+      {takesQ.error ? (
+        <ErrorState error={takesQ.error} onRetry={takesQ.reload} title="Couldn't load your takes" />
+      ) : takesQ.loading || songs.loading ? (
+        <ListSkeleton rows={2} />
+      ) : !takes.length ? (
+        <Hint>Every time you sing, your take and its score are kept here.</Hint>
       ) : (
-        <Hint>{`None of your songs match “${typed}”.`}</Hint>
+        <>
+          <ListGroup>
+            {rows.map((t) => (
+              <TakeRow key={t.id} take={t} title={songs.data?.find((s) => s.id === t.songId)?.title ?? (songs.error ? "Song" : "Deleted song")} />
+            ))}
+          </ListGroup>
+          {rows.length < takes.length && (
+            <Button variant="secondary" className="mt-4" onClick={() => setAll(true)}>
+              Show all {takes.length}
+            </Button>
+          )}
+        </>
       )}
     </Section>
   );
@@ -273,8 +388,8 @@ function SearchField({
         autoCapitalize="words"
         spellCheck={false}
         maxLength={MAX}
-        aria-label="Search songs or singers"
-        placeholder="Search songs or singers"
+        aria-label="Search any song or singer"
+        placeholder="Search any song or singer"
         value={text}
         disabled={disabled}
         readOnly={!onChange}

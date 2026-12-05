@@ -37,19 +37,19 @@ export default function LandingPage() {
       <SiteHeader nav={SITE_NAV} />
 
       <main>
-        <SoundWaveHero href="/app/search" label={SING.action} />
+        <SoundWaveHero href="/app" label={SING.action} />
 
         <FeatureTiles />
 
         <section className="flex flex-col items-center px-4 pb-24 text-center" aria-labelledby="end-title">
           <div className="motion-always relative h-36 w-36">
-            <PulsingMic href="/app/search" label={SING.action} small />
+            <PulsingMic href="/app" label={SING.action} small />
           </div>
           <h2 id="end-title" className="mt-4 text-3xl text-balance font-bold tracking-[-0.03em] sm:text-[2.5rem]">
             What will you sing first?
           </h2>
           <div className="mt-8 flex flex-wrap justify-center gap-3">
-            <LinkButton href="/app/search" size="lg" className="!rounded-full">
+            <LinkButton href="/app" size="lg" className="!rounded-full">
               {SING.action}
             </LinkButton>
             <LinkButton href="/app/create" size="lg" variant="secondary" className="!rounded-full">
