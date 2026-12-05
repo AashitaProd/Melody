@@ -5,7 +5,6 @@ import Link from "next/link";
 import { Menu, X } from "lucide-react";
 import { Logo } from "@/components/brand";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { LinkButton } from "@/components/ui";
 import { InstallButton } from "@/components/pwa/InstallApp";
 
 export type NavItem = { href: string; label: string };
@@ -13,7 +12,7 @@ export type NavItem = { href: string; label: string };
 const link = "min-h-11 items-center whitespace-nowrap text-[15px] font-medium text-muted transition-colors hover:text-fg";
 
 /**
- * The public site's header: logo, the main pages, install, theme, Sign in and Open app.
+ * The public site's header: logo, the main pages, install, theme and Sign in.
  * Below `md` the page links fold into a menu so the bar stays one line on a phone; below `sm`
  * Sign in and Install move into that menu too, so the bar fits a 320px screen.
  */
@@ -45,9 +44,6 @@ export function SiteHeader({ nav }: { nav: NavItem[] }) {
           <Link href="/signin" className={`${link} hidden px-2 sm:inline-flex`}>
             Sign in
           </Link>
-          <LinkButton href="/app" className="!h-10 !rounded-full !px-3.5 !text-sm whitespace-nowrap sm:!px-4">
-            Open app
-          </LinkButton>
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
