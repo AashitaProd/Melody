@@ -12,7 +12,7 @@ import { EmptyState, LinkButton, PageHeader } from "@/components/ui";
 
 const LIGHT = new Set(["rose", "parchment", "plain"]);
 
-function ShayariTile({ s }: { s: Shayari }) {
+export function ShayariTile({ s }: { s: Shayari }) {
   const design = readDesign(s.design, s.language, s.theme, s.penName);
   const bg = design.background === "photo" ? "night" : design.background;
   const swatch = BACKGROUNDS.find((b) => b.id === bg)?.swatch;

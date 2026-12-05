@@ -5,7 +5,8 @@ import Link from "next/link";
 import { Archive, ArchiveRestore, ArrowLeft, ChevronDown, Feather, History, Lightbulb, Loader2, Music } from "lucide-react";
 import type { Generation, Shayari, Song } from "@songmate/shared";
 import { api, errorMessage, isApiError } from "@/lib/api";
-import { archiveShayari, archiveSong, useArchivedShayaris, useArchivedSongs } from "@/lib/data";
+import { archiveShayari, archiveSong, useArchivedShayaris, useArchivedSongs, useShayaris } from "@/lib/data";
+import { ShayariTile } from "@/components/screens/ShayariListScreen";
 import { songSubtitle } from "@/lib/songs";
 import { useHydrated } from "@/lib/store";
 import { ErrorState, InlineError } from "@/components/ApiState";
@@ -27,7 +28,7 @@ type View = HistoryView;
 /** Each kind's history is its own page, reached from where that kind is made. */
 const PAGE: Record<Kind, { title: string; sub: string; back: { href: string; label: string } }> = {
   lyrics: { title: "Song history", sub: "Every song you asked for: what you wrote, and what came back.", back: { href: "/app/create", label: "Create" } },
-  shayari: { title: "Shayari history", sub: "Every shayari you asked for: what you wrote, and what came back.", back: { href: "/app/create/shayari", label: "Shayari" } },
+  shayari: { title: "Shayari history", sub: "The shayari you made, and every one you asked for.", back: { href: "/app/create/shayari", label: "Shayari" } },
 };
 
 const KIND_ICON = { lyrics: Music, shayari: Feather } as const;
@@ -125,6 +126,7 @@ export function HistoryScreen({ kind, view: firstView }: { kind: Kind; view?: Vi
       {actionError != null && <InlineError className="mb-4" error={actionError} />}
 
       {archived && <ArchivedItems kind={kind} />}
+      {kind === "shayari" && !archived && <MadeShayari />}
 
       {archived && <h2 className="mt-8 mb-3 text-[15px] font-semibold">Archived prompts</h2>}
 
@@ -380,6 +382,24 @@ function ArchivedGroup({
       ) : (
         <p className="text-sm text-muted">{empty}</p>
       )}
+    </section>
+  );
+}
+
+/** The shayari saved from Create (drafts too), above what was asked for. Nothing while there are none. */
+function MadeShayari() {
+  const q = useShayaris();
+  const list = q.data ?? [];
+  if (!list.length) return null;
+  return (
+    <section className="mb-8">
+      <h2 className="mb-3 text-[15px] font-semibold">Your shayari</h2>
+      <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {list.map((s) => (
+          <ShayariTile key={s.id} s={s} />
+        ))}
+      </ul>
+      <h2 className="mt-8 text-[15px] font-semibold">What you asked for</h2>
     </section>
   );
 }

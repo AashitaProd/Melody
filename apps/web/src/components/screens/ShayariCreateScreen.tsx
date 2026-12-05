@@ -429,14 +429,9 @@ export function ShayariCreateScreen() {
         title="What's on your heart?"
         sub="A feeling, a person, a moment. We'll turn it into shayari."
         badge={
-          <span className="flex gap-4">
-            <Link href="/app/shayari" className="inline-flex min-h-11 items-center text-[13px] font-semibold text-accent hover:underline">
-              My shayari
-            </Link>
-            <Link href="/app/create/shayari/history" className="inline-flex min-h-11 items-center text-[13px] font-semibold text-accent hover:underline">
-              History
-            </Link>
-          </span>
+          <Link href="/app/create/shayari/history" className="inline-flex min-h-11 items-center text-[13px] font-semibold text-accent hover:underline">
+            History
+          </Link>
         }
       />
       <div className="space-y-7">
